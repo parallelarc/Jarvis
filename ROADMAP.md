@@ -6,10 +6,13 @@
 
 ## 从哪里开始
 
-建议先完成 [#1 锁屏收音](https://github.com/parallelarc/Jarvis/issues/1) 和 [#2 远程控制](https://github.com/parallelarc/Jarvis/issues/2)。第一项验证收音中锁屏，第二项验证锁屏后才开始收音。两项通过后，用 Mac 就能模拟手表，测完从开始、就绪、提交到播放和打断的完整流程。
+**第一优先级是眼镜高清显示。** 从 [#19](https://github.com/parallelarc/Jarvis/issues/19) 和 [草稿 PR #20](https://github.com/parallelarc/Jarvis/pull/20) 开始。只用 Android 手机和眼镜，先显示一张能读清中文与随机数字的测试卡，再比较原生文字、无损图片和缩放图片。用示例会话列表验证清晰度、可见行数和翻页。无需等待 Mac、手表或语音改造。
+
+显示验证完成后，真实会话列表由 P9.2 接入。语音主线依次验证收音中锁屏（P7.0）和锁屏后启动收音（P7.1）。
 
 | 阶段 | 交付结果 | 依赖 | 需求 | PR |
 | --- | --- | --- | --- | --- |
+| **最高优先** | **眼镜高清显示、中文和图片清晰度、示例列表** | 无 | [#19](https://github.com/parallelarc/Jarvis/issues/19) | [#20](https://github.com/parallelarc/Jarvis/pull/20) |
 | P7.0 | 切应用或锁屏后保留本轮，通过通知发送或取消 | 可开始 | [#1](https://github.com/parallelarc/Jarvis/issues/1) | [#10](https://github.com/parallelarc/Jarvis/pull/10) |
 | P7.1 | 从 Mac 远程开停，回读状态，打断后继续说 | P7.0 | [#2](https://github.com/parallelarc/Jarvis/issues/2) | [#11](https://github.com/parallelarc/Jarvis/pull/11) |
 | P7.2 | 定位约一分钟停流，验证三分钟完整口述 | P7.0 | [#3](https://github.com/parallelarc/Jarvis/issues/3) | [#12](https://github.com/parallelarc/Jarvis/pull/12) |
@@ -17,7 +20,7 @@
 | P8.0 | Apple Watch 按钮、双指互点及收音就绪震动 | P7.1 | [#5](https://github.com/parallelarc/Jarvis/issues/5) | [#14](https://github.com/parallelarc/Jarvis/pull/14) |
 | P9.0 | 在 Mac 列出、绑定并接续已有 Codex 会话 | 可开始 | [#6](https://github.com/parallelarc/Jarvis/issues/6) | [#15](https://github.com/parallelarc/Jarvis/pull/15) |
 | P9.1 | 手机和手表选择会话，同步当前目标 | P7.1、P8.0、P9.0 | [#7](https://github.com/parallelarc/Jarvis/issues/7) | [#16](https://github.com/parallelarc/Jarvis/pull/16) |
-| P9.2 | 眼镜显示会话列表，无需 Meta 手环即可导航 | P9.1 | [#8](https://github.com/parallelarc/Jarvis/issues/8) | [#17](https://github.com/parallelarc/Jarvis/pull/17) |
+| P9.2 | 眼镜接入真实会话列表，无需 Meta 手环即可导航 | #19、P9.1 | [#8](https://github.com/parallelarc/Jarvis/issues/8) | [#17](https://github.com/parallelarc/Jarvis/pull/17) |
 | P10.0 | Codex 通过 MCP 按需获取同一张照片的高清版本 | 可开始 | [#9](https://github.com/parallelarc/Jarvis/issues/9) | [#18](https://github.com/parallelarc/Jarvis/pull/18) |
 
 编号用于定位工作。P7.2 和 P7.3 可以分别推进，手表首次联调可走局域网。P9.0 和 P10.0 可以独立验证。实时完成情况以关联 Issue 和 PR 为准。
@@ -48,7 +51,7 @@ flowchart LR
 从第一项开始时，在干净的工作区运行以下命令。后续任务替换 PR 编号，并先同步已合入的前置工作。
 
 ```sh
-gh pr checkout 10 --repo parallelarc/Jarvis
+gh pr checkout 20 --repo parallelarc/Jarvis
 git fetch --no-tags origin main
 git merge origin/main
 ```
