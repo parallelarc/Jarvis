@@ -27,7 +27,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "visor"
+rootProject.name = "Jarvis"
 
 // The VDK (github.com/macedonga/visor-kit), built from source while it sits next to this repo, so a change to its
 // contract and Visor's side of it build together. Without it, the release on Maven Central.

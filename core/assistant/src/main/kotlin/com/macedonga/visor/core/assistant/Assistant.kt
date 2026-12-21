@@ -14,6 +14,7 @@ import com.macedonga.visor.core.connection.SVC_STATUS
 import com.macedonga.visor.core.connection.SnApp
 import com.macedonga.visor.core.media.AirshipReceiver
 import com.macedonga.visor.core.media.ExtraFiles
+import com.macedonga.visor.core.media.MediaImport
 import com.macedonga.visor.core.media.NAMESPACE_SHARING
 import com.macedonga.visor.core.media.Offer
 import com.macedonga.visor.core.media.Received
@@ -41,6 +42,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -54,12 +56,16 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -86,6 +92,7 @@ class Assistant(
     private val camera: LiveAiCamera,
     /** The photos the glasses take for questions, on svc53. */
     private val glassesPhotos: GlassesPhotos,
+    private val media: MediaImport,
     /** The voice the glasses speak in (assistant_voice_id), for answers in their own voice. */
     private val glassesVoice: () -> String?,
     /** The wearer asked the glasses for detailed Live AI answers (detailed_responses_live_ai_enabled). */
@@ -108,6 +115,8 @@ class Assistant(
 
     private val _phase = MutableStateFlow(AssistantPhase.WAITING)
     val phase: StateFlow<AssistantPhase> = _phase.asStateFlow()
+    val micDiagnostics = MicDiagnostics()
+    val labVoice = LabVoice(context)
 
     /** Every turn, oldest first. */
     val turns: StateFlow<List<TurnRecord>> = diary.turns
@@ -230,7 +239,7 @@ class Assistant(
      * send it as ev57; a follow-up after an answer they leave to the server. Both are heard here, and an utterance
      * is answered only if no ev57 for it has come a moment after it ended.
      */
-    private fun listen(l: Link, micInteraction: String) {
+    private fun listen(l: Link, micInteraction: String, meter: MicDiagnostics.Meter?) {
         if (l.partnerSessions[micInteraction]?.let(l::ended) == true) return
         l.listening?.let { l.partnerSessions[it] }?.takeIf { it.id != micInteraction }?.let(l::end)
         ears?.stop()
@@ -304,6 +313,7 @@ class Assistant(
             if (l.earsOf.size >= 4) l.earsOf.keys.firstOrNull { k -> k != micInteraction }?.let(l.earsOf::remove)
             l.earsOf[micInteraction] = it
             ears = it
+            it.meter = meter
             it.start()
         }
         // With direct audio on, a question neither the glasses nor the phone's recogniser transcribed still has its audio.
@@ -342,7 +352,7 @@ class Assistant(
     private var link: Link? = null
 
     /** A 3p session: its wake check and its turn now; answered and closed are the link's sets. */
-    private class PartnerSession(val id: String, val initialInteraction: String) {
+    private class PartnerSession(val id: String, val initialInteraction: String, val chinese: Boolean) {
         val wake = CompletableDeferred<Boolean>()
         @Volatile var microphoneEnded = false
         @Volatile var interaction = initialInteraction
@@ -431,6 +441,10 @@ class Assistant(
         @Volatile var sessionTurn = false
         // The interaction the microphone is open for, and each request's session when the two differ.
         @Volatile var listening: String? = null
+        @Volatile var lab: LabTurn? = null
+        @Volatile var partnerMic: LabPartnerMic? = null
+        @Volatile var labDeviceNames: Set<String> = emptySet()
+        val labIds = ConcurrentHashMap.newKeySet<String>()
         val sessionOf = ConcurrentHashMap<String, String>()
         val earsOf = ConcurrentHashMap<String, GlassesEars>()
         @Volatile var m0: Int? = null
@@ -458,6 +472,7 @@ class Assistant(
             closed.add(s.id)
             s.microphoneEnded = true
             s.wake.complete(false)
+            partnerMic?.takeIf { it.id == s.id }?.stop()
         }
         // A start that cannot be served: closed and marked claimed, so no path answers it.
         fun drop(id: String) {
@@ -529,7 +544,7 @@ class Assistant(
     }
 
     /** A photo this side is waiting for, for one interaction. */
-    private class PendingImage(val interaction: String) {
+    private class PendingImage(val interaction: String, val fresh: Boolean) {
         val image = CompletableDeferred<ByteArray>()
         // What came while the photo was awaited, by source, for the log when none did.
         private val seen = ConcurrentHashMap<String, Int>()
@@ -594,7 +609,7 @@ class Assistant(
             }
 
             override fun peek(received: Received) {
-                if (pending == null || received.offer.size >= PHOTO_MAX_BYTES) return
+                if (pending?.fresh != false || received.offer.size >= PHOTO_MAX_BYTES) return
                 val bytes = received.file.readBytes()
                 scope.launch { offerImage(bytes, "the media namespace") }
             }
@@ -698,6 +713,9 @@ class Assistant(
 
     /** The link went or is replaced: its partner sessions end and the ears for its microphone stop. */
     private fun dropLink() {
+        link?.partnerMic?.stop()
+        link?.lab?.stop()
+        micDiagnostics.finish(MicReport.End.DISCONNECTED)
         link?.let { k -> k.partnerSessions.values.forEach(k::end) }
         ears?.stop()
         ears = null
@@ -798,14 +816,60 @@ class Assistant(
                     l.streamIds[interaction] = stream
                     l.latestStream = stream
                 }
-                if (liveAi.active) liveAi.onMicHeader(hex(payload)) else listen(l, interaction)
+                if (liveAi.active) liveAi.onMicHeader(hex(payload))
+                else {
+                    val meter = micDiagnostics.header(interaction, l.sessionTurn, stream.isNotBlank())
+                    l.partnerMic?.stop()
+                    l.partnerMic = null
+                    l.lab?.stop()
+                    l.lab = null
+                    if (micDiagnostics.state.value.probe) {
+                        // P3.0 measures the glasses' s0 stream, even if they fall back to a plain turn.
+                        // No Android recognition, model request, audio recording or server upload.
+                        ears?.stop()
+                        l.listening = interaction
+                        l.labIds.add(interaction)
+                        ears = GlassesEars(context, spoken(l), { _, _, _ -> }, { meter?.error() }).also {
+                            it.meter = meter
+                            it.start(diagnosticsOnly = true)
+                        }
+                        return
+                    }
+                    if (labVoice.mode.value == LabMode.PARTNER) {
+                        ears?.stop()
+                        ears = null
+                        l.listening = interaction
+                        l.labIds.add(interaction)
+                        val partner = l.partnerSession(interaction)
+                        if (partner != null && partner === l.currentPartner && partner.chinese && !l.ended(partner) &&
+                            store.config.value.enabled && interaction !in l.written && !l.typedOf.containsKey(interaction)) {
+                            startPartnerLab(l, partner, stream, meter)
+                        }
+                        return
+                    }
+                    val turn = if (store.config.value.enabled && interaction.isNotBlank() && !l.foreign &&
+                        l.currentPartner == null && !l.typedOf.containsKey(interaction) && interaction !in l.written
+                    ) labVoice.newTurn(interaction, stream, l.sessionTurn) else null
+                    if (turn == null) listen(l, interaction, meter) else startLab(l, turn, meter)
+                }
             }
             // The microphone: Live AI's, or one turn's, which the server may have to recognise itself.
-            MT_STREAM_AUDIO, 0 -> if (liveAi.active) liveAi.onMic(payload) else ears?.hear(payload)
+            MT_STREAM_AUDIO, 0 -> if (liveAi.active) liveAi.onMic(payload)
+                else l.partnerMic?.hear(payload) ?: l.lab?.hear(payload) ?: ears?.hear(payload)
             MT_STREAM_END -> {
                 l.listening?.let { l.partnerSessions[it] }?.microphoneEnded = true
                 micEnded?.complete(Unit)
-                ears?.finish()
+                if (!liveAi.active) {
+                    val lab = l.lab
+                    val partner = l.partnerMic
+                    if (partner != null) {
+                        partner.endInput()
+                        lab?.note(MT_STREAM_END)
+                    } else if (lab != null) lab.end() else {
+                        ears?.finish()
+                        micDiagnostics.finish(MicReport.End.STREAM_END)
+                    }
+                } else ears?.finish()
             }
             MT_STREAM_STATUS -> streamStatus(payload.decodeToString())
             // A custom wake word sample, recorded on the glasses for an enrolment.
@@ -847,7 +911,10 @@ class Assistant(
                 val fields = runCatching { Thrift.loads(event.body) }.getOrDefault(emptyMap())
                 val session = l.partnerSessions[fields[1].asText()] ?: return
                 if (!l.ended(session)) session.wake.complete(true)
-                if (l.verified(session)) say("3p: wake verified for session ${session.id}")
+                if (l.verified(session)) {
+                    micDiagnostics.verifiedWake(session.id)
+                    say("3p: wake verified for session ${session.id}")
+                }
             }
             EV_SESSION_MODE_UPDATE_RESPONSE -> {
                 val fields = runCatching { Thrift.loads(event.body) }.getOrDefault(emptyMap())
@@ -856,6 +923,9 @@ class Assistant(
                 if (fields[2] == MODE_LIVE_AI) {
                     l.partnerSessions.values.forEach(l::end)
                     l.currentPartner = null
+                    l.lab?.stop()
+                    l.lab = null
+                    micDiagnostics.finish(MicReport.End.LIVE_AI)
                     liveAi.onModeLiveAi(id, fields)
                     return
                 }
@@ -870,6 +940,7 @@ class Assistant(
                 mirrorState(l, m0, event.body)
                 val state = runCatching { Thrift.loads(event.body) }.getOrDefault(emptyMap())
                 if (state[1] in PARTNER_END_STATES) {
+                    l.lab?.takeIf { it.partner }?.trace("339/${state[1] as? Long ?: 0L}")
                     l.partnerSessions.values.forEach(l::end)
                 }
                 if (liveAi.active && state[2] == 0L) liveAi.end("the session closed")
@@ -878,9 +949,13 @@ class Assistant(
                 val fields = runCatching { Thrift.loads(event.body) }.getOrDefault(emptyMap())
                 fields[1].asText().takeIf { it.isNotEmpty() }?.let {
                     val interaction = l.partnerInteraction(it)
+                    micDiagnostics.closeTurn(interaction, EV_REMOTE_INTERACTION_COMPLETE)
                     l.closed.add(interaction)
+                    l.lab?.takeIf { turn -> turn.matches(interaction) }?.remoteComplete(EV_REMOTE_INTERACTION_COMPLETE)
                     // A completed turn is closed, which with its answer lets the session take the next; a failed one ends it.
                     l.partnerSession(it)?.let { session ->
+                        l.lab?.takeIf { turn -> turn.partner && turn.matches(session.id) }
+                            ?.trace("${if (it == session.id) "S" else "T"}/${fields[2] as? Long ?: 0L}")
                         if (it == session.id || (interaction == session.interaction && fields[2] != REMOTE_SUCCESS)) l.end(session)
                     }
                 }
@@ -924,6 +999,7 @@ class Assistant(
         // Use case 7 opens a session ("SCI", English): there the glasses never speak text from the phone.
         l.sessionTurn = fields[5] == SESSION_USE_CASE
         val id = fields[1].asText()
+        if (fields[55] != true) micDiagnostics.start(id, l.sessionTurn)
         l.rememberKillswitch(id, namedKillswitch(fields))
         // On a voice's session turns the glasses never speak the phone's text, so the phone speaks; a plain turn undoes it.
         fields[4].asText().takeIf { it.isNotEmpty() && !it.startsWith("3p_") }?.let { voice ->
@@ -944,7 +1020,14 @@ class Assistant(
         say("Start interaction ${deep(fields)}")
         val serverAsrContext = fields[18].asStruct()
         if (serverAsrContext[30].asText().startsWith("3p_")) {
-            startPartner(l, m0, id, serverAsrContext[40].asText())
+            val chinese = serverAsrContext[30].asText().substringBefore('.') == "3p_zh_CN"
+            startPartner(l, m0, id, serverAsrContext[40].asText(), chinese)
+            l.partnerSessions[id]?.let { partner ->
+                micDiagnostics.partner(id, partner.initialInteraction, serverAsrContext[30].asText())
+                if (micDiagnostics.state.value.probe || labVoice.mode.value == LabMode.PARTNER) {
+                    l.labIds.add(partner.initialInteraction)
+                }
+            }
         } else {
             l.currentPartner?.let(l::end)
             l.currentPartner = null
@@ -952,7 +1035,7 @@ class Assistant(
     }
 
     /** A 3p session's first turn [interaction]: confirmed to the glasses with ev337 and ev71. */
-    private suspend fun startPartner(l: Link, m0: Int, session: String, interaction: String) {
+    private suspend fun startPartner(l: Link, m0: Int, session: String, interaction: String, chinese: Boolean) {
         if (session.isBlank() || interaction.isBlank() || interaction == session) {
             l.drop(session)
             return say("3p: missing or colliding initInteractionId for session $session; dropped")
@@ -967,7 +1050,7 @@ class Assistant(
             return say("3p: reused session or interaction ID; dropped")
         }
         l.partnerSessions.values.forEach(l::end)
-        val partner = PartnerSession(session, interaction)
+        val partner = PartnerSession(session, interaction, chinese)
         l.partnerSessions[session] = partner
         l.currentPartner = partner
         l.sessionOf[interaction] = session
@@ -1000,7 +1083,13 @@ class Assistant(
         val f = runCatching { Thrift.loads(body) }.getOrNull() ?: return
         val id = f[1].asText().takeIf { it.isNotEmpty() } ?: return
         val interaction = l.partnerInteraction(id)
+        micDiagnostics.closeTurn(interaction, EV_MWA_VOICE_INTERACTION_CLOSE_REQUEST)
         l.closed.add(interaction)
+        l.lab?.takeIf { it.matches(interaction) }?.remoteComplete(EV_MWA_VOICE_INTERACTION_CLOSE_REQUEST)
+        if (interaction in l.labIds) {
+            l.partnerSessions[id]?.let(l::end)
+            return
+        }
         val partner = l.partnerSession(id) ?: l.currentPartner
         if (partner != null) {
             if (id == partner.id) l.end(partner)
@@ -1101,6 +1190,22 @@ class Assistant(
         if (l.m0 == null || l.s0 == null) return say("A question came before the assistant channels were up; dropped")
         val m = runCatching { Thrift.loads(body) }.getOrNull() ?: return say("An unreadable question, ${body.size} bytes ${hex(body)}")
         val interaction = l.partnerInteraction(m[1].asText())
+        if ((micDiagnostics.state.value.probe || labVoice.mode.value == LabMode.PARTNER) &&
+            !l.typedOf.containsKey(interaction) && interaction !in l.written && !liveAi.active) {
+            micDiagnostics.request(interaction, l.sessionOf[interaction], l.sessionTurn, m[11] in FOLLOW_UP_INVOCATIONS)
+            l.lab?.takeIf { it.partner && it.matches(interaction) }?.let { turn ->
+                turn.note(EV_FULFILLMENT_REQUEST)
+                if (turn.interaction == interaction && store.config.value.let { it.vision && it.voicePhotos }) {
+                    val visual = Visual.from(m)
+                    if (visual.glassesCaptured) turn.attachment = {
+                        val bytes = visual.inline ?: visual.imageUuid.takeIf { it.isNotEmpty() }?.let(glassesPhotos::take)
+                        bytes?.let { toModelJpeg(it) }
+                    }
+                }
+            }
+            l.labIds.add(interaction)
+            return
+        }
         val partner = l.partnerSession(interaction) ?: l.currentPartner
         if (partner != null) {
             if (l.foreign || l.ended(partner) || interaction in l.closed || interaction !in l.partnerTurns) return
@@ -1111,6 +1216,27 @@ class Assistant(
             if (link !== l || !l.partnerCanAnswer(interaction)) return
         }
         val transcript = m[2].asStruct()[1].asStruct()[1].asText()
+        // A Lab turn owns both its microphone and the late ev57. It never falls
+        // through to the normal assistant, including on timeout or disconnect.
+        val lab = l.lab
+        if (lab != null && partner == null && interaction.isNotBlank() && !l.typedOf.containsKey(interaction) &&
+            interaction !in l.written && (lab.matches(interaction) ||
+                (lab.session && lab.requestId == null && interaction !in l.labIds) ||
+                (lab.streamId.isNotBlank() && m[8].asText() == lab.streamId))) {
+            if (lab.requestId == null) {
+                lab.requestId = interaction
+                l.labIds.add(interaction)
+                l.claimed.add(interaction)
+                l.simplified = m[30] != false
+                lab.simplified = l.simplified
+                if (lab.streamId.isBlank()) lab.streamId = m[8].asText()
+                if (lab.micId != interaction) l.sessionOf[interaction] = lab.micId
+                micDiagnostics.request(interaction, lab.micId, lab.session, m[11] in FOLLOW_UP_INVOCATIONS)
+                if (m[23].asText() == "IN:START_LIVE_AI") lab.stop() else lab.requested()
+            }
+            return
+        }
+        if (interaction in l.labIds) return
         if (interaction.isEmpty() || !l.claimed.add(interaction)) return
         if (m[11] !in FOLLOW_UP_INVOCATIONS) l.fresh.add(interaction)
         // ev57 field 59, wakewordInfo {4 text}: the phrase that woke the glasses. Neither Hey Meta nor Hey Muse is the wearer's own.
@@ -1138,6 +1264,7 @@ class Assistant(
             scope.launch { answer(l, interaction, question, visual, toolbox(l, m), turn) }
             return
         }
+        if (!liveAi.active) micDiagnostics.request(interaction, l.sessionOf[interaction], l.sessionTurn, m[11] in FOLLOW_UP_INVOCATIONS)
         // The glasses' own understanding of the request, e.g. IN:REPLY_MESSAGE, and its slots: fields 23 and 26, or the
         // OnDeviceIntent {1 name, 4 slots} that Meta's schema puts in 55 and in understanding.nluResult, with 23 and 26 flags.
         val nlu = m[55].asStruct().ifEmpty { m[2].asStruct()[2].asStruct()[2].asStruct() }
@@ -1567,7 +1694,7 @@ class Assistant(
     /**
      * Keep a partner turn open through response generation and TTS; other turns retain their ev392 keepalive.
      */
-    private suspend fun holdOn(l: Link, interaction: String) {
+    private suspend fun holdOn(l: Link, interaction: String, lab: LabTurn? = null) {
         val partner = interaction in l.partnerTurns
         var seq = 1
         if (partner) say("3p: keeping $interaction open with ev61") else delay(HOLD_ON_MS)
@@ -1581,6 +1708,11 @@ class Assistant(
             // m0 closed or the link gone: nothing is waiting any more.
             if (runCatching { l.mux.send(m0, keep, messageType = MT_NET_EVENT) }.isFailure) return
             delay(HOLD_ON_MS)
+            if (lab?.awaitingAudio == true && link === l && l.partnerCanAnswer(interaction)) {
+                // ev61 alone did not keep a tool-using turn open past the 20 s processing window.
+                val waiting = ThriftWriter().str(1, "AwaitingResponse").i32(2, 20_000).i32(3, seq++).done()
+                l.mux.send(m0, netEvent(EV_KEEP_AIR_SESSION_ALIVE, waiting), messageType = MT_NET_EVENT)
+            }
         }
     }
 
@@ -1894,7 +2026,7 @@ class Assistant(
      * airship. If they did not take one, ask with RemoteImageCaptureRequest (73); they answer 74
      * with the image's id and then send the file.
      */
-    private suspend fun photo(l: Link, interaction: String, visual: Visual): ByteArray? {
+    private suspend fun photo(l: Link, interaction: String, visual: Visual, fresh: Boolean = false): ByteArray? {
         // Enabled, the flag may keep the glasses from taking the photo; the log reports it as a possible cause, not a
         // proven one.
         val killswitch = l.onFrameKillswitch[interaction]?.toString() ?: "absent"
@@ -1912,10 +2044,10 @@ class Assistant(
                 return it
             }
         }
-        val waiting = PendingImage(interaction)
+        val waiting = PendingImage(interaction, fresh)
         pending = waiting
         try {
-            early?.let { offerEarly(it) }
+            if (!fresh) early?.let { offerEarly(it) }
             if (waiting.image.isCompleted) return waiting.image.await()
             if (!visual.glassesCaptured) {
                 val m0 = l.m0 ?: return null
@@ -1929,7 +2061,12 @@ class Assistant(
             } else {
                 say("The glasses took a photo (${visual.imageUuid.ifEmpty { visual.captureHandle }}); waiting for it")
             }
-            val image = withTimeoutOrNull(PHOTO_WAIT_MS) { waiting.image.await() }
+            val wait = if (fresh) 3500L else PHOTO_WAIT_MS
+            val first = withTimeoutOrNull(wait) { waiting.image.await() }
+            val image = first ?: if (fresh && (waiting.count("ev74") > 0 || waiting.count("airship") > 0)) {
+                withTimeoutOrNull(PHOTO_WAIT_MS - wait) { waiting.image.await() }
+            } else null
+            if (fresh) l.lab?.trace("73/" + listOf("ev74", "svc53", "airship", "ev65").joinToString("/") { waiting.count(it).toString() })
             if (image == null) {
                 // The flag may block the photo, but it is no proof: say so on the line that reports the miss, not only
                 // in the code.
@@ -1938,7 +2075,7 @@ class Assistant(
                 } else {
                     ""
                 }
-                say("No photo arrived in ${PHOTO_WAIT_MS / 1000} s; during the wait svc53 ${waiting.count("svc53")}, " +
+                say("No photo arrived in $wait ms; during the wait svc53 ${waiting.count("svc53")}, " +
                     "airship ${waiting.count("airship")}, ev74 ${waiting.count("ev74")}, ev65 ${waiting.count("ev65")}$mayBlock")
             }
             return image
@@ -2092,19 +2229,296 @@ class Assistant(
         say(if (text.isEmpty()) "Ended the turn without a word: every tool did what was asked" else "Answered in the glasses' voice${voiceId?.let { " ($it)" }.orEmpty()}: \"$text\"")
     }
 
+    private val buttonReport = MutableStateFlow(LabReport())
+    val buttonState: StateFlow<LabReport> = buttonReport.asStateFlow()
+    private var buttonJob: Job? = null
+    private var submitButton = CompletableDeferred<Unit>()
+    private var buttonSession = UUID.randomUUID().toString()
+
+    /** The phone button and a future remote gesture share this edge-triggered action. */
+    @Synchronized fun toggleLabButton(source: ButtonSource = ButtonSource.GLASSES) {
+        if (buttonJob?.isCompleted == false) {
+            when (buttonReport.value.phase) {
+                LabPhase.UPLOAD -> submitButton.complete(Unit)
+                LabPhase.CONNECT -> cancelLabButton()
+                else -> Unit
+            }
+            return
+        }
+        val address = (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address
+        val l = link
+        if (address == null || labVoice.mode.value != LabMode.OFF || !labVoice.available) {
+            buttonReport.value = LabReport(phase = LabPhase.ERROR, error = "NO_HEADSET")
+            return
+        }
+        val signal = CompletableDeferred<Unit>()
+        submitButton = signal
+        val session = buttonSession
+        val id = UUID.randomUUID().toString()
+        buttonReport.value = LabReport(phase = LabPhase.CONNECT)
+        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            val owner = coroutineContext[Job]
+            val camera = LabPhoto(
+                session = session,
+                current = { owner?.isActive == true && connection.state.value.link == LinkState.READY &&
+                    (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address == address && link === l },
+                enabled = { l != null && store.config.value.let { it.enabled && it.vision && it.voicePhotos } },
+                shutter = { saveLabPhoto() },
+                view = { if (l == null) null else photo(l, id, Visual.NONE, fresh = true) },
+                device = { name, args -> labDevice(l, name, args) },
+            )
+            val turn = LabTurn(id, "", false, LabMode.BUTTON, labVoice.route.value.host, emptyList(), 0) { change ->
+                buttonReport.update { change(it) }
+            }
+            try {
+                turn.button(context, address, signal, camera, source, wakeWord)
+            } catch (_: TimeoutCancellationException) {
+                buttonReport.update { it.copy(phase = LabPhase.ERROR, error = "AUDIO_TIMEOUT") }
+            } catch (e: CancellationException) {
+                buttonReport.value = LabReport(phase = LabPhase.INTERRUPTED)
+                throw e
+            } catch (e: Exception) {
+                val code = e.message?.takeIf { it.matches(Regex("[A-Z_]{1,32}")) } ?: "AUDIO_OR_NETWORK"
+                buttonReport.update { it.copy(phase = LabPhase.ERROR, error = code) }
+            }
+        }
+        buttonJob = job
+        job.start()
+    }
+
+    @Synchronized fun cancelLabButton() {
+        buttonSession = UUID.randomUUID().toString()
+        buttonJob?.cancel()
+        buttonReport.value = LabReport(phase = LabPhase.INTERRUPTED)
+    }
+
+    /** Keep firmware-specific names and schemas intact across the phone's MCP bridge. */
+    private suspend fun labDevice(l: Link?, tool: String, args: JSONObject): LabCameraResult {
+        fun error(message: String) = LabCameraResult("device_error", json = JSONObject().put("error", message).toString())
+        if (tool == "get_status") {
+            val state = connection.state.value
+            val d = state.device
+            val status = JSONObject().put("link", state.link.name)
+                .put("batteryPercent", d?.battery?.percent).put("charging", d?.battery?.charging)
+                .put("casePercent", d?.case?.percent).put("volumePercent", d?.volume?.percent)
+                .put("camera", d?.camera).put("freeMb", d?.storage?.freeMb)
+                .put("temperatureC", d?.battery?.temperatureC)
+            return LabCameraResult("result", json = status.toString())
+        }
+        if (l == null) return error("Glasses assistant unavailable")
+        val call = tool == "call_device_tool"
+        if (call) {
+            val name = args.getString("name")
+            if (name !in l.labDeviceNames) return error("Tool not in the firmware catalog. Refresh list_device_tools.")
+            if (name.contains("camera", ignoreCase = true) && !store.config.value.let { it.vision && it.voicePhotos }) {
+                return error("Camera disabled")
+            }
+        }
+        val raw = if (call) mcp(l, "tools/call", args, MCP_WAIT_MS)
+            else mcp(l, "tools/list", JSONObject(), DESCRIBE_WAIT_MS)
+        val response = raw?.let { JSONObject(it) } ?: return error("No response from the glasses MCP runtime")
+        val result = response.optJSONObject("result") ?: return error(response.optString("error", "No tool result"))
+        if (!call) {
+            val tools = result.optJSONArray("tools") ?: return error("No tools reported by this firmware")
+            l.labDeviceNames = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.toSet()
+        }
+        return LabCameraResult(if (result.optBoolean("isError")) "device_error" else "result", json = result.toString())
+    }
+
+    /** Match a new still, never an arbitrary most-recent gallery entry. No full import. */
+    private suspend fun saveLabPhoto(): LabCameraResult {
+        val before = media.captures.value.mapTo(mutableSetOf()) { it.handle }
+        val start = System.currentTimeMillis()
+        if (!cameraAction(CameraAction.TAKE_PHOTO)) return LabCameraResult("unconfirmed")
+        val image = withTimeoutOrNull(5_500) {
+            delay(650)
+            media.refresh()
+            val file = combine(media.captures, media.previews) { captures, previews ->
+                val new = captures.singleOrNull {
+                    it.still != null && it.handle !in before &&
+                        (it.takenAtMillis ?: 0L) in (start - 1500)..(System.currentTimeMillis() + 1500)
+                }
+                new?.preview?.id?.let { previews[it] }
+            }.first { it != null }
+            try {
+                file?.let { toModelJpeg(it.readBytes()) }
+            } catch (_: java.io.IOException) {
+                null
+            }
+        }
+        return if (image == null) LabCameraResult("started") else LabCameraResult("preview", image)
+    }
+
+    /** A verified 3P wake owns one decoder. Each question gets a fresh interaction and socket. */
+    private fun startPartnerLab(l: Link, s: PartnerSession, streamId: String, meter: MicDiagnostics.Meter?) {
+        val mic = LabPartnerMic(s.id, streamId)
+        fun current() = link === l && l.partnerMic === mic && !l.ended(s) && labVoice.mode.value == LabMode.PARTNER
+        mic.job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            var active: LabTurn? = null
+            try {
+                check(streamId.isNotBlank()) { "NO_STREAM_ID" }
+                check(awaitPartnerWake(l, s.initialInteraction)) { "WAKE_UNVERIFIED" }
+                coroutineScope {
+                    val wake = UUID.randomUUID().toString()
+                    val history = ArrayDeque<List<String>>()
+                    var startMs = 0L
+                    var reader: Job? = null
+                    try {
+                        var index = 0
+                        while (true) {
+                            index++
+                            if (!current()) break
+                            val id = l.claim(s, startMs) ?: break
+                            l.sessionOf[id] = s.id
+                            l.partnerTurns.add(id)
+                            l.labIds.add(id)
+                            if (index > 1) {
+                                val m0 = checkNotNull(l.m0)
+                                l.mux.send(m0, netEvent(EV_START_REMOTE_INTERACTION, ThriftWriter().str(1, id).done()), messageType = MT_NET_EVENT)
+                                l.mux.send(m0, netEvent(EV_START_OF_USER_SPEECH, ThriftWriter().str(1, id).i64(2, startMs).done()), messageType = MT_NET_EVENT)
+                                l.speechStarted.add(id)
+                            }
+                            val turn = labVoice.newTurn(s.id, streamId, true, mic.job, history.toList(), index) ?: break
+                            active = turn
+                            l.lab = turn
+                            turn.requestId = id
+                            turn.simplified = l.simplified
+                            mic.attach(turn)
+                            if (reader == null) reader = launch { mic.decode(meter) }
+                            setPhase(l, AssistantPhase.LISTENING)
+                            val photo = LabPhoto(
+                                session = wake,
+                                enabled = { store.config.value.let { it.enabled && it.vision && it.voicePhotos } },
+                                current = { current() && mic.job.isActive && l.lab === turn && l.partnerCanAnswer(id) },
+                                shutter = { saveLabPhoto() },
+                                view = { photo(l, id, Visual.NONE, fresh = true) },
+                                device = { name, args -> labDevice(l, name, args) },
+                            )
+                            turn.launchIn(scope, null, photo = photo, onCommitted = {
+                                if (current()) {
+                                    setPhase(l, AssistantPhase.THINKING)
+                                    holdOn(l, id, turn)
+                                }
+                            }, onTranscript = { words ->
+                                check(current() && l.partnerCanAnswer(id)) { "CLOSED" }
+                                preamble(l, id, words, words)
+                                turn.trace("→52/342")
+                            }, play = { text, pcm ->
+                                check(current() && l.partnerCanAnswer(id)) { "CLOSED" }
+                                // The native partner VARM is the response. ev60 would end the entire session.
+                                stream(l, id, turn.transcript, text, emptyList(), complete = false, listen = true,
+                                    frames = turn.packets(pcm), lab = turn)
+                            }, done = {})
+                            if (!turn.sent.await() || !current()) break
+                            l.answered.add(id)
+                            if (s.microphoneEnded) break
+                            // Do not infer playback from completion of the local write.
+                            if (withTimeoutOrNull(3_500) { turn.nativeEnd.await() } == null) {
+                                turn.trace("NO_ACK")
+                                break
+                            }
+                            if (!current() || s.microphoneEnded) break
+                            l.closed.add(id)
+                            if (turn.answer.isNotBlank() && turn.transcript.isNotBlank()) {
+                                if (history.size == 2) history.removeFirst()
+                                history.addLast(listOf(turn.transcript, turn.answer))
+                            }
+                            delay(140)
+                            setPhase(l, AssistantPhase.LISTENING)
+                            val next = mic.waitForSpeech()
+                            turn.follow(true)
+                            val onset = withTimeoutOrNull(8_000) { next.await() }
+                            turn.follow(false)
+                            if (onset == null) {
+                                turn.trace("IDLE")
+                                break
+                            }
+                            startMs = onset
+                        }
+                    } finally {
+                        reader?.cancel()
+                    }
+                }
+            } catch (_: TimeoutCancellationException) {
+                labVoice.partnerFailure(mic.job, "SESSION_TIMEOUT")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                labVoice.partnerFailure(mic.job, e.message?.takeIf { it.matches(Regex("[A-Z_]{1,32}")) } ?: "PARTNER")
+            } finally {
+                active?.follow(false)
+                active?.stop()
+                mic.endInput()
+                if (link === l && l.partnerMic === mic) {
+                    micDiagnostics.finish(MicReport.End.STREAM_END)
+                    setPhase(l, AssistantPhase.LISTENING)
+                }
+            }
+        }
+        l.partnerMic = mic
+        if (labVoice.attachPartner(mic.job)) mic.job.start() else mic.stop()
+    }
+
+    private fun startLab(l: Link, turn: LabTurn, meter: MicDiagnostics.Meter?) {
+        ears?.stop()
+        ears = null
+        micEnded?.complete(Unit)
+        micEnded = null
+        l.listening = turn.micId
+        l.lab = turn
+        l.labIds.add(turn.micId)
+        l.claimed.add(turn.micId)
+        turn.simplified = l.simplified
+        fun current() = link === l && l.lab === turn
+        turn.launchIn(scope, meter, onCommitted = {
+            if (current()) {
+                setPhase(l, AssistantPhase.THINKING)
+                holdOn(l, turn.interaction)
+            }
+        }, play = play@ { text, pcm ->
+            if (turn.useMedia()) {
+                check(current()) { "CLOSED" }
+                val address = (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address
+                setPhase(l, AssistantPhase.SPEAKING)
+                turn.mediaDrained(streamLabMedia(context, address, pcm, turn::sentFirst))
+                return@play
+            }
+            // Leave a brief window for an ev57 following the microphone's end.
+            if (turn.requestId == null) delay(180)
+            val id = turn.interaction
+            check(current() && id !in l.closed && turn.micId !in l.closed) { "CLOSED" }
+            check(turn.streamId.isNotBlank()) { "NO_STREAM_ID" }
+            stream(l, id, "…", text, emptyList(), complete = !turn.session, listen = false,
+                frames = turn.packets(pcm), lab = turn)
+            l.answered.add(id)
+            l.answered.add(turn.micId)
+        }, done = {
+            if (current()) {
+                micDiagnostics.finish(MicReport.End.STREAM_END)
+                setPhase(l, AssistantPhase.LISTENING)
+            }
+        })
+    }
+
     /** Stream phone speech; partner turns with simplified forwarding send the VARM before audio. */
     private suspend fun stream(
         l: Link, interaction: String, transcript: String, text: String, packets: List<OpusPacket>, complete: Boolean, listen: Boolean,
         card: String? = null,
+        frames: Flow<List<OpusPacket>> = packets.chunked(2).asFlow(),
+        lab: LabTurn? = null,
     ) {
+        val simplified = lab?.simplified ?: l.simplified
         val mux = l.mux
         val m0 = checkNotNull(l.m0)
         val s0 = checkNotNull(l.s0)
         check(interaction !in l.partnerTurns || (link === l && l.partnerCanAnswer(interaction))) { "The glasses closed this 3p turn before playback" }
         if (interaction !in l.partnerTurns) preamble(l, interaction, transcript, text)
         val answer = netEvent(EV_VOICE_ACTION_RESPONSE, varm(interaction, transcript, text, card = card != null))
-        val answerBeforeAudio = l.simplified && interaction in l.partnerTurns
-        if (answerBeforeAudio) sendNetEvent(l, m0, answer)
+        val answerBeforeAudio = simplified && interaction in l.partnerTurns
+        if (answerBeforeAudio) {
+            sendNetEvent(l, m0, answer)
+            lab?.trace("→53")
+        }
         val mono = System.nanoTime() / 1_000_000
         val e388 = ThriftWriter().i64(1, System.currentTimeMillis()).i64(2, mono).str(3, interaction).done()
         mux.send(m0, netEvent(EV_TTS_START_INFO, e388), messageType = MT_NET_EVENT)
@@ -2112,33 +2526,50 @@ class Assistant(
 
         // Field 1 is the stream the glasses allocated. Without it they drop the stream silently.
         val streamInteraction = if (interaction in l.partnerTurns) l.sessionOf.getValue(interaction) else interaction
-        val streamId = l.streamIds[interaction] ?: l.streamIds[streamInteraction] ?: l.latestStream
+        val streamId = lab?.streamId ?: l.streamIds[interaction] ?: l.streamIds[streamInteraction] ?: l.latestStream
         val header = (if (streamId.isNotEmpty()) Wire.fieldString(1, streamId) else ByteArray(0)) +
             Wire.fieldString(2, interaction) + Wire.fieldVarint(4, 1) + Wire.fieldVarint(7, 1) + Wire.fieldVarint(19, 1)
         if (streamId.isEmpty()) say("No stream id from the glasses for this answer; it may not play")
         mux.send(s0, header, messageType = MT_STREAM_HEADER)
 
         setPhase(l, AssistantPhase.SPEAKING)
-        val start = System.nanoTime()
-        var dueUs = 0L
-        for ((i, chunk) in packets.chunked(2).withIndex()) {
-            check(interaction !in l.partnerTurns || (link === l && l.partnerCanAnswer(interaction))) { "The glasses closed this 3p turn during playback" }
-            val frame = chunk.fold(ByteArray(0)) { acc, p ->
-                acc + ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(p.data.size).array() + p.data
+        var first = true
+        var dueNs = System.nanoTime()
+        var ended = false
+        try {
+            frames.collect { chunk ->
+                check(lab == null || (link === l && l.lab === lab && interaction !in l.closed)) { "CLOSED" }
+                check(interaction !in l.partnerTurns || (link === l && l.partnerCanAnswer(interaction))) { "The glasses closed this 3p turn during playback" }
+                val frame = chunk.fold(ByteArray(0)) { acc, p ->
+                    acc + ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(p.data.size).array() + p.data
+                }
+                if (first) {
+                    first = false
+                    mux.send(s0, frame, messageType = MT_STREAM_AUDIO)
+                    lab?.sentFirst()
+                    if (simplified && !answerBeforeAudio) sendNetEvent(l, m0, answer)
+                } else {
+                    // A bare header: tagged with type 0, only the first 40 ms would ever play.
+                    mux.send(s0, frame)
+                }
+                val now = System.nanoTime()
+                // A network pause must not cause a burst of catch-up audio.
+                if (lab != null && now - dueNs > 40_000_000L) dueNs = now
+                dueNs += chunk.sumOf { it.durationUs } * 1000
+                val wait = (dueNs - now) / 1_000_000
+                if (wait > 0) delay(wait)
             }
-            if (i == 0) {
-                mux.send(s0, frame, messageType = MT_STREAM_AUDIO)
-                if (l.simplified && !answerBeforeAudio) sendNetEvent(l, m0, answer)
-            } else {
-                // A bare header: tagged with type 0, only the first 40 ms would ever play.
-                mux.send(s0, frame)
+            check(lab == null || !first) { "EMPTY_REPLY" }
+            mux.send(s0, ByteArray(0), messageType = MT_STREAM_END)
+            ended = true
+        } finally {
+            if (!ended && lab != null && link === l && l.lab === lab && interaction !in l.closed) {
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(250) { runCatching { mux.send(s0, ByteArray(0), messageType = MT_STREAM_END) } }
+                }
             }
-            dueUs += chunk.sumOf { it.durationUs }
-            val wait = dueUs / 1000 - (System.nanoTime() - start) / 1_000_000
-            if (wait > 0) delay(wait)
         }
-        mux.send(s0, ByteArray(0), messageType = MT_STREAM_END)
-        if (!l.simplified) sendNetEvent(l, m0, answer)
+        if (!simplified) sendNetEvent(l, m0, answer)
         // Without it the glasses stay in their answering state with the mic on, and never offer a follow-up.
         if (complete) sendNetEvent(l, m0, voiceComplete(interaction, text, listen, card, streamed = true))
 
@@ -2147,7 +2578,7 @@ class Assistant(
             mux.send(m0, event, messageType = MT_NET_EVENT)
             delay(20)
         }
-        say("Answered: \"$text\"")
+        if (lab == null) say("Answered: \"$text\"")
     }
 
     /**
@@ -2172,7 +2603,16 @@ class Assistant(
         if (parts.size < 4) return say("Stream status $text")
         val ms = parts.last().toLongOrNull() ?: return
         val pcm = parts[parts.size - 2].toLongOrNull() ?: return
-        val interaction = parts.subList(1, parts.size - 2).joinToString("_")
+        val lab = link?.lab
+        val interaction = if (lab?.partner == true && text.startsWith(lab.streamId + "_")) {
+            text.removePrefix(lab.streamId + "_").substringBeforeLast('_').substringBeforeLast('_')
+        } else parts.subList(1, parts.size - 2).joinToString("_")
+        link?.lab?.takeIf { it.matches(interaction) }?.let {
+            if (it.partner) it.note(MT_STREAM_STATUS)
+            it.played(pcm / PCM_BYTES_PER_MS)
+            return
+        }
+        if (lab?.partner == true) lab.trace("5005/other")
         update(link?.typedOf?.get(interaction) ?: interaction) { it.copy(playedMs = pcm / PCM_BYTES_PER_MS) }
         if (pcm < (ms - PLAYED_SLACK_MS) * PCM_BYTES_PER_MS) say("The glasses played only ${pcm / PCM_BYTES_PER_MS} ms of $ms ms")
     }

@@ -191,6 +191,15 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
     /** The value in force: what is stored, else the firmware default. Null when neither is known. */
     fun value(key: String): String? = _state.value.stored[key] ?: catalogue[key]?.default
 
+    /** A delayed read can confirm a write after the initial settle window marked it as refused. */
+    fun confirmReadBack(key: String, expected: String) {
+        _state.update { state ->
+            if (key in state.kept && !state.unserved && key !in state.pending && state.stored[key] == expected) {
+                state.copy(kept = state.kept - key)
+            } else state
+        }
+    }
+
     fun read(full: Boolean = false) {
         scope.launch { reads.withLock { readNow(full) } }
     }

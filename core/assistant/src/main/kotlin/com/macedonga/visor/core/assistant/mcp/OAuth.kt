@@ -35,7 +35,7 @@ internal data class AuthServer(
 /** Where a sign-in sends the browser back. */
 object OAuthRedirects {
     /** The app's own redirect, a private-use scheme (RFC 8252). */
-    const val APP = "com.macedonga.visor:/oauth"
+    const val APP = "com.macedonga.visor.lab:/oauth"
 
     /** For servers that only take loopback redirects; the port is fixed so a client registered by hand keeps working. */
     const val LOOPBACK_PORT = 47219

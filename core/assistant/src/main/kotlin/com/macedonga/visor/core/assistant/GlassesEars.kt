@@ -50,6 +50,7 @@ class GlassesEars(
     private var writer: Thread? = null
     private val queue = LinkedBlockingQueue<ShortArray>(800)
     private var decoder: MicOpusDecoder? = null
+    internal var meter: MicDiagnostics.Meter? = null
 
     private class Piece(val atMs: Long, val samples: ShortArray)
     private val recorded = ArrayDeque<Piece>()
@@ -74,12 +75,13 @@ class GlassesEars(
     private var speechFrom = 0L
 
     /** From now on audio is taken; the recogniser starts on the main thread and reads what was queued meanwhile. */
-    fun start() {
+    fun start(diagnosticsOnly: Boolean = false) {
         if (accepting || closed) return
-        val canRecognize = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        val canRecognize = !diagnosticsOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             SpeechRecognizer.isRecognitionAvailable(context) &&
             context.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        if (!canRecognize && !keepAudio) {
+        // The glasses already sent these bytes. Measuring them never opens Android's microphone.
+        if (!canRecognize && !keepAudio && meter == null) {
             when {
                 Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU -> onProblem("hearing the glasses needs Android 13 or newer")
                 !SpeechRecognizer.isRecognitionAvailable(context) -> onProblem("this phone has no speech recognition")
@@ -87,7 +89,8 @@ class GlassesEars(
             }
             return
         }
-        decoder = runCatching { MicOpusDecoder(onProblem) }.getOrElse {
+        decoder = runCatching { MicOpusDecoder(onProblem).also { it.meter = meter } }.getOrElse {
+            meter?.error()
             onProblem("no Opus decoder: ${it.message}")
             return
         }
@@ -98,11 +101,13 @@ class GlassesEars(
 
     /** One chunk from the glasses' s0 microphone stream. */
     fun hear(chunk: ByteArray) {
+        meter?.chunk(chunk.size)
         if (!accepting) return
         decoder?.decode(chunk, ::take)
     }
 
     private fun take(samples: ShortArray, ms: Long) {
+        meter?.pcm(samples)
         if (keepAudio) keep(samples, ms)
         if (recognizing) queue.offer(samples)
     }
@@ -387,11 +392,12 @@ internal fun wav16k(samples: ShortArray): ByteArray {
 
 /**
  * Unpacks and decodes the glasses' s0 Opus microphone stream to 16 kHz 16-bit mono PCM. Chunks carry repeated records
- * of either `[u32 LE len][u32 LE ms][u32 BE opus len][u32 BE range][opus]` (a follow-up or Live AI) or `[u32 BE len][opus]`
+ * of either `[u32 LE len][u32 LE ms][u32 BE opus len][u32 BE range][opus]` (a follow-up or Live AI) or `[u32 BE len][optional u32 BE range][opus]`
  * (a plain question, with no time: each packet's own length is counted). Audio-only glasses group their packets:
  * `[u32 LE len][u32 LE ms][5 bytes]`, then `[u32 LE opus len][opus]` up to len (#80).
  */
 internal class MicOpusDecoder(private val onProblem: (String) -> Unit) {
+    internal var meter: MicDiagnostics.Meter? = null
     private val codec = opusDecoder()
     private val info = MediaCodec.BufferInfo()
     private var odd: ByteArray? = null
@@ -408,16 +414,13 @@ internal class MicOpusDecoder(private val onProblem: (String) -> Unit) {
     fun decode(chunk: ByteArray, onSamples: (samples: ShortArray, clockMs: Long) -> Unit) {
         if (closed) return
         val b = ByteBuffer.wrap(chunk)
-        // A little-endian length read big-endian is far larger than the chunk, so this tells the two apart.
-        if (b.remaining() >= 5 && b.getInt(0) in 1..b.remaining() - 4) {
-            while (b.remaining() >= 5) {
+        val header = micPacketHeaderSize(chunk)
+        if (header != null) {
+            while (b.hasRemaining()) {
                 val n = b.int
-                if (n <= 0 || n > b.remaining()) {
-                    if (odd == null) odd = chunk
-                    return
-                }
+                if (header == 8) b.int // Encoder range, not part of the Opus packet.
                 val packet = ByteArray(n).also { b.get(it) }
-                decodePacket(packet, clockMs, onSamples)
+                decodePacket(packet, clockMs, onSamples, "BE$header")
                 clockMs += opusDurationUs(packet) / 1000
             }
             return
@@ -433,12 +436,18 @@ internal class MicOpusDecoder(private val onProblem: (String) -> Unit) {
             if (opusLen in 1..b.remaining()) {
                 val packet = ByteArray(opusLen).also { b.get(it) }
                 clockMs = ms
-                decodePacket(packet, ms, onSamples)
+                decodePacket(packet, ms, onSamples, "TS16")
             } else if (!grouped(b, at, len, ms, onSamples)) {
-                if (odd == null) odd = chunk
+                markOdd(chunk)
                 return
             }
         }
+        if (b.hasRemaining()) meter?.error()
+    }
+
+    private fun markOdd(chunk: ByteArray) {
+        if (meter != null) meter?.error()
+        else if (odd == null) odd = chunk
     }
 
     private fun grouped(
@@ -457,20 +466,23 @@ internal class MicOpusDecoder(private val onProblem: (String) -> Unit) {
         var t = ms
         for (packet in packets) {
             clockMs = t
-            decodePacket(packet, t, onSamples)
+            decodePacket(packet, t, onSamples, "GROUP")
             t += opusDurationUs(packet) / 1000
         }
         return true
     }
 
-    private fun decodePacket(packet: ByteArray, ms: Long, onSamples: (samples: ShortArray, clockMs: Long) -> Unit) {
+    private fun decodePacket(
+        packet: ByteArray, ms: Long, onSamples: (samples: ShortArray, clockMs: Long) -> Unit, framing: String,
+    ) {
+        meter?.packet(framing, opusDurationUs(packet))
         var t = ms
         runCatching {
-            codec.decode16k(packet, ms * 1000, info, onDropped = { dropped++ }).forEach {
+            codec.decode16k(packet, ms * 1000, info, onDropped = { dropped++; meter?.drop() }).forEach {
                 onSamples(it, t)
                 t += it.size * 1000L / 16_000
             }
-        }
+        }.onFailure { meter?.error() }
         // The real output format is known only once the codec has given audio.
         if (!formatSaid && t > ms) {
             formatSaid = true
@@ -486,20 +498,11 @@ internal class MicOpusDecoder(private val onProblem: (String) -> Unit) {
         if (closed) return
         var t = clockMs
         runCatching {
-            val i = codec.dequeueInputBuffer(2_000)
-            if (i >= 0) codec.queueInputBuffer(i, 0, 0, clockMs * 1000, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-            while (true) {
-                val o = codec.dequeueOutputBuffer(info, 1_000)
-                if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
-                if (o < 0) break
-                codec.pcm16k(o, info)?.let { pcm ->
-                    onSamples(pcm, t)
-                    t += pcm.size * 1000L / 16_000
-                }
-                codec.releaseOutputBuffer(o, false)
-                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+            codec.drain16k(clockMs * 1000, info) { pcm ->
+                onSamples(pcm, t)
+                t += pcm.size * 1000L / 16_000
             }
-        }
+        }.onFailure { meter?.error() }
     }
 
     fun reportOdd() {
@@ -535,6 +538,25 @@ fun speechTag(locale: Locale): String = when {
 internal fun recognizeIntent(tag: String): Intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
     .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
     .putExtra(RecognizerIntent.EXTRA_LANGUAGE, tag)
+
+/** Flush any queued Opus output before closing the microphone decoder. */
+internal fun MediaCodec.drain16k(
+    ptsUs: Long, info: MediaCodec.BufferInfo, waitUs: Long = 1_000, accept: (ShortArray) -> Unit,
+) {
+    val i = dequeueInputBuffer(2_000)
+    if (i >= 0) queueInputBuffer(i, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+    while (true) {
+        val o = dequeueOutputBuffer(info, waitUs)
+        if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
+        if (o < 0) break
+        try {
+            pcm16k(o, info)?.let(accept)
+        } finally {
+            releaseOutputBuffer(o, false)
+        }
+        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+    }
+}
 
 /** One Opus packet through [opusDecoder], out as 16 kHz mono. A packet with no free input buffer is dropped: [onDropped]. */
 internal fun MediaCodec.decode16k(packet: ByteArray, ptsUs: Long, info: MediaCodec.BufferInfo, onDropped: () -> Unit = {}): List<ShortArray> {

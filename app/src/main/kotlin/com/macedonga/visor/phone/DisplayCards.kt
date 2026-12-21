@@ -185,7 +185,7 @@ class DisplayCards @Inject constructor(
         Math.round(if (LocalePreferences.getTemperatureUnit() == TemperatureUnit.FAHRENHEIT) celsius * 9 / 5 + 32 else celsius).toString() + "°"
 
     private companion object {
-        const val APP = "com.macedonga.visor"
+        val APP = com.macedonga.visor.BuildConfig.APPLICATION_ID
         const val CLOSE = "close"
         const val SHOW_MS = 30_000L
         const val DAYS_SHOWN = 3

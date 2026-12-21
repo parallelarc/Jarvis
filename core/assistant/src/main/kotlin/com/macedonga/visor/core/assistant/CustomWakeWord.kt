@@ -1,6 +1,10 @@
 package com.macedonga.visor.core.assistant
 
 import android.media.MediaCodec
+import android.util.Log
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withContext
 import com.macedonga.visor.core.protocol.ThriftWriter
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
@@ -8,6 +12,7 @@ import java.nio.ByteOrder
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -112,7 +117,82 @@ class CustomWakeWord internal constructor(
         return speechOf(t.pcm.toByteArray())
     }
 
+    @Volatile private var button: Channel<Pair<Int, ByteArray>>? = null
+
+    /** Read only the temporary mic stream. Never send an utterance, enrollment or clear command. */
+    internal suspend fun buttonListen(submit: Deferred<Unit>, accept: (ShortArray) -> Unit) {
+        val channel = Channel<Pair<Int, ByteArray>>(128)
+        val request = UUID.randomUUID().toString()
+        check(button == null && take == null) { "AUDIO_BUSY" }
+        val decoder = opusDecoder()
+        var id: String? = null
+        var packets = 0
+        var decoded = 0
+        var ptsUs = 0L
+        var streamEnded = false
+        val info = MediaCodec.BufferInfo()
+        try {
+            button = channel
+            id = begin("Hey Meta") ?: error("NO_ASSISTANT")
+            check(capture(true, request)) { "MIC_REQUEST" }
+            Log.i("VisorButton", "Requested glasses mic")
+            var header = false
+            while (true) {
+                val event = withTimeoutOrNull(if (packets == 0) 3500L else 2000L) { channel.receive() }
+                    ?: if (packets > 0) throw ButtonStreamEnded("MIC_STALLED")
+                    else error(if (header) "MIC_NO_PACKETS" else "MIC_NO_STREAM")
+                when (event.first) {
+                    MT_ENROLLMENT_HEADER -> {
+                        header = true
+                        Log.i("VisorButton", "Glasses mic header bytes=" + event.second.size)
+                    }
+                    MT_STREAMER_DATA -> for (packet in packetsOf(event.second)) {
+                        if (packet.isEmpty()) continue
+                        packets++
+                        for (samples in decoder.decode16k(packet, ptsUs, info)) {
+                            decoded += samples.size
+                            accept(samples)
+                        }
+                        ptsUs += opusDurationUs(packet)
+                    }
+                    MT_STREAMER_END -> if (packets > 0) throw ButtonStreamEnded("MIC_ENDED")
+                }
+            }
+        } catch (e: ButtonStreamEnded) {
+            streamEnded = true
+            throw e
+        } finally {
+            button = null
+            channel.cancel()
+            withContext(NonCancellable) {
+                id?.let { session ->
+                    runCatching { withTimeoutOrNull(1000) { capture(false, request) } }
+                    runCatching { withTimeoutOrNull(1000) { end(session) } }
+                }
+            }
+            try {
+                // The last packet is usually still queued when the user taps Send.
+                if (packets > 0 && (streamEnded || (submit.isCompleted && !submit.isCancelled))) {
+                    val tail = mutableListOf<ShortArray>()
+                    runCatching { decoder.drain16k(ptsUs, info, waitUs = 5_000) { tail.add(it) } }
+                    for (samples in tail) {
+                        decoded += samples.size
+                        accept(samples)
+                    }
+                }
+            } finally {
+                runCatching { decoder.stop() }
+                decoder.release()
+                Log.i("VisorButton", "Glasses mic released packets=$packets samples=$decoded")
+            }
+        }
+    }
+
     internal fun onStream(type: Int, payload: ByteArray) {
+        button?.let { channel ->
+            if (channel.trySend(type to payload.copyOf()).isFailure) channel.close(ButtonStreamEnded("MIC_OVERRUN"))
+            return
+        }
         val t = take ?: return
         when (type) {
             MT_ENROLLMENT_HEADER -> t.header = payload.toHexString(0, minOf(48, payload.size))

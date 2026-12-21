@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name" translatable="false">Visor</string>
+    <string name="app_name" translatable="false">Jarvis</string>
     <string name="cancel">Cancel</string>
     <string name="done">Done</string>
     <string name="allow">Allow</string>

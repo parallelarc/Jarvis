@@ -159,6 +159,7 @@ class HomeViewModel @Inject constructor(
     val band: BandLink,
     val bands: Bands,
     val star: StarAsk,
+    val runtime: com.macedonga.visor.core.assistant.Assistant,
 ) : ViewModel() {
     /** The LE link is up: the glasses are right here, whatever RFCOMM says. */
     val nearby = keeper.connected
@@ -477,6 +478,9 @@ fun HomeScreen(
                     WaitingCard(waiting, previews, transferring || leaving, if (leaving) 1f else imp.progress, onImport, m, problem, overBluetooth, ready)
                 }
             } else null
+            if (model.runtime.labVoice.available && !elsewhere && !adding) {
+                item(key = "lab_button") { LabTalkButton(model.runtime, ready) }
+            }
             item(key = "hero") {
                 val here = (ready && state.device != null) || importing
                 val lastCapture = if (elsewhere) null else listOfNotNull(shots.firstOrNull()?.takenAt, captures.mapNotNull { it.takenAtMillis }.maxOrNull()).maxOrNull()

@@ -67,7 +67,11 @@ class Shutter(private val connection: GlassesConnection) {
         }
         val answered = coroutineScope {
             // Watching before sending, so a quick answer is not missed; the state at hand is not one.
-            val seen = async(start = CoroutineStart.UNDISPATCHED) { withTimeoutOrNull(ANSWER_MS) { connection.state.map { it.device?.camera }.drop(1).first(done) } }
+            val seen = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeoutOrNull(ANSWER_MS) {
+                    connection.state.map { it.device?.camera }.distinctUntilChanged().drop(1).first(done)
+                }
+            }
             connection.submit { it.sendOnService(SVC_STATUS, SnApp.MT_SNINTENT, intent()) }
             seen.await()
         }
