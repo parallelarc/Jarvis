@@ -51,6 +51,7 @@ import com.macedonga.visor.gallery.notePlaces
 import com.macedonga.visor.home.moodWords
 import com.macedonga.visor.features.Features
 import com.macedonga.visor.features.keepFocusOnWear
+import com.macedonga.visor.language.LanguageInstaller
 import com.macedonga.visor.language.keepAssistantConfig
 import com.macedonga.visor.log.EventLog
 import com.macedonga.visor.notify.PhoneContacts
@@ -150,6 +151,8 @@ class GlassesService : Service() {
 
     @Inject
     lateinit var voiceLens: VoiceLens
+    @Inject
+    lateinit var languages: LanguageInstaller
     private var feedback: Job? = null
 
     @Inject
@@ -219,6 +222,7 @@ class GlassesService : Service() {
             notePlaces(this, scope, connection, media.places)
             importOnItsOwn(this, scope, connection, media, importChoice)
             keepAssistantConfig(scope, connection, glassesConfig, glassesSettings, assistantConfig, log)
+            languages.resumeChineseOnConnect(scope, assistant)
             developer.keep(scope)
             keepCameraInLine(scope, glassesSettings, assistantConfig, log)
             keepMuseWithWakeWord(scope, glassesSettings, log)

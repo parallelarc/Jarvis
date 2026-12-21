@@ -1,0 +1,8 @@
+<resources>
+    <string name="voice_need_assistant">请先开启眼镜上的语音助手，才能使用 Hey Meta。</string>
+    <string name="voice_need_wake">请先在眼镜上开启 Hey Meta 唤醒词。</string>
+    <string name="voice_wait_switches">正在等待眼镜确认语音设置。</string>
+    <string name="voice_keep">重连后继续中文问答</string>
+    <string name="voice_keep_hint">仅对这副眼镜生效。眼镜仍使用中文并允许 Hey Meta 时恢复。关闭问答会清除此选项。</string>
+    <string name="voice_continue">继续 3P 中文问答</string>
+</resources>

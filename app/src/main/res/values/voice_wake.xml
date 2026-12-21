@@ -1,0 +1,8 @@
+<resources>
+    <string name="voice_need_assistant">Turn on the glasses’ voice assistant to use Hey Meta.</string>
+    <string name="voice_need_wake">Enable Hey Meta on the glasses to start voice questions.</string>
+    <string name="voice_wait_switches">Waiting for the voice settings on the glasses.</string>
+    <string name="voice_keep">Resume after reconnecting</string>
+    <string name="voice_keep_hint">Only for these glasses while Chinese and Hey Meta are enabled. Turn off voice questions to clear this preference.</string>
+    <string name="voice_continue">Resume Chinese Q&amp;A</string>
+</resources>
