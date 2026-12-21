@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.view.View
@@ -24,7 +25,11 @@ import com.macedonga.visor.band.BandLink
 import com.macedonga.visor.dat.ManifestSync
 import com.macedonga.visor.core.assistant.Assistant
 import com.macedonga.visor.core.assistant.AssistantConfigStore
+import com.macedonga.visor.core.assistant.ButtonAction
+import com.macedonga.visor.core.assistant.ButtonSource
 import com.macedonga.visor.core.assistant.Hearing
+import com.macedonga.visor.core.assistant.LabPhase
+import com.macedonga.visor.core.assistant.buttonActive
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesLink
 import com.macedonga.visor.core.connection.GlassesState
@@ -194,6 +199,11 @@ class GlassesService : Service() {
         // One session only: later intents switch pair or retry.
         if (!started) {
             started = true
+            assistant.attachButtons(scope)
+            ContextCompat.registerReceiver(
+                this, voiceCommands, IntentFilter(ACTION_VOICE).apply { addDataScheme(VOICE_SCHEME) },
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
             connection.start(scope, targetFrom(intent))
             contacts.start(scope)
             sharing.start(scope)
@@ -214,19 +224,21 @@ class GlassesService : Service() {
             media.keepOnGlasses = { keepOnGlasses.on.value }
             notifications = scope.launch {
                 var shown: Shown? = null
-                combine(connection.state, liveNow(), outside.glimpse, ::Triple).collect { (state, now, glimpse) ->
-                    // The state changes every few seconds; the notification only when what it says does.
-                    val shows: Shown = now ?: status(state, glimpse)
+                combine(connection.state, liveNow(), outside.glimpse, voiceNow()) { state, now, glimpse, voice ->
+                    val shown: Shown = voice ?: now ?: status(state, glimpse)
+                    shown to state.noGlasses
+                }.collect { (shows, noGlasses) ->
                     if (shows != shown) {
                         shown = shows
                         val n = when (shows) {
                             is Status -> notification(shows)
                             is LiveNow -> liveNotification(shows)
+                            is VoiceNow -> voiceNotification(shows)
                         }
                         posted = n
                         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, n)
                     }
-                    if (state.noGlasses) stopSelf()
+                    if (noGlasses) stopSelf()
                 }
             }
         } else if (intent?.action == ACTION_RECONNECT) {
@@ -268,10 +280,14 @@ class GlassesService : Service() {
 
     override fun onDestroy() {
         running = false
+        if (started) {
+            unregisterReceiver(voiceCommands)
+        }
         // Blocking: a new session must not open while the glasses still hold this one.
         runBlocking {
             // The collector stops first, so nothing is posted once the connection ends.
             notifications?.cancelAndJoin()
+            if (started) assistant.detachButtons(scope)
             connection.stop()
         }
         if (watchingBluetooth) runCatching { unregisterReceiver(bluetoothBack) }
@@ -327,6 +343,64 @@ class GlassesService : Service() {
 
     /** What the ongoing notification shows: the connection, or the Live while it runs. */
     private sealed interface Shown
+
+    private data class VoiceNow(
+        val id: String, val source: ButtonSource, val phase: LabPhase, val seconds: Int, val stopped: Boolean, val sending: Boolean,
+    ) : Shown
+
+    private fun voiceNow() = assistant.buttonState.map { report ->
+        if (!report.buttonActive) null else VoiceNow(
+            report.buttonId, report.source, report.phase, report.sentMs / 1000, report.inputEnded, report.submitting,
+        )
+    }.distinctUntilChanged()
+
+    // Register only for this service lifetime. Tapping a stale action cannot restart a killed service.
+    private val voiceCommands = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != ACTION_VOICE) return
+            val parts = intent.data?.pathSegments ?: return
+            if (parts.size != 2) return
+            val action = ButtonAction.entries.firstOrNull { it.name == parts[1] } ?: return
+            assistant.buttonAction(parts[0], action)
+        }
+    }
+
+    private fun voiceNotification(now: VoiceNow): Notification {
+        val label = when {
+            now.sending -> getString(R.string.voice_sending)
+            now.phase == LabPhase.CONNECT -> getString(R.string.voice_waiting)
+            now.phase == LabPhase.THINK -> getString(R.string.voice_thinking)
+            now.phase == LabPhase.PLAY -> getString(R.string.voice_response)
+            now.stopped -> getString(R.string.voice_stalled, now.seconds)
+            else -> getString(R.string.voice_recording, now.seconds)
+        }
+        val builder = Notification.Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(if (now.source == ButtonSource.GLASSES) R.string.p62_native else R.string.p62_phone))
+            .setContentText(label)
+            .setShowWhen(false)
+            .setOnlyAlertOnce(true)
+            .setSmallIcon(R.drawable.ic_stat_visor)
+            .setOngoing(true)
+            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
+        fun add(action: ButtonAction, @StringRes text: Int) {
+            // Extras do not distinguish PendingIntents. Both the turn and the action are part of the URI.
+            val uri = Uri.Builder().scheme(VOICE_SCHEME).authority("turn").appendPath(now.id).appendPath(action.name).build()
+            val intent = Intent(ACTION_VOICE).setData(uri).setPackage(packageName)
+            val pending = PendingIntent.getBroadcast(this, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(Notification.Action.Builder(null, getString(text), pending).build())
+        }
+        if (!now.sending) when (now.phase) {
+            LabPhase.CONNECT -> add(ButtonAction.CANCEL, R.string.voice_discard)
+            LabPhase.UPLOAD -> {
+                if (now.stopped) add(ButtonAction.SEND_PARTIAL, R.string.voice_partial)
+                else add(ButtonAction.SEND, R.string.voice_send)
+                add(ButtonAction.CANCEL, R.string.voice_discard)
+            }
+            LabPhase.PLAY, LabPhase.THINK -> add(ButtonAction.INTERRUPT, R.string.voice_stop)
+            else -> Unit
+        }
+        return builder.build()
+    }
 
     /** What the Live is doing, for the notification. */
     private data class LiveNow(@StringRes val label: Int, val since: Long, val badge: String) : Shown
@@ -429,6 +503,8 @@ class GlassesService : Service() {
         const val CHANNEL_ID = "connection"
         const val LIVE_CHANNEL_ID = "live"
         const val NOTIFICATION_ID = 1
+        private const val ACTION_VOICE = "com.macedonga.visor.action.VOICE"
+        private const val VOICE_SCHEME = "jarvis-button"
         const val ACTION_STOP_LIVE = "com.macedonga.visor.action.STOP_LIVE"
         const val ACTION_RECONNECT = "com.macedonga.visor.action.RECONNECT"
         const val ACTION_RELOAD = "com.macedonga.visor.action.RELOAD"

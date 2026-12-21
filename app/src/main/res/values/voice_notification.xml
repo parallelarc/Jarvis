@@ -1,0 +1,14 @@
+<resources>
+    <string name="voice_sending">Sending recording…</string>
+    <string name="voice_thinking">Submitted · waiting for Codex</string>
+    <string name="voice_response">Playing on glasses</string>
+    <string name="voice_no_notifications">Notifications are off. Return here to send or cancel.</string>
+    <string name="voice_phone_foreground">Phone mic recordings are discarded when the app goes into the background.</string>
+    <string name="voice_waiting">Waiting for audio</string>
+    <string name="voice_recording">Recording · %1$d s</string>
+    <string name="voice_stalled">Stream stopped · %1$d s saved in this turn</string>
+    <string name="voice_send">Send</string>
+    <string name="voice_partial">Send recorded part</string>
+    <string name="voice_stop">Stop reply</string>
+    <string name="voice_discard">Discard</string>
+</resources>

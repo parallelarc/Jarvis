@@ -23,3 +23,12 @@
 ## 代码入口
 
 [LabTalkButton.kt](../../app/src/main/kotlin/com/macedonga/visor/home/LabTalkButton.kt) · [GlassesService.kt](../../app/src/main/kotlin/com/macedonga/visor/connection/GlassesService.kt) · [Assistant.kt](../../core/assistant/src/main/kotlin/com/macedonga/visor/core/assistant/Assistant.kt)
+
+## 已实现的行为
+
+连接服务负责创建和结束按键录音任务。页面重新订阅当前轮次，不靠按钮反转状态。通知不展示转写、回答和会话名，只有音源、阶段、时长和本轮可执行操作。通知权限关闭时从首页接管。手机麦克风是单独的前台选项，应用退到后台时丢弃尚未发送的手机录音。换页或旋转不会结束眼镜直连。
+
+- 等待有效音频时只能取消。收到连续音频后才能提交。停流后旧「发送」失效，必须点「发送已录部分」或「取消录音」。
+- 发送、取消均按轮次处理。重复提交只完成同一个信号。提交后「停止接收回复」终止本机接收和播放，无法撤销已交给 Codex 的工作。
+- 蓝牙或服务结束会取消后台任务。服务消失后旧通知无接收器，无法重启进程或发起新录音。日志不记录音频和回答。
+- 用 `ButtonTurnsTest` 覆盖等待时锁屏、16 个同时提交、停流时旧发送、过期通知、取消后迟到的回调、电话麦克风退后台和服务停止。这里的锁屏模拟生命周期回调，实际通知可见性、佩戴听感需另行验收。
