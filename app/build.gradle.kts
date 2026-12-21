@@ -96,4 +96,5 @@ dependencies {
     implementation(libs.hilt.android)
     implementation(libs.androidx.hilt.lifecycle.viewmodel.compose)
     ksp(libs.hilt.compiler)
+    testImplementation("junit:junit:4.13.2")
 }

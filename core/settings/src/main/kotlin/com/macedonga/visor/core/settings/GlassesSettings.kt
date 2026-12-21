@@ -66,6 +66,8 @@ data class SettingsState(
     val stored: Map<String, String> = emptyMap(),
     val reading: Boolean = false,
     val readAt: Long? = null,
+    // Cached settings are useful offline, but may not authorize a voice session on a new link.
+    val fullReadOnLink: Boolean = false,
     // Written and not yet seen on a read, key to the value asked for.
     val pending: Map<String, String> = emptyMap(),
     // Written, read back, and still the old value.
@@ -167,7 +169,7 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
                 if (ready) {
                     read(full = true)
                 } else {
-                    _state.update { it.copy(pending = emptyMap()) }
+                    _state.update { it.copy(pending = emptyMap(), fullReadOnLink = false) }
                 }
             }
         }
@@ -295,7 +297,15 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
         val now = System.currentTimeMillis()
         val objects = s.objects.mapValues { (_, list) -> synchronized(list) { list.toList() } }
         val stored = merge(objects, s.versions, full) {
-            it.copy(reading = false, readAt = if (finished || changed > 0) now else it.readAt)
+            val sameLink = connection.state.value.let { link ->
+                link.link == LinkState.READY && link.info != null && link.info === glasses.info &&
+                    link.target?.serial == it.pair
+            }
+            it.copy(
+                reading = false,
+                readAt = if (finished || changed > 0) now else it.readAt,
+                fullReadOnLink = sameLink && (if (full) finished else it.fullReadOnLink),
+            )
         }
         say(
             (if (full) "Read" else "Re-read") + " settings: $changed objects from ${s.objects.size} of ${namespaces.size} namespaces" +

@@ -36,7 +36,7 @@ import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.settings.GlassesSettings
 import com.macedonga.visor.core.assistant.AssistantConfigStore
 import com.macedonga.visor.core.assistant.Assistant
-import com.macedonga.visor.core.settings.asBool
+import com.macedonga.visor.core.assistant.buttonActive
 import com.macedonga.visor.settings.MicResult
 import com.macedonga.visor.settings.PartnerReport
 import com.macedonga.visor.settings.LensFeedbackSetting
@@ -94,6 +94,8 @@ fun LanguageScreen(model: LanguageViewModel = hiltViewModel()) {
     val lab = model.runtime.labVoice
     val mode by lab.mode.collectAsStateWithLifecycle()
     val config by model.assistant.config.collectAsStateWithLifecycle()
+    val retained by model.installer.keepForPair.collectAsStateWithLifecycle()
+    val button by model.runtime.buttonState.collectAsStateWithLifecycle()
     val talking = mode == LabMode.PARTNER
     val busy = work is LanguageWork.Working || switching != null || mic.probe || talking
     var asking by remember { mutableStateOf<GlassesLanguage?>(null) }
@@ -120,21 +122,42 @@ fun LanguageScreen(model: LanguageViewModel = hiltViewModel()) {
         item(key = "p3_probe") {
             Column {
                 val restore = model.installer.needsProbeRestore()
-                val canStart = ready && !busy && !mic.enabled && state.readAt != null && !state.unserved &&
-                    voiceId != null && state.pair != null && (restore || asBool(model.settings.value("wakeword_enabled")))
-                if (lab.available && !mic.probe && (!restore || talking)) {
+                val wake = model.installer.wakeState(glasses.target?.serial)
+                val canChange = ready && !busy && !mic.enabled && !button.buttonActive &&
+                    state.readAt != null && !state.unserved && voiceId != null && state.pair != null
+                val canStart = canChange && wake == VoiceWake.ENABLED
+                if (ready && !talking && !mic.probe && wake != VoiceWake.ENABLED) {
+                    Footnote(stringResource(when (wake) {
+                        VoiceWake.ASSISTANT_OFF -> R.string.voice_need_assistant
+                        VoiceWake.WAKE_OFF -> R.string.voice_need_wake
+                        else -> R.string.voice_wait_switches
+                    }))
+                    if (wake == VoiceWake.ASSISTANT_OFF) Rows({ GlassesRow(VOICE_ASSISTANT) })
+                    if (wake == VoiceWake.WAKE_OFF) Rows({ GlassesRow(VOICE_WAKE) })
+                }
+                if (lab.available && !mic.probe) {
                     SectionLabel(stringResource(R.string.p31_title))
                     Rows({
-                        ValueRow(stringResource(if (talking) R.string.p31_stop else R.string.p31_start), voiceId,
+                        ValueRow(stringResource(when {
+                            talking -> R.string.p31_stop
+                            restore -> R.string.voice_continue
+                            else -> R.string.p31_start
+                        }), voiceId,
                             onClick = when {
                                 talking -> ({ model.installer.stopProbe() })
                                 canStart && config.enabled -> ({ model.installer.probeChinese(diagnostics, lab) })
                                 else -> null
                             })
                     })
+                    val pair = state.pair
+                    if (pair != null && (talking || retained == pair)) Rows({
+                        ToggleRow(stringResource(R.string.voice_keep), retained == pair,
+                            onChange = { model.installer.keepChinese(pair, it) },
+                            sub = stringResource(R.string.voice_keep_hint))
+                    })
                     if (isDisplayBuild(glasses.info?.build)) LensFeedbackSetting(lab)
                     if (talking) PartnerReport(lab)
-                    else Footnote(stringResource(if (config.enabled) R.string.p31_info else R.string.p31_enable))
+                    else if (wake == VoiceWake.ENABLED) Footnote(stringResource(if (config.enabled) R.string.p31_info else R.string.p31_enable))
                 }
                 if (lab.available && !mic.probe) {
                     SectionLabel(stringResource(R.string.p50_title))
@@ -156,7 +179,7 @@ fun LanguageScreen(model: LanguageViewModel = hiltViewModel()) {
                         voiceId,
                         onClick = when {
                             mic.probe -> ({ model.installer.stopProbe() })
-                            canStart -> ({ model.installer.probeChinese(diagnostics) })
+                            canStart || (restore && canChange) -> ({ model.installer.probeChinese(diagnostics) })
                             else -> null
                         },
                     )

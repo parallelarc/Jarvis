@@ -5,7 +5,10 @@ import com.macedonga.visor.core.identity.token.withToken
 import android.content.Context
 import androidx.annotation.StringRes
 import com.macedonga.visor.R
+import com.macedonga.visor.core.assistant.Assistant
+import com.macedonga.visor.core.assistant.AssistantConfigStore
 import com.macedonga.visor.core.assistant.MicDiagnostics
+import com.macedonga.visor.core.assistant.buttonActive
 import com.macedonga.visor.core.assistant.LabMode
 import com.macedonga.visor.core.assistant.LabVoice
 import com.macedonga.visor.core.assistant.PhoneSpeech
@@ -40,6 +43,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -70,6 +74,7 @@ class LanguageError(message: String, @StringRes val words: Int, vararg val args:
 class LanguageInstaller @Inject constructor(
     @ApplicationContext private val context: Context,
     private val login: MetaLogin,
+    private val assistantConfig: AssistantConfigStore,
     private val connection: GlassesConnection,
     private val settings: GlassesSettings,
     private val live: LiveStream,
@@ -108,15 +113,58 @@ class LanguageInstaller @Inject constructor(
     private val _offersProblem = MutableStateFlow("")
     val offersProblem: StateFlow<String> = _offersProblem.asStateFlow()
 
-    private var job: Job? = null
+    @Volatile private var job: Job? = null
+    private val _keepForPair = MutableStateFlow<String?>(null)
+    val keepForPair = _keepForPair.asStateFlow()
+
+    /** Local opt-in is specific to a pair. It never changes a switch on the glasses. */
+    fun keepChinese(serial: String, on: Boolean) {
+        if (serial != connection.pair.value || settings.state.value.pair != serial) return
+        val saved = pairPrefs(context, "languages", serial)
+        if (on && (settings.value(VOICE_KEY) != CHINESE_VOICE || finishProbe?.isActive != true)) return
+        saved.edit().putBoolean(KEEP_CHINESE, on).apply()
+        _keepForPair.value = serial.takeIf { on }
+    }
+
+    fun resumeChineseOnConnect(service: CoroutineScope, assistant: Assistant) {
+        val lab = assistant.labVoice
+        if (!lab.available) return
+        service.launch {
+            combine(connection.running, connection.state, settings.state) { running, link, state ->
+                link.target?.serial?.takeIf {
+                    running && link.link == LinkState.READY && link.info != null &&
+                        it == state.pair && state.fullReadOnLink
+                }
+            }.distinctUntilChanged().collect { serial ->
+                if (serial == null) return@collect
+                val saved = pairPrefs(context, "languages", serial)
+                val opted = saved.getBoolean(KEEP_CHINESE, false)
+                _keepForPair.value = serial.takeIf { opted }
+                if (!opted) return@collect
+                val state = settings.state.value
+                val idle = lab.mode.value == LabMode.OFF && !assistant.buttonState.value.buttonActive &&
+                    !assistant.micDiagnostics.state.value.enabled
+                if (!state.canResumeChinese(serial, wakeState(serial), opted, assistantConfig.config.value.enabled, idle)) {
+                    return@collect
+                }
+                probeChinese(assistant.micDiagnostics, lab, resumePair = serial)
+            }
+        }
+    }
+
+    internal fun wakeState(pair: String?) = settings.state.value.voiceWake(pair) { settings.catalogue[it]?.default }
 
     // P3.0 tests the glasses alone. A phone recognizer and voice are still required for normal use().
     private val _probeStatus = MutableStateFlow(0)
     val probeStatus = _probeStatus.asStateFlow()
     @Volatile private var finishProbe: CompletableDeferred<Unit>? = null
-    fun stopProbe() { finishProbe?.complete(Unit) }
+    fun stopProbe() {
+        connection.pair.value?.let { keepChinese(it, false) }
+        finishProbe?.complete(Unit)
+    }
 
-    fun probeChinese(diagnostics: MicDiagnostics, lab: LabVoice? = null) {
+    @Synchronized
+    fun probeChinese(diagnostics: MicDiagnostics, lab: LabVoice? = null, resumePair: String? = null) {
         val state = settings.state.value
         val previous = lab?.mode?.value
         val pair = state.pair ?: return
@@ -124,16 +172,21 @@ class LanguageInstaller @Inject constructor(
             state.readAt == null || state.unserved || VOICE_KEY in state.pending ||
             connection.pair.value != pair || diagnostics.state.value.enabled) return
         val current = settings.value(VOICE_KEY)?.takeIf { it.isNotBlank() } ?: return
-        val target = PARTNER_LANGUAGES.single { it.locale == "zh_CN" }.defaultVoice
+        val target = CHINESE_VOICE
         val saved = pairPrefs(context, "languages", pair)
         val original = if (current == target) saved.getString(PROBE_ORIGINAL, null) else current
-        val restoreOnly = current == target && original != null
+        val restoreOnly = current == target && original != null && lab == null
+        if (!restoreOnly && wakeState(pair) != VoiceWake.ENABLED) return
+        if (lab != null && (!lab.available || !assistantConfig.config.value.enabled)) return
+        if (resumePair != null && (resumePair != pair || current != target || !state.fullReadOnLink ||
+                !saved.getBoolean(KEEP_CHINESE, false) || previous != LabMode.OFF)) return
+        if (restoreOnly) keepChinese(pair, false)
         val stop = CompletableDeferred<Unit>().also { finishProbe = it }
         _work.value = LanguageWork.Idle
         diagnostics.enable(true, probe = true)
         job = scope.launch {
-            fun samePair() = connection.pair.value == pair && settings.state.value.pair == pair &&
-                connection.state.value.link == LinkState.READY
+            fun samePair() = connection.running.value && connection.pair.value == pair && settings.state.value.pair == pair &&
+                connection.state.value.target?.serial == pair && connection.state.value.link == LinkState.READY
             try {
                 if (!restoreOnly) {
                     _probeStatus.value = R.string.p3_switching
@@ -144,16 +197,20 @@ class LanguageInstaller @Inject constructor(
                         }
                         switchVoice(target)
                     }
-                    check(samePair() && !settings.state.value.unserved && settings.state.value.stored[VOICE_KEY] == target)
+                    check(samePair() && wakeState(pair) == VoiceWake.ENABLED && settings.state.value.stored[VOICE_KEY] == target)
                     if (lab == null) {
                         _probeStatus.value = R.string.p3_ready
                         withTimeoutOrNull(180_000L) { stop.await() }
-                    } else if (!stop.isCompleted) {
+                    } else if (!stop.isCompleted && assistantConfig.config.value.enabled) {
                         lab.select(LabMode.PARTNER)
                         diagnostics.enable(true)
                         _probeStatus.value = R.string.p31_ready
                         val disconnected = launch {
-                            connection.state.first { it.link != LinkState.READY || connection.pair.value != pair }
+                            combine(connection.running, connection.state, settings.state, assistantConfig.config) { running, link, state, config ->
+                                !running || !config.enabled || link.link != LinkState.READY || link.target?.serial != pair ||
+                                    state.pair != pair || state.stored[VOICE_KEY] != target ||
+                                    wakeState(pair) != VoiceWake.ENABLED
+                            }.first { it }
                             stop.complete(Unit)
                         }
                         try {
@@ -171,7 +228,11 @@ class LanguageInstaller @Inject constructor(
             } catch (_: Exception) {
                 _probeStatus.value = if (VOICE_KEY in settings.state.value.kept) R.string.language_kept else R.string.p3_unconfirmed
             } finally {
-                if (original != null) {
+                if (!assistantConfig.config.value.enabled && lab != null) {
+                    saved.edit().remove(KEEP_CHINESE).apply()
+                    _keepForPair.compareAndSet(pair, null)
+                }
+                if (original != null && !saved.getBoolean(KEEP_CHINESE, false)) {
                     if (samePair() && (settings.value(VOICE_KEY) == target || settings.state.value.pending[VOICE_KEY] == target)) {
                         _probeStatus.value = R.string.p3_restoring
                         try {
@@ -197,7 +258,8 @@ class LanguageInstaller @Inject constructor(
         }
     }
 
-    fun needsProbeRestore() = settings.value(VOICE_KEY) == "3p_zh_CN.0" && prefs.contains(PROBE_ORIGINAL)
+    fun needsProbeRestore() = settings.value(VOICE_KEY) == CHINESE_VOICE && prefsPair == settings.state.value.pair &&
+        prefs.contains(PROBE_ORIGINAL)
 
     init {
         // The voice in use says its language is there.
@@ -360,6 +422,7 @@ class LanguageInstaller @Inject constructor(
     }
 
     private companion object {
+        const val KEEP_CHINESE = "resume_jarvis_chinese"
         const val PROBE_ORIGINAL = "lab_p3_voice_before_probe"
         const val NAMESPACE = "language_resource"
         const val KEY_INSTALLED = "installed"
