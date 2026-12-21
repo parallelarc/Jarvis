@@ -1,0 +1,4 @@
+interface:
+  display_name: "眼镜设备与操作"
+  short_description: "查询 Meta 眼镜电量和存储状态，发现当前固件支持的亮度、音量和导航等操作。"
+  default_prompt: "使用 $visor-device 处理我的眼镜请求。"
