@@ -1,0 +1,10 @@
+<resources>
+    <string name="hd_web_title">Meta AI 网页图卡 · v131 起</string>
+    <string name="hd_web_hint">可选。本机生成 600 × 600 无损 PNG。添加或打开快捷方式会把测试图发给 httpbun.com，仅在信任该网站时使用。图中没有照片和会话内容。</string>
+    <string name="hd_web_copy">复制测试网址</string>
+    <string name="hd_web_recopy">再次复制同一网址</string>
+    <string name="hd_web_steps">在 Meta AI 的设备设置 → 应用 → 添加快捷方式，粘贴网址并保存。在眼镜的应用列表打开 Jarvis，读出数字和左上角的形状。</string>
+    <string name="hd_web_match">编号一致。左上应为实心正方形，右上为加号，下方左右分别为两道和三道竖线。</string>
+    <string name="hd_web_remove">完成后请到 Meta AI 移除本次添加的 Jarvis 快捷方式。在这里清除只会重置本次核对。</string>
+    <string name="hd_web_end">清除核对</string>
+</resources>

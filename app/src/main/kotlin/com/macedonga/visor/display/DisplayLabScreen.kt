@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -39,6 +41,7 @@ import com.macedonga.visor.settings.SettingsPage
 import com.macedonga.visor.settings.SheetField
 import com.macedonga.visor.settings.ToggleRow
 import com.macedonga.visor.settings.WidePill
+import com.macedonga.visor.ui.copy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
@@ -253,6 +256,7 @@ internal fun DisplayLabScreen(model: DisplayLabModel = hiltViewModel()) {
                 )
             }
         }
+        if (reading == null && !model.busy) item(key = "calibration") { WebCalibration() }
         if (reading != null) {
             if (reading.type == Pattern.READ) item {
                 if (reading.matches == null) {
@@ -304,15 +308,62 @@ internal fun DisplayLabScreen(model: DisplayLabModel = hiltViewModel()) {
     }
 }
 
+/** This test uses the official companion app. No Jarvis session, account or network access is needed here. */
+@Composable
+private fun WebCalibration() {
+    val context = LocalContext.current
+    var digits by rememberSaveable { mutableStateOf("") }
+    var answer by rememberSaveable { mutableStateOf("") }
+    var checked by rememberSaveable { mutableStateOf(false) }
+    SectionLabel(stringResource(R.string.hd_web_title))
+    Footnote(stringResource(R.string.hd_web_hint))
+    Controls {
+        ActionPill(stringResource(if (digits.isEmpty()) R.string.hd_web_copy else R.string.hd_web_recopy), {
+            if (digits.isEmpty()) digits = nextDigits("")
+            copy(context, CalibrationPage.url(digits), "Jarvis PNG", sensitive = true)
+        }, quiet = true)
+        if (digits.isNotEmpty()) ActionPill(stringResource(R.string.hd_web_end), {
+            digits = ""
+            answer = ""
+            checked = false
+        }, quiet = true)
+    }
+    if (digits.isEmpty()) return
+    Footnote(stringResource(R.string.hd_web_steps))
+    if (!checked) {
+        SheetField(answer, { answer = it.filter { c -> c in '0'..'9' }.take(4) },
+            stringResource(R.string.hd_answer), keyboard = KeyboardType.Number)
+        Controls {
+            ActionPill(stringResource(R.string.hd_check), { checked = true }, enabled = answer.length == 4)
+        }
+    } else {
+        Footnote(if (answer == digits) stringResource(R.string.hd_web_match) else stringResource(R.string.hd_wrong, digits))
+    }
+    Footnote(stringResource(R.string.hd_web_remove))
+}
+
 @Composable
 private fun SampleControls(model: DisplayLabModel, active: Boolean) {
     val list = model.sample
     fun update(value: SampleList) { if (active) model.send(list = value) }
+    if (model.path == DisplayPath.TEXT && list.titlePage != null) {
+        val page = list.titlePage
+        val count = list.titles.size
+        Footnote(stringResource(R.string.hd_title_page, page + 1, count))
+        Controls {
+            if (count > 1) ActionPill(stringResource(R.string.hd_flip),
+                { update(list.copy(titlePage = (page + 1) % count)) }, enabled = active)
+            ActionPill(stringResource(R.string.hd_list_return), { update(list.copy(titlePage = null)) }, enabled = active)
+        }
+        return
+    }
     Footnote(stringResource(R.string.hd_pages, list.first / 3 + 1, list.focus % 3 + 1))
     Controls {
         ActionPill(stringResource(R.string.hd_up), { update(list.move(-1)) }, quiet = true, enabled = active && list.focus > 0)
         ActionPill(stringResource(R.string.hd_down), { update(list.move(1)) }, quiet = true, enabled = active && list.focus < 5)
         ActionPill(stringResource(R.string.hd_flip), { update(list.flip()) }, quiet = true, enabled = active)
+        if (model.path == DisplayPath.TEXT) ActionPill(stringResource(R.string.hd_title_full),
+            { update(list.copy(titlePage = 0)) }, quiet = true, enabled = active)
         ActionPill(stringResource(R.string.hd_choose), { update(list.copy(selected = list.focus)) }, enabled = active)
     }
     if (model.path != DisplayPath.TEXT) Rows({

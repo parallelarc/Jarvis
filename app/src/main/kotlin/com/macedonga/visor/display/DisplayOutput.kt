@@ -66,7 +66,10 @@ internal class DisplayOutput @Inject constructor(
     }
 
     suspend fun render(path: DisplayPath, type: Pattern, digits: String, list: SampleList, size: Int): Delivery {
-        if (path == DisplayPath.TEXT) return text(displayScript(type, digits, list.page), size)
+        if (path == DisplayPath.TEXT) {
+            val script = if (type == Pattern.LIST) list.script() else displayScript(type, digits, list.page)
+            return text(script, size)
+        }
         val frame = withContext(Dispatchers.Default) { testFrame(type, digits, list) }
         if (path == DisplayPath.TOOLKIT) return withContext(Dispatchers.Default) {
             Delivery(R.string.hd_granted, toolkit.showMeasured(OWNER, frame.layout), frame.image)

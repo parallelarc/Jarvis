@@ -17,6 +17,8 @@ import com.macedonga.visor.kit.protocol.Layout
 import com.macedonga.visor.kit.protocol.LayoutAlign
 import com.macedonga.visor.kit.protocol.LayoutStyle
 import java.io.ByteArrayOutputStream
+import java.text.BreakIterator
+import java.util.Locale
 import kotlin.random.Random
 
 internal enum class Pattern(val label: Int, val hint: Int) {
@@ -48,14 +50,39 @@ internal data class DisplayPage(
     fun titleAt(i: Int) = (if (focus == i) "> " else "   ") + (if (lines[i].selected) "✓ " else "") + lines[i].title
 }
 
-internal data class SampleList(val focus: Int = 0, val selected: Int = 0, val raster: Boolean = false, val inset: Int = 36) {
+/** Three lines per title page. Keep a combining mark or surrogate pair with its base character. */
+internal fun titlePages(title: String): List<String> {
+    val text = title.replace(Regex("[\\p{Cc}\\p{Zl}\\p{Zp}]"), " ")
+    if (text.isBlank()) return listOf("—")
+    val boundaries = BreakIterator.getCharacterInstance(Locale.ROOT).apply { setText(text) }
+    val letters = buildList {
+        var start = boundaries.first()
+        while (true) {
+            val end = boundaries.next()
+            if (end == BreakIterator.DONE) break
+            add(text.substring(start, end))
+            start = end
+        }
+    }
+    return letters.chunked(11).map { it.joinToString("") }.chunked(3).map { it.joinToString("\n") }
+}
+
+internal data class SampleList(
+    val focus: Int = 0,
+    val selected: Int = 0,
+    val raster: Boolean = false,
+    val inset: Int = 36,
+    val titlePage: Int? = null,
+) {
+    val titles get() = titlePages(samples[focus].title)
+    fun script() = titlePage?.let { titles[it] } ?: displayScript(Pattern.LIST, "", page)
     val first get() = focus / 3 * 3
     val page get() = DisplayPage("选择会话    ${first / 3 + 1} / 2", samples.drop(first).take(3).mapIndexed { i, line ->
         line.copy(selected = first + i == selected)
     }, focus - first, inset)
 
-    fun move(by: Int) = copy(focus = (focus + by).coerceIn(samples.indices))
-    fun flip() = copy(focus = (focus + 3) % samples.size)
+    fun move(by: Int) = copy(focus = (focus + by).coerceIn(samples.indices), titlePage = null)
+    fun flip() = copy(focus = (focus + 3) % samples.size, titlePage = null)
 
     private companion object {
         val samples = listOf(

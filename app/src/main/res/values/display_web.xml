@@ -1,0 +1,10 @@
+<resources>
+    <string name="hd_web_title">PNG via Meta AI · v131+</string>
+    <string name="hd_web_hint">Optional. Generate a 600 × 600 PNG on this phone. Adding or opening the shortcut contacts httpbun.com with the test pattern. Only use it if you trust the site. No photos or chats are included.</string>
+    <string name="hd_web_copy">Copy test URL</string>
+    <string name="hd_web_recopy">Copy same URL</string>
+    <string name="hd_web_steps">In Meta AI go to Device settings → Apps → Add a shortcut. Paste and save, then open Jarvis from the glasses app grid. Check the digits and the top left corner.</string>
+    <string name="hd_web_match">Digits match. Check for a solid square at top left, a plus at top right, two strokes at bottom left and three at bottom right.</string>
+    <string name="hd_web_remove">When done, remove this Jarvis shortcut in Meta AI. Clearing the result here only resets this test.</string>
+    <string name="hd_web_end">Clear test</string>
+</resources>

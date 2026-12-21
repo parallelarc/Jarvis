@@ -75,6 +75,22 @@ class DisplayPatternsTest {
         assertThrows(IllegalStateException::class.java) { displayScript(Pattern.PNG, "", first.page) }
     }
 
+    @Test fun readingTheFullTitlePreservesFocusAndSelection() {
+        val list = SampleList().move(2)
+        val detail = list.copy(titlePage = 0)
+        assertEquals("修复 Android 构建与中文布局超长标题", detail.script().replace("\n", ""))
+        assertEquals(list, detail.copy(titlePage = null))
+        assertEquals(list.flip(), detail.flip())
+        assertEquals(list.move(-1), detail.move(-1))
+        val long = ("读音e\u0301🔬自动化测试" + "a".repeat(14)).repeat(4)
+        val pages = titlePages(long)
+        assertTrue(pages.size > 1)
+        assertTrue(pages.all { it.lines().size <= 3 })
+        assertTrue(pages.flatMap { it.lines() }.none { it.startsWith("\u0301") || it.last().isHighSurrogate() })
+        assertEquals(long, pages.joinToString("").replace("\n", ""))
+        assertEquals(listOf("同 名 行"), titlePages("同\n名\u2028行"))
+    }
+
     @Test fun failuresHaveDifferentRecoveryPaths() {
         assertEquals(R.string.hd_config, displayProblem(KitException(ErrorCode.FAILED, "", reason = "meta_config")))
         assertEquals(R.string.hd_login, displayProblem(KitException(ErrorCode.FAILED, "", reason = "meta_login")))
