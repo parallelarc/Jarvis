@@ -4,6 +4,10 @@
 
 基于 [macedonga/visor](https://github.com/macedonga/visor/tree/d859fd6) 的 Android 客户端开发，保留原项目历史、协议实现和 [AGPL-3.0 许可证](LICENSE)。本项目独立于 Meta 和 OpenAI。
 
+[项目路线图](ROADMAP.md) · [里程碑](https://github.com/parallelarc/Jarvis/milestones) · [需求列表](https://github.com/parallelarc/Jarvis/issues) · [开发中的 PR](https://github.com/parallelarc/Jarvis/pulls)
+
+**当前优先开发**　[眼镜高清显示 #19](https://github.com/parallelarc/Jarvis/issues/19) · [草稿 PR #20](https://github.com/parallelarc/Jarvis/pull/20)　先在眼镜上验证中文、图片和示例列表的实际清晰度。
+
 ## 选择对话方式
 
 |  | 按键直连（默认） | Hey Meta 中文问答 |
