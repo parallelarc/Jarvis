@@ -27,6 +27,10 @@ server/voice-lab/lab.sh status
 - USB 调试使用 `server/voice-lab/lab.sh start` 为单台 USB 手机建立 ADB 反向转发，端口为 `18767`。手机上关闭 Wi-Fi 选项即可切换。Mac 同时保留可用的局域网监听。
 - `server/voice-lab/lab.sh stop` 结束服务并移除对应的 USB 转发。服务由当前用户的 launchd 托管，未配置开机自启。再次执行启动命令不会重启已有进程。
 
+## 从 Mac 控制眼镜
+
+手机语音设置开启「允许远程控制眼镜收音」后，从本目录运行 `"$HOME/Library/Caches/visor-build/p1/venv/bin/python" remote.py status` 检查。开始、提交、取消与打断示例见[远程操作和回执说明](../../docs/plans/p7-1-voice-control.md#在-mac-操作)。待机时只保持控制连接。请求丢失时先查询状态，避免重新发起录音。
+
 ## 模型与工具
 
 - 按键模式直接传音频给 Codex。Hey Meta 模式下，Zipformer 产生中间转写，SenseVoice 负责首问，Paraformer 负责追问。

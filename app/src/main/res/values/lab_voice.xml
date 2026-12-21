@@ -42,7 +42,7 @@
     <string name="p60_start">Start recording</string>
     <string name="p60_stop">Stop and send · %1$.1f s</string>
     <string name="p60_connect">Connecting glasses mic · Tap to cancel</string>
-    <string name="p60_think">Codex is working · Tap to cancel</string>
+    <string name="p60_think">Submitted · Tap to stop receiving the reply</string>
     <string name="p60_play">Playing on glasses · Tap to stop</string>
     <string name="p60_again">Record again</string>
     <string name="p60_offline">Connect your glasses first</string>
@@ -60,5 +60,5 @@
     <string name="p62_native">Glasses</string>
     <string name="p62_phone">Phone</string>
     <string name="p63_send">Send recording · %1$.1f s</string>
-    <string name="p63_stopped">Recording stopped early. Send the recorded portion or discard it. Leaving this page also discards it.</string>
+    <string name="p63_stopped">Recording stopped early. Send the recorded portion or discard it.</string>
 </resources>

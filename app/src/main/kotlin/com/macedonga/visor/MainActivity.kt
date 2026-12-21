@@ -11,6 +11,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.macedonga.visor.connection.GlassesService
+import com.macedonga.visor.core.assistant.Assistant
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesLink
 import com.macedonga.visor.core.design.VisorTheme
@@ -36,6 +37,7 @@ class MainActivity : ComponentActivity() {
     @Inject lateinit var updates: Updates
     @Inject lateinit var connection: GlassesConnection
     @Inject lateinit var log: EventLog
+    @Inject lateinit var assistant: Assistant
 
     private val association = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { }
 
@@ -67,6 +69,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         observeCompanions(this, log)
         GlassesService.hearInBackground(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) assistant.foregroundLeft()
     }
 
     override fun onNewIntent(intent: Intent) {

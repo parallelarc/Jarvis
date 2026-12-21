@@ -76,7 +76,10 @@ internal suspend fun awaitButtonSubmit(
     listen: suspend ((ShortArray) -> Unit) -> Unit,
     onAudio: (ShortArray, Boolean) -> Unit,
     onStopped: (String) -> Unit,
+    disconnected: Deferred<String>? = null,
 ) = coroutineScope {
+    // A source stall may leave audio pending indefinitely. A lost audio socket cannot deliver it.
+    val link = disconnected?.let { failure -> launch { error(failure.await()) } }
     val opened = CompletableDeferred<Unit>()
     val mic = launch(Dispatchers.IO) {
         val gate = ButtonAudioGate { samples ->
@@ -99,6 +102,7 @@ internal suspend fun awaitButtonSubmit(
         withTimeout(8_000) { opened.await() }
         submit.await()
     } finally {
+        link?.cancel()
         mic.cancelAndJoin()
     }
 }

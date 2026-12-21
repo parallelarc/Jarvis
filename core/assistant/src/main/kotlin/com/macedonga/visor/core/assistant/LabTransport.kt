@@ -12,6 +12,7 @@ import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeout
 import okhttp3.Dns
@@ -72,6 +73,7 @@ private fun clientFor(ip: String): OkHttpClient {
 internal class LabTransport(private val ip: String?, private val name: String) : WebSocketListener() {
     private val nonce = UUID.randomUUID().toString()
     val responses = Channel<Any>(150)
+    val disconnected = CompletableDeferred<String>()
     private var socket: WebSocket? = null
 
     override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -79,6 +81,7 @@ internal class LabTransport(private val ip: String?, private val name: String) :
     }
 
     private fun abort(code: String) {
+        disconnected.complete(code)
         responses.close(IllegalStateException(code))
         socket?.cancel()
     }
@@ -97,10 +100,12 @@ internal class LabTransport(private val ip: String?, private val name: String) :
             t is javax.net.ssl.SSLException -> "TLS"
             else -> "WIFI"
         }
+        disconnected.complete(code)
         responses.close(IllegalStateException(code))
     }
 
     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+        disconnected.complete("DISCONNECTED")
         responses.close()
         webSocket.close(code, null)
     }

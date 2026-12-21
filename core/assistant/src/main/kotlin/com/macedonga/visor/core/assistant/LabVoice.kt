@@ -49,6 +49,9 @@ data class LabReport(
     val previous: String = "",
     val photoStatus: String = "",
     val inputEnded: Boolean = false,
+    val buttonId: String = "",
+    val source: ButtonSource = ButtonSource.GLASSES,
+    val submitting: Boolean = false,
 )
 
 data class LabRoute(val wifi: Boolean, val ip: String) {
@@ -398,6 +401,7 @@ internal class LabTurn(
             }
             awaitButtonSubmit(
                 submit,
+                disconnected = transport.disconnected,
                 listen = { accept ->
                     when (source) {
                         ButtonSource.GLASSES -> wakeWord.buttonListen(submit, accept)
@@ -422,7 +426,7 @@ internal class LabTurn(
                 .put("session", photo.session)
             check(ws.send(end.toString())) { "UPLINK_FULL" }
             ready.complete(Unit)
-            update { it.copy(phase = LabPhase.THINK, sentMs = bytes / 32, inputEnded = false) }
+            update { it.copy(phase = LabPhase.THINK, sentMs = bytes / 32, inputEnded = false, submitting = false) }
             while (true) {
                 when (val data = responses.receive()) {
                     is String -> {
