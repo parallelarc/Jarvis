@@ -1,48 +1,8 @@
-# Security policy
+# 敏感数据处理
 
-## Supported versions
+本仓库保存 Jarvis 源码和不依赖个人数据的测试。报告问题时，请联系仓库维护者并使用脱敏的复现步骤。上游通用问题可参考 [Visor 安全政策](https://github.com/macedonga/visor/security/policy)。
 
-Only the latest release gets security fixes. Builds from `main` get them as soon as they land.
-
-## Report a vulnerability
-
-Do not open a public issue for a security problem.
-
-Report it privately: on this repository, open the **Security** tab and select **Report a vulnerability**. Only you and the maintainer can read the report.
-
-Include:
-
-- What an attacker can do, and what they need first: an app on the phone, a nearby device or physical access.
-- The Visor version, the phone and Android version, and the glasses' firmware.
-- The steps to reproduce it, or a proof of concept.
-
-Remove serial numbers, Bluetooth addresses, tokens and API keys from logs before you attach them. A `wire.log` holds all of them.
-
-The maintainer answers as soon as possible and agrees a disclosure date with you. Please wait for a fix or for that date before you publish.
-
-## Scope
-
-In scope, because Visor's code decides them:
-
-- How Visor stores the glasses' owner key, the Meta session and the assistant's API keys on the phone.
-- How it handles what arrives from the glasses over Bluetooth and Wi-Fi Direct.
-- Anything that lets another app, or a nearby device, control the glasses or read their data through Visor.
-- The release build and its signing (`.github/workflows/release.yml`).
-
-Out of scope:
-
-- Problems in the glasses' firmware, in Meta's apps or in Meta's servers. Report those to [Meta's bug bounty program](https://bugbounty.meta.com/).
-- Attacks that need a rooted phone, or a phone that is already unlocked in the attacker's hands.
-
-## Check a release
-
-Release APKs are signed with the certificate below. Check it before you install an APK from anywhere other than this repository's releases:
-
-```
-apksigner verify --print-certs visor-<version>.apk
-```
-
-```
-CN=Visor
-SHA-256: F6:01:C7:FE:63:EF:04:E0:7F:66:8A:EC:BA:5A:2B:9C:23:90:C4:C0:22:B5:2B:5F:B0:F6:D3:04:22:7C:B9:C7
-```
+- 请将手机配对备份、签名材料、Meta 凭据、语音服务凭据、Codex 登录数据及私钥留在本机。不要在工单或提交中粘贴它们。
+- 个人构建会嵌入本机连接凭据。请勿分发 APK 或带配置的构建缓存。Debug 版的 `files/wire.log` 可能包含设备标识和原始通信数据。
+- 按键录音会实时传到 Mac。点发送后，整段音频会交给 OpenAI Codex。唤醒模式会提交本地转写。视觉工具可提交相机预览。MCP 请求和 Codex 运行记录也可能包含个人内容。
+- 分享诊断信息前请去除设备序列号、蓝牙地址、网络地址、音视频和对话内容。若凭据泄露，应更换相关凭据，并重新构建依赖这些凭据的客户端。

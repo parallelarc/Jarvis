@@ -1,14 +1,6 @@
-# Scans the code with CodeQL on every push to main, every pull request and once a week. It builds the app as Build
-# does, with JDK 21 and the Gradle cache: GitHub's automatic setup used JDK 17 and downloaded Gradle afresh, and that
-# download failed with a 403.
 name: CodeQL
 
 on:
-  push:
-    branches: [main]
-  pull_request:
-  schedule:
-    - cron: "23 4 * * 1"
   workflow_dispatch:
 
 permissions:

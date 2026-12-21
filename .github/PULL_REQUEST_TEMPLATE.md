@@ -1,20 +1,10 @@
-## What and why
+## 改动目的
 
-<!-- What this changes, and the problem it solves. Link the issue if there is one. -->
+## 验证结果
 
-## Tried on hardware
+- [ ] Android 编译与语音单元测试
+- [ ] Mac 服务单元测试
+- [ ] 已说明模拟验证、真机验证和未验证的范围
+- [ ] 已排除个人凭据、媒体、设备标识和构建产物
 
-<!-- There are no test suites: say what you did on real glasses and what you saw. -->
-
-- Glasses and firmware:
-- Phone and Android version:
-- What I did and saw:
-
-## Checklist
-
-- [ ] It builds: `./gradlew :app:assembleDebug`
-- [ ] I tried it on real glasses, as described above
-- [ ] New strings are in `values/`, `values-it/` and `values-ru/`
-- [ ] For a screen change: I tried it with TalkBack and the largest font size, as [ACCESSIBILITY.md](https://github.com/macedonga/visor/blob/main/ACCESSIBILITY.md) says
-- [ ] Logs and screenshots hold no serial numbers, Bluetooth addresses, tokens or API keys
-- [ ] No new dependency, or the reason for it is above
+## 兼容性与已知限制

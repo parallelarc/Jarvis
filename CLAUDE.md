@@ -1,4 +1,4 @@
-# Visor
+# Jarvis
 
 Android client for Meta's glasses. The phone speaks the glasses' protocol over Bluetooth (LE L2CAP,
 RFCOMM) and Wi-Fi Direct. It talks to Meta to log in and take ownership during setup, and to fetch
@@ -18,14 +18,13 @@ the frame style and language packs. Works on real glasses as of 2026-10-05.
 - `core/design`: colours and type.
 - `app`: `GlassesService`, the screens (`VisorNav`), the event log, setup, media import.
 
+- `server/voice-lab` runs Codex, the glasses MCP bridge and local speech models on macOS.
+
 ## Working on it
 
-- `reference/lensbreak`, a snapshot of the desktop Python client, already does most of what
-  this app needs. Look there first; the protocol write-ups are in `../visor-site/src/content/protocol`
-  (visor.macedonga.com/protocol), the only copy. The wiki is retired.
-- The glasses are the test. Builds get tried on hardware, so there are no test suites.
-- Keep it small: short comments, no planning documents.
-- No backend, analytics or crash reporting.
+- See [README](README.md) for setup, builds and tests. Check protocol changes on a real device.
+- Keep local credentials, model files, media, logs and signed APKs outside Git.
+- The application ID remains `com.macedonga.visor.lab` for upgrade compatibility.
 
 ## Protocol traps
 
@@ -69,8 +68,7 @@ JDK from Android Studio, SDK `platforms/android-37.0`. Versions only in `gradle/
     ./gradlew :app:assembleDebug
     adb install -r app/build/outputs/apk/debug/app-debug.apk
 
-Releases: push a tag `vX.Y.Z`. `.github/workflows/release.yml` builds the APK, signs it with the key in the repo
-secrets and publishes it. Run it by hand for a draft. A release key never goes in the repo.
+Use the existing signing key for an in-place update. Keep signing keys outside the repository.
 
 Emulator: the `medium_phone` AVD. Close it when done. Debug builds write every Bluetooth frame
-to `files/wire.log`: `adb exec-out run-as com.macedonga.visor cat files/wire.log` (`adb shell` mangles binary).
+to `files/wire.log`: `adb exec-out run-as com.macedonga.visor.lab cat files/wire.log` (`adb shell` mangles binary).

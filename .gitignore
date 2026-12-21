@@ -48,3 +48,27 @@ memory/
 
 # Editor build output (the Kotlin and Java extensions compile into bin/)
 bin/
+
+# Jarvis device credentials, local service state and builds
+.env
+.env.*
+*.token
+*.key
+*.p12
+*.pfx
+*.crt
+*.apk
+*.aab
+*.apks
+*.idsig
+*.log
+*.ab
+*.backup
+*.bundle
+.venv/
+.pytest_cache/
+server/voice-lab/models/
+server/voice-lab/*.wav
+server/voice-lab/*.pcm
+server/voice-lab/*.jpg
+server/voice-lab/*.jpeg

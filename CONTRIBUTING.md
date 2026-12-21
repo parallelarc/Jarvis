@@ -1,44 +1,18 @@
-# Contributing to Visor
+# Jarvis 开发检查
 
-Thank you for helping. Visor is small on purpose, and these rules keep it that way.
+从 [README](README.md) 完成本机初始化。与上游 Visor 的兼容性记录见 [CLAUDE.md](CLAUDE.md)。原有代码及其修改使用仓库内的 [AGPL-3.0](LICENSE) 许可证。
 
-## Before you start
+## 提交前验证
 
-- For a question, ask in [Discussions](https://github.com/macedonga/visor/discussions/categories/q-a).
-- For a bug, open an issue with the bug form. Include the event log from the app (Settings, Advanced, Event log, Share).
-- For anything bigger than a fix, open an issue first and say what you want to change and why. A pull request that nobody asked for may wait a long time.
-- Read [CLAUDE.md](CLAUDE.md). Its protocol traps each cost days to find.
+```sh
+./gradlew :core:assistant:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+(cd server/voice-lab && "$HOME/Library/Caches/visor-build/p1/venv/bin/python" -m unittest discover)
+git diff --check
+git diff --cached --check
+```
 
-## The glasses are the test
+修改音频链路时分别验证手动提交、取消、停流与 Hey Meta 追问。请在变更说明中区分单元测试、模拟手机和佩戴者确认的结果。改动相机时区分快门回执和实际收到的图片。真机测试前由佩戴者决定何时开麦、何时拍摄。
 
-There are no test suites. A change is done when it works on real glasses.
+## 提交范围
 
-In your pull request, say what you tried and on what: the glasses and their firmware, the phone and its Android version, and what you did and saw. For a protocol change, attach the part of `wire.log` that shows it working. A debug build writes it to `files/wire.log`.
-
-Remove serial numbers, Bluetooth addresses, tokens and API keys from every log you share.
-
-## Rules for the code
-
-- Keep it small. Short comments that say why, not what. No planning documents.
-- No backend, no analytics, no crash reporting. Visor talks to Meta only where the glasses leave no other way.
-- Make the glasses do the work. Implement what the glasses expect, and do not fake a glasses feature on the phone, such as phone speech in place of the glasses' own announcements.
-- Do not get software that Meta did not sign past the glasses' signature checks.
-- Dependency versions live only in `gradle/libs.versions.toml`. Use the latest stable release that is at least two weeks old. No alphas, betas or release candidates. Add a dependency only when the platform and the existing code cannot do the job.
-- Match the code around your change: names, structure, the way errors are handled.
-- Text in the app follows the phone's language. Add every new string in English (`values/`), Italian (`values-it/`) and Russian (`values-ru/`).
-- A change to a screen follows the requirements in [ACCESSIBILITY.md](ACCESSIBILITY.md).
-
-## Commits and pull requests
-
-- One logical change per commit. The subject is imperative and under about 70 characters. The body, when there is one, says why.
-- One topic per pull request. Fill in the template.
-- `main` must build: CI runs `./gradlew :app:assembleDebug :app:assembleRelease` on every pull request.
-- The maintainer may squash, edit or close a pull request. Closing one is not a judgment on you.
-
-## License
-
-Visor is under the [GNU Affero General Public License v3.0](LICENSE). By sending a contribution you agree that it is published under the same license.
-
-## Conduct
-
-Everyone who takes part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+保持每次提交目的明确。保留应用 ID 和本机服务路径的兼容性。构建输出、密钥、个人录音、照片及未清理的设备日志留在 Git 之外。详见[敏感数据处理](SECURITY.md)。
