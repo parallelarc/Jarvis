@@ -240,7 +240,7 @@ class OnboardingViewModel @Inject constructor(
 
     private fun after(from: Page): Page = when {
         from == Page.WELCOME -> if (firstRun || !Need.NEARBY.granted(context)) Page.ACCESS else after(Page.ACCESS)
-        from == Page.ACCESS && login.status.value != MetaLogin.Status.LoggedIn -> Page.LOGIN
+        from == Page.ACCESS && (!pairingConfigured || login.status.value != MetaLogin.Status.LoggedIn) -> Page.LOGIN
         from.ordinal < Page.PAIRING.ordinal -> Page.PAIRING
         else -> Page.LINKING
     }
@@ -476,7 +476,7 @@ fun OnboardingScreen(
             when (shown) {
                 Page.WELCOME -> WelcomePage(welcome, frame, before = { if (withMark) stage.intro.awaitLetGo() }, onBegin = { model.next() }, onRestore = onRestore)
                 Page.ACCESS -> AccessPage(model, accessTick, { accessTick++ }, frame)
-                Page.LOGIN -> LoginPage(model, onLogin, onEventLog, frame)
+                Page.LOGIN -> LoginPage(model, onLogin, onEventLog, onRestore, frame)
                 Page.PAIRING -> PairingPage(model, story.clock, frame)
                 Page.LINKING -> LinkingPage(model, status, onDone, frame)
                 Page.BAND -> BandPage(model, status, onDone, frame)
@@ -666,10 +666,24 @@ private fun AccessRow(need: Need, given: Boolean, current: Boolean, onClick: () 
     }
 }
 
+private val pairingConfigured: Boolean
+    get() = com.macedonga.visor.core.identity.BuildConfig.META_HW_TOKEN.isNotBlank() &&
+        com.macedonga.visor.core.identity.BuildConfig.META_AR_TOKEN.isNotBlank()
+
 /** The Meta login, on Meta's own page; back here it goes on by itself. */
 @Composable
-private fun LoginPage(model: OnboardingViewModel, onLogin: () -> Unit, onEventLog: () -> Unit, modifier: Modifier) {
+private fun LoginPage(model: OnboardingViewModel, onLogin: () -> Unit, onEventLog: () -> Unit, onRestore: () -> Unit, modifier: Modifier) {
     val status by model.login.status.collectAsStateWithLifecycle()
+    val canLogin = com.macedonga.visor.core.identity.BuildConfig.META_FRL_TOKEN.isNotBlank()
+    if (!pairingConfigured || (!canLogin && status != MetaLogin.Status.LoggedIn)) {
+        Column(modifier) {
+            Text(stringResource(R.string.pair_config_title), style = Visor.type.title, color = Visor.colors.textPrimary, modifier = Modifier.asHeading())
+            Text(stringResource(R.string.pair_config_message), style = Visor.type.body, color = Visor.colors.textPrimary, modifier = Modifier.padding(top = 20.dp))
+            Spacer(Modifier.weight(1f))
+            WidePill(stringResource(R.string.onboard_restore), onRestore, Modifier.fillMaxWidth())
+        }
+        return
+    }
     LaunchedEffect(status, model.loginOpened) {
         if (model.loginOpened && status == MetaLogin.Status.LoggedIn) {
             delay(700)
@@ -693,7 +707,7 @@ private fun LoginPage(model: OnboardingViewModel, onLogin: () -> Unit, onEventLo
         Spacer(Modifier.weight(1f))
         if (status == MetaLogin.Status.LoggedIn) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                WidePill(stringResource(R.string.onboard_login_other), {
+                if (canLogin) WidePill(stringResource(R.string.onboard_login_other), {
                     model.login.logOut()
                     open()
                 }, quiet = true)

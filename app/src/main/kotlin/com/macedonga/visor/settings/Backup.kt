@@ -151,6 +151,7 @@ class Backups @Inject constructor(
         val voiceChecked: Boolean,
         val credentialsRestored: Boolean = false,
         val identitiesRestored: Int = 0,
+        val pairingOnly: Boolean = false,
     )
 
     fun build(includeKeys: Boolean = false): JSONObject {
@@ -353,12 +354,41 @@ class Backups @Inject constructor(
     }
 
     /** Restores [backup] in Visor's own scope, so leaving the page does not stop it; one restore at a time. */
-    fun startRestore(backup: JSONObject, encrypted: Boolean = false) {
+    fun startRestore(backup: JSONObject, encrypted: Boolean = false) = launchRestore {
+        restore(backup, encrypted)
+    }
+
+    /** A separate path. Only a matched pair reaches the confirmation sheet. */
+    internal suspend fun unlockPair(file: BackupFile.Encrypted, phrase: CharArray, serial: String): PairUpdate {
+        val data = decrypt(file.envelope, phrase)
+        return withContext(Dispatchers.IO) {
+            val current = requireNotNull(identities.chosen())
+            require(current.serial == serial)
+            PairUpdate(current, recoveredPair(data, current))
+        }
+    }
+
+    internal fun updatePair(change: PairUpdate) = launchRestore {
+        val pair = change.after
+        withContext(Dispatchers.IO) {
+            identities.update(pair.serial) { saved ->
+                require(identities.currentSerial() == pair.serial && connection.state.value.target?.serial == pair.serial)
+                require(connection.state.value.link != LinkState.READY)
+                change.applyTo(saved)
+            }
+            check(identities.load(pair.serial) == pair)
+        }
+        pairs.refresh()
+        GlassesService.reload(context, GlassesTarget(GlassesLink.Bluetooth(pair.glassesAddress), pair.serial))
+        Restored(0, voiceChecked = true, identitiesRestored = 1, pairingOnly = true)
+    }
+
+    private fun launchRestore(work: suspend () -> Restored) {
         if (!_restoring.compareAndSet(null, 0 to 0)) return
         _restored.value = null
         scope.launch {
             try {
-                _restored.value = Result.success(restore(backup, encrypted))
+                _restored.value = Result.success(work())
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -664,6 +694,9 @@ fun BackupScreen(
     var askingCreatePassphrase by remember { mutableStateOf(false) }
     var pendingSavePassphrase by remember { mutableStateOf<CharArray?>(null) }
     var locked by remember { mutableStateOf<BackupFile.Encrypted?>(null) }
+    var pairingFile by remember { mutableStateOf<Pair<BackupFile.Encrypted, String>?>(null) }
+    var pairingUpdate by remember { mutableStateOf<PairUpdate?>(null) }
+    val selectedSerial = glasses.target?.serial
     var pending by remember { mutableStateOf<PendingRestore?>(null) }
     var problem by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -731,7 +764,33 @@ fun BackupScreen(
         }
     }
 
+    // Use a distinct launcher so a recreated activity can never fall back to a full restore.
+    val selectPairFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val file = try {
+                model.backups.read(uri) as? BackupFile.Encrypted
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+            if (file == null || selectedSerial.isNullOrBlank()) {
+                problem = resources.getString(R.string.pair_file_required)
+            } else {
+                problem = null
+                pairingFile = file to selectedSerial
+            }
+        }
+    }
+
     SettingsPage(stringResource(R.string.backup_title), light = 0.35f) {
+        if (!selectedSerial.isNullOrBlank() && !ready) item(key = "pair") {
+            ValueRow(
+                stringResource(R.string.pair_refresh), null,
+                onClick = if (busy || saving) null else ({ selectPairFile.launch(arrayOf("application/json", "text/plain", "*/*")) }),
+                sub = stringResource(R.string.pair_refresh_hint),
+            )
+        }
         item(key = "save") {
             Column {
                 Rows(
@@ -770,6 +829,7 @@ fun BackupScreen(
                             onClick = if (busy) null else ({ openFile.launch(arrayOf("application/json", "text/plain", "*/*")) }),
                             sub = when {
                                 busy -> steps
+                                done?.pairingOnly == true -> stringResource(if (ready) R.string.pair_connected else R.string.pair_updated)
                                 done?.credentialsRestored == true -> stringResource(R.string.backup_restored_with_keys)
                                 done?.notWritten == 0 -> stringResource(R.string.backup_restored)
                                 else -> null
@@ -786,7 +846,7 @@ fun BackupScreen(
                 if (done != null && done.notWritten > 0) Footnote(pluralStringResource(R.plurals.backup_settings_not_restored, done.notWritten, done.notWritten), color = Visor.colors.signal)
                 if (done != null && !done.voiceChecked) Footnote(stringResource(R.string.language_recognition_unknown), color = Visor.colors.signal)
                 if (outcome?.isFailure == true) Footnote(stringResource(R.string.backup_restore_failed), color = Visor.colors.signal)
-                if (done != null && done.identitiesRestored > 0 && !ready) {
+                if (done != null && !done.pairingOnly && done.identitiesRestored > 0 && !ready) {
                     Footnote(stringResource(R.string.backup_restored_pair_hint))
                 }
                 if (onboarding && done != null && done.identitiesRestored > 0) {
@@ -816,6 +876,31 @@ fun BackupScreen(
                 create.launch("visor-backup-${LocalDate.now()}.json")
             },
             onDismiss = { askingCreatePassphrase = false },
+        )
+    }
+
+    pairingFile?.let { (file, serial) ->
+        PassphraseUnlockSheet(
+            savedAt = file.savedAt,
+            onUnlock = { phrase -> model.backups.unlockPair(file, phrase, serial) },
+            onUnlocked = { change ->
+                pairingFile = null
+                pairingUpdate = change
+            },
+            onDismiss = { pairingFile = null },
+            invalidMessage = stringResource(R.string.pair_mismatch),
+        )
+    }
+    pairingUpdate?.let { change ->
+        ConfirmSheet(
+            stringResource(R.string.pair_refresh),
+            stringResource(R.string.pair_confirm),
+            stringResource(R.string.pair_connect),
+            onConfirm = {
+                problem = null
+                model.backups.updatePair(change)
+            },
+            onDismiss = { pairingUpdate = null },
         )
     }
 
@@ -941,11 +1026,12 @@ private fun PassphraseCreateSheet(onConfirm: (CharArray) -> Unit, onDismiss: () 
 
 /** Prompts for the passphrase to unlock an encrypted backup file. */
 @Composable
-private fun PassphraseUnlockSheet(
+private fun <T> PassphraseUnlockSheet(
     savedAt: Long?,
-    onUnlock: suspend (CharArray) -> JSONObject,
-    onUnlocked: (JSONObject) -> Unit,
+    onUnlock: suspend (CharArray) -> T,
+    onUnlocked: (T) -> Unit,
     onDismiss: () -> Unit,
+    invalidMessage: String = stringResource(R.string.backup_not_ours),
 ) {
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
@@ -997,7 +1083,7 @@ private fun PassphraseUnlockSheet(
                         } catch (wrong: WrongPassphraseException) {
                             error = resources.getString(R.string.backup_wrong_passphrase)
                         } catch (invalid: Exception) {
-                            error = resources.getString(R.string.backup_not_ours)
+                            error = invalidMessage
                         } finally {
                             unlocking = false
                         }
