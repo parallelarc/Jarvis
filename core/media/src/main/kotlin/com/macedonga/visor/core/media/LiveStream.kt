@@ -804,8 +804,10 @@ class LiveStream(
         say("Stopped after ${stats.frames} frames, ${sizeWords(stats.bytes)}")
     }
 
+    enum class TransferStep { GROUP, JOIN, SESSION }
+
     /** Put the glasses on this phone's Wi-Fi Direct group and open a session there. False if it did not work; only [live] sets the status. */
-    private suspend fun bringUpWifi(band: Int, live: Boolean): Boolean {
+    private suspend fun bringUpWifi(band: Int, live: Boolean, step: (TransferStep) -> Unit = {}): Boolean {
         when {
             !wifiIsOn(context) -> return false.also { say("Turn on Wi-Fi first"); if (live) fail(LiveProblem.WIFI_OFF) }
             !wifiDirectAllowed(context) -> return false.also { say("Allow Wi-Fi Direct first"); if (live) fail(LiveProblem.WIFI_DIRECT_DENIED) }
@@ -813,12 +815,14 @@ class LiveStream(
         val (target, bundle) = keyed(live) ?: return false
         return try {
             val g = PhoneGroup(context).also { group = it }
+            step(TransferStep.GROUP)
             say("Starting Wi-Fi Direct")
             val mhz = g.create(band)
             groupBand = band
             say("The phone's group is up on $mhz MHz")
             val own = phoneWifiMhz(context)
             if (radioTakesTurns(context, own, mhz)) say("The phone's own Wi-Fi is on $own MHz: its radio takes turns between that and the group")
+            step(TransferStep.JOIN)
             var result: JoinResult? = null
             // Fresh out of a group, or of a Wi-Fi firmware restart, they answer INTERNAL_ERROR for up to half a minute.
             for (attempt in 1..JOIN_TRIES) {
@@ -843,6 +847,7 @@ class LiveStream(
             activeSsid = ""
             say("The glasses joined at ${result.address}:${result.port}")
             if (live) phase(LivePhase.GLASSES)
+            step(TransferStep.SESSION)
             openWifiSession(target, bundle, checkNotNull(result.address), result.port, live = live)
         } catch (unavailable: WifiUnavailable) {
             say("Wi-Fi Direct: ${unavailable.message}")
@@ -1182,19 +1187,21 @@ class LiveStream(
      * [work] on a Wi-Fi Direct session with the glasses, for a transfer too large for Bluetooth, which pauses
      * meanwhile. Null when it ran, else why not.
      */
-    suspend fun overWifi(work: suspend (DataXConnection) -> String?): String? {
+    suspend fun overWifi(
+        step: (TransferStep) -> Unit = {},
+        work: suspend (DataXConnection) -> String?,
+    ): String? {
         // A Live still starting or restarting counts too: it would tear this session down.
         if (_running.value || job?.isActive == true || watchdog?.isActive == true || wifi != null || !lent.compareAndSet(false, true)) {
             return "Wi-Fi to the glasses is in use"
         }
         return try {
             _wifiLost.value = false
-            if (!bringUpWifi(BAND_2GHZ, live = false)) return "Wi-Fi Direct did not come up"
+            if (!bringUpWifi(BAND_2GHZ, live = false, step = step)) return "Wi-Fi Direct did not come up"
             val mux = withTimeoutOrNull(10_000) { wifiSession.first { it != null } } ?: return "no session over Wi-Fi"
             work(mux)
         } finally {
-            tearDownWifi()
-            lent.set(false)
+            try { tearDownWifi() } finally { lent.set(false) }
         }
     }
 

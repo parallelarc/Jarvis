@@ -24,6 +24,7 @@ import androidx.lifecycle.viewModelScope
 import com.macedonga.visor.R
 import com.macedonga.visor.core.design.Visor
 import com.macedonga.visor.core.media.Screencast
+import com.macedonga.visor.core.media.MirrorStep
 import com.macedonga.visor.core.media.ScreencastFault
 import com.macedonga.visor.core.media.ScreencastPhase
 import com.macedonga.visor.core.media.ScreencastState
@@ -49,8 +50,9 @@ class MirrorModel @Inject constructor(val screencast: Screencast, private val lo
     init {
         viewModelScope.launch {
             screencast.state.collect { s ->
+                android.util.Log.i("JarvisDisplay", "mirror ${s.phase} step=${s.step} fault=${s.fault}")
                 when (s.phase) {
-                    ScreencastPhase.FAILED -> log.add("Mirror failed: ${s.fault} ${s.detail}".trim())
+                    ScreencastPhase.FAILED -> log.add("Mirror failed: ${s.step} ${s.fault} ${s.detail}".trim())
                     ScreencastPhase.LIVE -> log.add("Mirror live")
                     else -> Unit
                 }
@@ -113,17 +115,38 @@ fun MirrorScreen(model: MirrorModel = hiltViewModel()) {
 }
 
 @Composable
+private fun stepOf(step: MirrorStep) = stringResource(when (step) {
+    MirrorStep.PREPARE -> R.string.mirror_starting
+    MirrorStep.GROUP -> R.string.mirror_group
+    MirrorStep.JOIN -> R.string.mirror_join
+    MirrorStep.SESSION -> R.string.mirror_session
+    MirrorStep.OPEN -> R.string.mirror_manager
+    MirrorStep.CONFIGURE -> R.string.mirror_encoder
+    MirrorStep.FRAME -> R.string.mirror_first_frame
+})
+
+@Composable
 private fun phraseOf(s: ScreencastState): String? = when (s.phase) {
     ScreencastPhase.IDLE, ScreencastPhase.LIVE -> null
-    ScreencastPhase.STARTING -> stringResource(R.string.mirror_starting)
+    ScreencastPhase.STARTING -> stepOf(s.step)
     ScreencastPhase.FAILED -> when (s.fault) {
         ScreencastFault.NOT_CONNECTED -> stringResource(R.string.connect_first)
         ScreencastFault.NOT_READ -> stringResource(R.string.mirror_not_read)
         ScreencastFault.NO_FLAG -> stringResource(R.string.mirror_no_flag)
         ScreencastFault.FLAG_NOT_SENT -> stringResource(R.string.mirror_flag_not_sent)
         ScreencastFault.NEEDS_RESTART -> stringResource(R.string.mirror_needs_restart)
-        ScreencastFault.NO_WIFI -> stringResource(R.string.mirror_no_wifi)
-        ScreencastFault.NO_ANSWER -> stringResource(R.string.mirror_no_answer)
+        ScreencastFault.NO_WIFI -> stringResource(when (s.step) {
+            MirrorStep.GROUP -> R.string.mirror_group_failed
+            MirrorStep.JOIN -> R.string.mirror_join_failed
+            MirrorStep.SESSION -> R.string.mirror_session_failed
+            else -> R.string.mirror_no_wifi
+        })
+        ScreencastFault.NO_ANSWER -> stringResource(when (s.step) {
+            MirrorStep.OPEN, MirrorStep.CONFIGURE -> R.string.mirror_manager_failed
+            MirrorStep.FRAME -> R.string.mirror_link_lost
+            else -> R.string.mirror_no_answer
+        })
+        ScreencastFault.NO_FRAME -> stringResource(R.string.mirror_no_frame)
         ScreencastFault.ASLEEP -> stringResource(R.string.mirror_asleep)
         ScreencastFault.GLASSES_TIMEOUT -> stringResource(R.string.mirror_timeout)
         ScreencastFault.UNKNOWN, null -> stringResource(R.string.mirror_unknown)

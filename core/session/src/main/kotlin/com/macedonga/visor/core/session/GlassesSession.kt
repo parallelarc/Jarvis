@@ -429,12 +429,12 @@ class GlassesSession(
 
         // A peer-opened channel names its service on its first message only, so record it
         // here or every later frame on that channel is attributed to service 0.
-        if (info.serviceId != 0) registry.bindInbound(info.channelId, info.serviceId)
-        val serviceId = registry.serviceForInbound(info.channelId)
+        val serviceId = registry.serviceForMessage(message)
 
         if (serviceId in REFUSED_PEER_SERVICES &&
             DataXConnection.hasOriginatorBit(info.channelId) &&
-            !info.flags.hasError
+            !info.flags.hasError &&
+            !info.flags.isClosed
         ) {
             // The glasses open svc30, their device-peer trust, and svc79, constellation auth,
             // toward every companion.
@@ -451,7 +451,7 @@ class GlassesSession(
         }
 
         val responder = responders[serviceId]
-        if (responder != null && !info.flags.hasError) {
+        if (responder != null && !info.flags.hasError && !(info.flags.isClosed && message.payload.isEmpty())) {
             guarded("responder for service $serviceId") { responder.respond(message, mux) }
         }
         val closing = responders[message.closedService]
@@ -477,7 +477,7 @@ class GlassesSession(
             }
             return
         }
-        // An empty close frame only ends a channel, and the registry has already forgotten whose it was.
+        // An empty close only ends a channel. Its service has already received closed().
         if (info.flags.isClosed && message.payload.isEmpty()) return
         publish(ServiceData(serviceId, info.messageType, message.payload))
     }

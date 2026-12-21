@@ -1,0 +1,14 @@
+<resources>
+    <string name="mirror_group">Creating a Wi-Fi Direct group…</string>
+    <string name="mirror_join">Waiting for the glasses to join…</string>
+    <string name="mirror_session">Opening a Wi-Fi session…</string>
+    <string name="mirror_manager">Waiting for the glasses to open mirroring…</string>
+    <string name="mirror_encoder">Waiting for video configuration…</string>
+    <string name="mirror_first_frame">Waiting for the first video frame…</string>
+    <string name="mirror_no_frame">Video configured but no picture arrived. Wake the glasses and retry.</string>
+    <string name="mirror_group_failed">Could not create a Wi-Fi Direct group. Check Wi-Fi and Nearby devices permission.</string>
+    <string name="mirror_join_failed">Wi-Fi Direct started but the glasses could not join.</string>
+    <string name="mirror_session_failed">The glasses joined the group but the Wi-Fi session did not start.</string>
+    <string name="mirror_manager_failed">Wi-Fi connected. The mirroring service did not respond.</string>
+    <string name="mirror_link_lost">The mirror connection ended.</string>
+</resources>

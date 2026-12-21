@@ -230,8 +230,11 @@ internal fun DisplayLabScreen(model: DisplayLabModel = hiltViewModel()) {
                     model.path, model::select)
             })
             Footnote(stringResource(model.path.hint))
-            val firmware = parseBuild(glasses.info?.build)?.firmware
-            if (!firmware.isNullOrEmpty()) Footnote(stringResource(R.string.hd_firmware, firmware))
+            val firmware = listOfNotNull(
+                glasses.info?.wearablesRelease?.takeIf { it.matches(Regex("[0-9.]{1,40}")) }?.let { "v$it" },
+                parseBuild(glasses.info?.build)?.firmware,
+            ).joinToString(" · ")
+            if (firmware.isNotEmpty()) Footnote(stringResource(R.string.hd_firmware, firmware))
             when {
                 model.busy -> Footnote(stringResource(R.string.hd_wait))
                 !ready -> Footnote(stringResource(R.string.hd_offline))

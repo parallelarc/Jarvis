@@ -1,0 +1,14 @@
+<resources>
+    <string name="mirror_group">正在建立 Wi-Fi Direct 群组…</string>
+    <string name="mirror_join">等待眼镜加入直连…</string>
+    <string name="mirror_session">眼镜已加入，正在建立 Wi-Fi 会话…</string>
+    <string name="mirror_manager">等待眼镜投屏服务应答…</string>
+    <string name="mirror_encoder">等待眼镜确认视频配置…</string>
+    <string name="mirror_first_frame">等待投屏首帧…</string>
+    <string name="mirror_no_frame">眼镜接受了视频配置，尚未收到画面。请唤醒眼镜重试。</string>
+    <string name="mirror_group_failed">手机未能建立 Wi-Fi Direct 群组，请检查 Wi-Fi 和附近设备权限。</string>
+    <string name="mirror_join_failed">已建立直连群组，眼镜未能加入。</string>
+    <string name="mirror_session_failed">眼镜已加入直连，手机未能建立投屏会话。</string>
+    <string name="mirror_manager_failed">已建立直连会话，眼镜的投屏服务没有应答。</string>
+    <string name="mirror_link_lost">投屏连接已断开。</string>
+</resources>

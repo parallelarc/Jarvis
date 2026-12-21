@@ -36,6 +36,15 @@ class ChannelRegistry {
         mapForInbound(channelId)[key(channelId)] ?: 0
     }
 
+    /** DataXConnection has already detached a closing channel. Its last status or payload
+     * still belongs to the previous service. Never reopen the channel from a close tag. */
+    internal fun serviceForMessage(message: DataXMessage): Int {
+        val h = message.info
+        if (h.flags.isClosed) return message.closedService.takeIf { it != 0 } ?: h.serviceId
+        if (h.serviceId != 0) bindInbound(h.channelId, h.serviceId)
+        return serviceForInbound(h.channelId)
+    }
+
     /** Forget [channelId], and return the service it had, or 0. */
     fun closeInbound(channelId: Int): Int = synchronized(this) {
         mapForInbound(channelId).remove(key(channelId)) ?: 0

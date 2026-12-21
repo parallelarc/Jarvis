@@ -8,6 +8,7 @@ import com.macedonga.visor.core.media.ScreencastFrame
 /** H.264 decoding of the Display's screen onto a Surface. One thread only; starts on a parameter set or key frame. */
 class MirrorDecoder(private val surface: Surface) {
     private var codec: MediaCodec? = null
+    private var rendered = false
     private var lastPtsUs = -1L
     private val info = MediaCodec.BufferInfo()
 
@@ -31,6 +32,7 @@ class MirrorDecoder(private val surface: Surface) {
     fun release() {
         codec?.let { runCatching { it.stop(); it.release() } }
         codec = null
+        rendered = false
     }
 
     private fun start(): MediaCodec? = try {
@@ -47,7 +49,13 @@ class MirrorDecoder(private val surface: Surface) {
         while (true) {
             val o = c.dequeueOutputBuffer(info, 0)
             if (o == MediaCodec.INFO_TRY_AGAIN_LATER) return
-            if (o >= 0) c.releaseOutputBuffer(o, true)
+            if (o >= 0) {
+                c.releaseOutputBuffer(o, true)
+                if (!rendered) {
+                    rendered = true
+                    android.util.Log.i("JarvisDisplay", "mirror first output buffer released")
+                }
+            }
         }
     }
 
