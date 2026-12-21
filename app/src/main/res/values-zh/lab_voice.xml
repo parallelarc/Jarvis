@@ -42,7 +42,7 @@
     <string name="p60_start">开始收音</string>
     <string name="p60_stop">停止并发送 · %1$.1f 秒</string>
     <string name="p60_connect">正在连接眼镜麦克风 · 点按取消</string>
-    <string name="p60_think">Codex 正在处理 · 点按取消</string>
+    <string name="p60_think">已提交 · 点按停止接收回复</string>
     <string name="p60_play">眼镜正在播放 · 点按停止</string>
     <string name="p60_again">再说一次</string>
     <string name="p60_offline">请先连接眼镜</string>
@@ -52,7 +52,7 @@
     <string name="p60_mic">未收到连续的眼镜音频，已停止连接。</string>
     <string name="p60_error">本次对话未完成 · %1$s</string>
     <string name="p60_cancel">取消录音</string>
-    <string name="p60_cancelled">录音已取消</string>
+    <string name="p60_cancelled">本轮已停止</string>
     <string name="p60_done">已发送 %1$.1f 秒 · 已播放 %2$.1f 秒</string>
     <string name="p60_listening">正在收音 · 可以说话了</string>
     <string name="p60_phone_start">用手机麦克风收音</string>
@@ -60,5 +60,5 @@
     <string name="p62_native">眼镜直连</string>
     <string name="p62_phone">手机麦克风</string>
     <string name="p63_send">发送已录音频 · %1$.1f 秒</string>
-    <string name="p63_stopped">收音已中断。可以发送已录部分，或点「取消录音」丢弃。离开本页也会丢弃录音。</string>
+    <string name="p63_stopped">收音已中断。可以发送已录部分，或点「取消录音」丢弃。</string>
 </resources>

@@ -1,0 +1,14 @@
+<resources>
+    <string name="voice_sending">正在提交录音…</string>
+    <string name="voice_thinking">已提交 · 等待 Codex 回答</string>
+    <string name="voice_response">眼镜正在播报</string>
+    <string name="voice_no_notifications">未开启通知权限。请回到首页发送或取消。</string>
+    <string name="voice_phone_foreground">使用手机麦克风时，切到后台将丢弃未提交的录音。</string>
+    <string name="voice_waiting">等待有效声音</string>
+    <string name="voice_recording">正在收音 · %1$d 秒</string>
+    <string name="voice_stalled">收音已中断 · 本轮已录 %1$d 秒</string>
+    <string name="voice_send">停止并发送</string>
+    <string name="voice_partial">发送已录部分</string>
+    <string name="voice_stop">停止接收回复</string>
+    <string name="voice_discard">取消录音</string>
+</resources>

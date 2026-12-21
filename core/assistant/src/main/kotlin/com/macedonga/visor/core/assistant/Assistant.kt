@@ -63,7 +63,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -117,6 +116,7 @@ class Assistant(
     val phase: StateFlow<AssistantPhase> = _phase.asStateFlow()
     val micDiagnostics = MicDiagnostics()
     val labVoice = LabVoice(context)
+    private val buttons = ButtonTurns()
 
     /** Every turn, oldest first. */
     val turns: StateFlow<List<TurnRecord>> = diary.turns
@@ -713,6 +713,7 @@ class Assistant(
 
     /** The link went or is replaced: its partner sessions end and the ears for its microphone stop. */
     private fun dropLink() {
+        buttons.stop("LINK_LOST")
         link?.partnerMic?.stop()
         link?.lab?.stop()
         micDiagnostics.finish(MicReport.End.DISCONNECTED)
@@ -2229,67 +2230,44 @@ class Assistant(
         say(if (text.isEmpty()) "Ended the turn without a word: every tool did what was asked" else "Answered in the glasses' voice${voiceId?.let { " ($it)" }.orEmpty()}: \"$text\"")
     }
 
-    private val buttonReport = MutableStateFlow(LabReport())
-    val buttonState: StateFlow<LabReport> = buttonReport.asStateFlow()
-    private var buttonJob: Job? = null
-    private var submitButton = CompletableDeferred<Unit>()
-    private var buttonSession = UUID.randomUUID().toString()
+    val buttonState: StateFlow<LabReport> = buttons.state
 
-    /** The phone button and a future remote gesture share this edge-triggered action. */
-    @Synchronized fun toggleLabButton(source: ButtonSource = ButtonSource.GLASSES) {
-        if (buttonJob?.isCompleted == false) {
-            when (buttonReport.value.phase) {
-                LabPhase.UPLOAD -> submitButton.complete(Unit)
-                LabPhase.CONNECT -> cancelLabButton()
-                else -> Unit
-            }
-            return
-        }
-        val address = (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address
+    fun attachButtons(service: CoroutineScope) = buttons.attach(service)
+    suspend fun detachButtons(service: CoroutineScope) {
+        buttons.detach(service)
+        // Give the glasses a chance to release their temporary stream before closing the data link.
+        withTimeoutOrNull(1_500) { buttons.join() }
+    }
+    fun foregroundLeft() = buttons.backgrounded()
+    fun buttonAction(id: String, action: ButtonAction) = buttons.action(id, action)
+
+    fun startLabButton(source: ButtonSource = ButtonSource.GLASSES): String {
+        val state = connection.state.value
+        val address = (state.target?.link as? GlassesLink.Bluetooth)?.address
         val l = link
-        if (address == null || labVoice.mode.value != LabMode.OFF || !labVoice.available) {
-            buttonReport.value = LabReport(phase = LabPhase.ERROR, error = "NO_HEADSET")
-            return
+        val reason = when {
+            state.link != LinkState.READY || address == null -> "NO_HEADSET"
+            source == ButtonSource.GLASSES && l?.m0 == null -> "MIC_NOT_REGISTERED"
+            labVoice.mode.value != LabMode.OFF -> "AUDIO_BUSY"
+            !labVoice.available -> "NOT_CONFIGURED"
+            else -> null
         }
-        val signal = CompletableDeferred<Unit>()
-        submitButton = signal
-        val session = buttonSession
-        val id = UUID.randomUUID().toString()
-        buttonReport.value = LabReport(phase = LabPhase.CONNECT)
-        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
-            val owner = coroutineContext[Job]
+        val route = labVoice.route.value
+        return buttons.start(source, reason) { recording ->
+            val owner = kotlin.coroutines.coroutineContext[Job]
+            check(connection.state.value.link == LinkState.READY && link === l) { "NO_HEADSET" }
             val camera = LabPhoto(
-                session = session,
+                session = recording.session,
                 current = { owner?.isActive == true && connection.state.value.link == LinkState.READY &&
                     (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address == address && link === l },
                 enabled = { l != null && store.config.value.let { it.enabled && it.vision && it.voicePhotos } },
                 shutter = { saveLabPhoto() },
-                view = { if (l == null) null else photo(l, id, Visual.NONE, fresh = true) },
+                view = { if (l == null) null else photo(l, recording.id, Visual.NONE, fresh = true) },
                 device = { name, args -> labDevice(l, name, args) },
             )
-            val turn = LabTurn(id, "", false, LabMode.BUTTON, labVoice.route.value.host, emptyList(), 0) { change ->
-                buttonReport.update { change(it) }
-            }
-            try {
-                turn.button(context, address, signal, camera, source, wakeWord)
-            } catch (_: TimeoutCancellationException) {
-                buttonReport.update { it.copy(phase = LabPhase.ERROR, error = "AUDIO_TIMEOUT") }
-            } catch (e: CancellationException) {
-                buttonReport.value = LabReport(phase = LabPhase.INTERRUPTED)
-                throw e
-            } catch (e: Exception) {
-                val code = e.message?.takeIf { it.matches(Regex("[A-Z_]{1,32}")) } ?: "AUDIO_OR_NETWORK"
-                buttonReport.update { it.copy(phase = LabPhase.ERROR, error = code) }
-            }
+            val turn = LabTurn(recording.id, "", false, LabMode.BUTTON, route.host, emptyList(), 0, recording.update)
+            turn.button(context, checkNotNull(address), recording.submit, camera, source, wakeWord)
         }
-        buttonJob = job
-        job.start()
-    }
-
-    @Synchronized fun cancelLabButton() {
-        buttonSession = UUID.randomUUID().toString()
-        buttonJob?.cancel()
-        buttonReport.value = LabReport(phase = LabPhase.INTERRUPTED)
     }
 
     /** Keep firmware-specific names and schemas intact across the phone's MCP bridge. */

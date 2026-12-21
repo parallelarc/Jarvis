@@ -4,6 +4,10 @@
 
 基于 [macedonga/visor](https://github.com/macedonga/visor/tree/d859fd6) 的 Android 客户端开发，保留原项目历史、协议实现和 [AGPL-3.0 许可证](LICENSE)。本项目独立于 Meta 和 OpenAI。
 
+[项目路线图](ROADMAP.md) · [里程碑](https://github.com/parallelarc/Jarvis/milestones) · [需求列表](https://github.com/parallelarc/Jarvis/issues) · [开发中的 PR](https://github.com/parallelarc/Jarvis/pulls)
+
+**当前优先开发**　[眼镜高清显示 #19](https://github.com/parallelarc/Jarvis/issues/19) · [草稿 PR #20](https://github.com/parallelarc/Jarvis/pull/20)　先在眼镜上验证中文、图片和示例列表的实际清晰度。
+
 ## 选择对话方式
 
 |  | 按键直连（默认） | Hey Meta 中文问答 |
@@ -43,6 +47,7 @@ server/voice-lab/lab.sh wifi
 
 眼镜通过蓝牙把声音传给手机，手机分块发到 Mac。按键模式在确认发送后才将整段音频提交给 OpenAI Codex。取消会丢弃尚未提交的录音。唤醒模式会将本机转写结果交给 Codex。启用视觉工具后，照片预览也可能发给 OpenAI。语音回复在 Mac 上合成。
 
+- **锁屏**　从首页开始眼镜录音后可切应用或锁屏，从连接通知发送或取消。请允许应用显示通知。手机麦克风仅用于前台录音。
 - **长录音**曾在约一分钟后停流。若与 Mac 的连接仍正常，可发送已录部分或取消。停流后不会自行续录。
 - **相机**已验证语音触发快门。眼镜不一定回传预览，能拍照不代表模型已看到图片。
 - **会话**目前由语音服务创建临时线程。桌面已有会话的接续、眼镜上的会话列表和 Apple Watch 远程控制尚未接通。
