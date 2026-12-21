@@ -60,6 +60,10 @@ class BriefingCards @Inject constructor(@ApplicationContext context: Context) {
 
     val all: StateFlow<List<Card>> = _all.asStateFlow()
 
+    // A local display test lives only while its screen is open. Keep it out of the persisted app cards.
+    @Volatile internal var preview: Card? = null
+    internal val delivered = MutableStateFlow<Card?>(null)
+
     /** Puts [app]'s card [id] on the Briefing, or replaces it. */
     @Synchronized
     fun set(app: String, id: String, name: String, icon: String, layout: Layout, detail: Layout?) {

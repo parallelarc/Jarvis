@@ -65,9 +65,11 @@ class Panels @Inject constructor(
         val id = requests.start("bloks://glanceables", RequestSource.META)
         val started = System.nanoTime()
         try {
-            val ours = apps.all.value
-            // Meta's cards failing leaves the apps' ones.
-            val g = runCatching { metaCards(host) }.getOrElse { if (ours.isEmpty()) throw it else JSONObject() }
+            val test = apps.preview?.takeIf { host.device != DEVICE_WRIST }
+            val ours = listOfNotNull(test) + apps.all.value
+            // Testing a local card must not trigger account, location or network access.
+            val g = if (test != null) meta?.glanceables ?: JSONObject() else
+                runCatching { metaCards(host) }.getOrElse { if (ours.isEmpty()) throw it else JSONObject() }
             val hashes = mutableMapOf<String, String>()
             val payloads = g.optJSONArray("l1_payload_list") ?: JSONArray()
             var bloks = ByteArray(0)
@@ -110,11 +112,13 @@ class Panels @Inject constructor(
             }
             // With apps' cards on it, the Display asks again within seconds, so an app's live card keeps up.
             val fresh = g.optLong("fresh_ttl", FRESH_S).let { if (ours.isEmpty()) it else minOf(it, APPS_FRESH_S) }
-            data += Wire.fieldVarint(3, fresh) + Wire.fieldVarint(4, g.optLong("ttl", TTL_S))
+            data += if (test != null) Wire.fieldVarint(3, 2L) + Wire.fieldVarint(4, 10L)
+                else Wire.fieldVarint(3, fresh) + Wire.fieldVarint(4, g.optLong("ttl", TTL_S))
             val ms = (System.nanoTime() - started) / 1_000_000f
             val stats = Wire.fieldVarint(1, OS_ANDROID) + Wire.fieldFloat(3, ms)
             val command = Wire.fieldVarint(1, COMMAND_CREATE) + Wire.fieldVarint(2, WIDGET_DATAPAYLOAD) + Wire.fieldBytes(3, stats) + Wire.fieldBytes(10, data)
             mux.send(reply, command, messageType = MT_OPEN)
+            if (test != null && apps.preview === test) apps.delivered.value = test
             requests.finish(id, "from Meta, ${payloads.length()} cards, and ${ours.size} of apps", failed = false, bytes = gz.size.toLong())
         } catch (error: Exception) {
             requests.finish(id, "failed: ${error.message}", failed = true)

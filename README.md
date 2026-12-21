@@ -6,7 +6,7 @@
 
 [项目路线图](ROADMAP.md) · [里程碑](https://github.com/parallelarc/Jarvis/milestones) · [需求列表](https://github.com/parallelarc/Jarvis/issues) · [开发中的 PR](https://github.com/parallelarc/Jarvis/pulls)
 
-**当前优先开发**　[眼镜高清显示 #19](https://github.com/parallelarc/Jarvis/issues/19) · [草稿 PR #20](https://github.com/parallelarc/Jarvis/pull/20)　先在眼镜上验证中文、图片和示例列表的实际清晰度。
+**当前优先开发**　[眼镜高清显示 #19](https://github.com/parallelarc/Jarvis/issues/19) · [草稿 PR #20](https://github.com/parallelarc/Jarvis/pull/20)　从首页眼镜工具区打开「高清显示」，用提词器读回数字、查看中文列表。图片对照和首次授权见[真机操作](docs/plans/glasses-hd-display.md#手机操作)。
 
 ## 选择对话方式
 

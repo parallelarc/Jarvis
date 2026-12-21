@@ -33,4 +33,4 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
       - name: Test assistant and compile both Android variants
-        run: ./gradlew :core:assistant:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+        run: ./gradlew :core:assistant:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease

@@ -75,6 +75,7 @@ class ToolkitSession @Inject constructor(
     private val opening = Mutex()
     // One navigation change at a time, so a release in flight cannot undo a start that came after it.
     private val steering = Mutex()
+    private val drawing = Mutex()
     private var live: Live? = null
     private var closing: Job? = null
 
@@ -238,16 +239,23 @@ class ToolkitSession @Inject constructor(
      * video is that video alone, as on DAT: the toolkit app fetches the URL and plays it.
      */
     suspend fun show(app: String, layout: Layout) {
+        showMeasured(app, layout)
+    }
+
+    /** Compressed layout bytes acknowledged by the toolkit. Visibility needs a separate readback. */
+    internal suspend fun showMeasured(app: String, layout: Layout): Int = drawing.withLock {
         val video = layout.root.all().firstOrNull { it.type == LayoutType.VIDEO }?.let { node ->
             node.url?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
                 ?: throw KitException(ErrorCode.INVALID_PARAMS, "A video needs an https:// URL.", reason = "invalid_url")
         }
+        val payload = if (video == null) DatLayout.payload(layout) else null
         val session = acquire(app)
         try {
             if (Dat.DISPLAY !in session.capabilities) session.add(Dat.DISPLAY)
             if (showingVideo && video == null) session.request(Dat.DISPLAY, Dat.videoStop())
-            session.request(Dat.DISPLAY, if (video != null) Dat.videoView(video) else Dat.displayContent(DatLayout.payload(layout)))
-        } catch (e: KitException) {
+            session.request(Dat.DISPLAY, if (video != null) Dat.videoView(video) else Dat.displayContent(checkNotNull(payload)))
+            if (session.ended.isCompleted) throw KitException(ErrorCode.CLOSED, "Session ended.", reason = "back")
+        } catch (e: Throwable) {
             release(session)
             throw e
         }
@@ -262,10 +270,11 @@ class ToolkitSession @Inject constructor(
             before?.let { states.tryEmit(it to LayoutState(showing = false, reason = LayoutEnd.REPLACED, time = now())) }
             states.tryEmit(app to LayoutState(showing = true, time = now()))
         }
+        payload?.size ?: 0
     }
 
     /** Empties [app]'s layout, back to the toolkit app's black screen. */
-    suspend fun close(app: String) {
+    suspend fun close(app: String): Unit = drawing.withLock {
         if (owner.value != app) return
         owner.value = null
         states.tryEmit(app to LayoutState(showing = false, reason = LayoutEnd.CLOSED, time = now()))
@@ -277,6 +286,11 @@ class ToolkitSession @Inject constructor(
         }
         showingVideo = false
         release(session)
+    }
+
+    /** Release a screen's layout even when its owning ViewModel has just been cancelled. */
+    internal fun closeOnExit(app: String) {
+        scope.launch { close(app) }
     }
 
     fun clicks(app: String): Flow<LayoutClick> = clicks.filter { it.first == app }.map { it.second }
@@ -302,7 +316,13 @@ class ToolkitSession @Inject constructor(
         val ready = toolkit.ready(grants.labelOf(app))
         val session = Live(open(ready), dam)
         live = session
-        session.start()
+        try {
+            session.start()
+        } catch (e: Throwable) {
+            if (!session.ended.isCompleted) session.stop()
+            live = null
+            throw e
+        }
         return session
     }
 
@@ -400,9 +420,12 @@ class ToolkitSession @Inject constructor(
             if (ended.isCompleted) throw KitException(ErrorCode.CLOSED, "The toolkit session ended.", reason = "back")
             val id = "v${ids.incrementAndGet()}"
             val answer = CompletableDeferred<Dat.Response>().also { answers[id] = it }
-            Dat.requests(id, capability, body, payload, System.currentTimeMillis()).forEach(::send)
-            val response = withTimeoutOrNull(ANSWER_MS) { answer.await() }
-            answers.remove(id)
+            val response = try {
+                Dat.requests(id, capability, body, payload, System.currentTimeMillis()).forEach(::send)
+                withTimeoutOrNull(ANSWER_MS) { answer.await() }
+            } finally {
+                answers.remove(id)
+            }
             when {
                 response == null -> throw KitException(ErrorCode.TIMEOUT, "The toolkit app did not answer.")
                 response.status != Dat.STATUS_OK -> throw KitException(

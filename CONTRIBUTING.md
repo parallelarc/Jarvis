@@ -5,7 +5,7 @@
 ## 提交前验证
 
 ```sh
-./gradlew :core:assistant:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+./gradlew :core:assistant:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
 (cd server/voice-lab && "$HOME/Library/Caches/visor-build/p1/venv/bin/python" -m unittest discover)
 git diff --check
 git diff --cached --check

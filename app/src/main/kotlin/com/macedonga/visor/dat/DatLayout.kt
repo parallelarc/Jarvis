@@ -362,7 +362,7 @@ object DatLayout {
      * may send a photo as it is. Anything else as given: the glasses fetch `https://` images through the phone, which
      * fits them already.
      */
-    private fun fitted(url: String): String {
+    internal fun fitted(url: String): String {
         if (!url.startsWith("data:image/")) return url
         val comma = url.indexOf(',')
         if (comma < 0 || !url.substring(0, comma).endsWith(";base64")) return url

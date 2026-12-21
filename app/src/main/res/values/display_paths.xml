@@ -1,0 +1,21 @@
+<resources>
+    <string name="toolkit_name_short">Toolkit</string>
+    <string name="hd_config">To install Toolkit this build needs VISOR_META_AR_TOKEN. Use native text or rebuild with local Meta settings.</string>
+    <string name="hd_network">Could not reach Meta. Check the phone connection and retry.</string>
+    <string name="hd_login">Check your Meta sign-in, then retry setup or use a local display option.</string>
+    <string name="hd_path">Display via</string>
+    <string name="hd_text_path">Teleprompter</string>
+    <string name="hd_card_path">Briefing</string>
+    <string name="hd_text_hint">Text and sample lists use the built-in teleprompter. No microphone, saved script or Toolkit required.</string>
+    <string name="hd_card_hint">Only some firmware requests temporary cards. If Briefing is missing or the card stays pending, close the display and use native text.</string>
+    <string name="hd_native_hint">Change the font size. Can you tell 日目, 未末, 晴睛, 0O and 1l apart?</string>
+    <string name="hd_prompt_ok">Teleprompter accepted</string>
+    <string name="hd_prompt_timeout">No reply from teleprompter</string>
+    <string name="hd_prompt_busy">Close the active script before testing.</string>
+    <string name="hd_card_wait">Waiting for glasses to load Briefing</string>
+    <string name="hd_card_sent">Briefing sent · visibility unconfirmed</string>
+    <string name="hd_permission_note">First use of Toolkit may require internet and Meta authorization.</string>
+    <string name="hd_close_first">Close the display to switch output.</string>
+    <string name="hd_rejected">The glasses refused the teleprompter. Check battery and temperature, then reopen.</string>
+    <string name="hd_route_size">Font size (sp)</string>
+</resources>

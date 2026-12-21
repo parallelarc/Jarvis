@@ -30,6 +30,7 @@ import com.macedonga.visor.device.DeviceScreen
 import com.macedonga.visor.display.CaptionsScreen
 import com.macedonga.visor.display.DisplayTool
 import com.macedonga.visor.display.GesturesScreen
+import com.macedonga.visor.display.DisplayLabScreen
 import com.macedonga.visor.display.PrompterScreen
 import com.macedonga.visor.features.ConversationFocusScreen
 import com.macedonga.visor.features.HearingCorrectionScreen
@@ -174,6 +175,9 @@ data object NotifyAppsKey : NavKey
 data object PrompterKey : NavKey
 
 @Serializable
+data object DisplayLabKey : NavKey
+
+@Serializable
 data object GesturesKey : NavKey
 
 @Serializable
@@ -252,6 +256,7 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                             onSettings = { backStack.add(SettingsKey) },
                             onDisplayTool = { tool ->
                                 when (tool) {
+                                    DisplayTool.LAB -> backStack.add(DisplayLabKey)
                                     DisplayTool.TELEPROMPTER -> backStack.add(PrompterKey)
                                     DisplayTool.CAPTIONS -> backStack.add(CaptionsKey)
                                     DisplayTool.GESTURES -> backStack.add(GesturesKey)
@@ -303,6 +308,7 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                     entry<AboutKey> { AboutScreen() }
                     entry<PhoneAccessKey> { PhoneAccessScreen() }
                     entry<NotifyAppsKey> { NotifyAppsScreen() }
+                    entry<DisplayLabKey> { DisplayLabScreen() }
                     entry<PrompterKey> { PrompterScreen() }
                     entry<GesturesKey> { GesturesScreen(open) }
                     entry<CaptionsKey> { CaptionsScreen() }

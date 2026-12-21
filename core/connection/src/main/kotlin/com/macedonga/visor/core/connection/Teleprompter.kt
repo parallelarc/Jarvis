@@ -23,6 +23,7 @@ enum class PrompterPhase { IDLE, STARTING, SHOWING, CLOSING }
 data class PrompterState(
     val phase: PrompterPhase = PrompterPhase.IDLE,
     val refusal: Long? = null,
+    val acknowledged: Boolean = false,
     val shown: String? = null,
     val look: PrompterLook? = null,
 )
@@ -57,7 +58,7 @@ class Teleprompter(private val connection: GlassesConnection) {
                         val code = runCatching { Wire.parse(data.payload).varint(1) }.getOrDefault(0L)
                         wait?.cancel()
                         _state.update {
-                            if (SnApp.started(code)) it.copy(phase = PrompterPhase.SHOWING, refusal = null)
+                            if (SnApp.started(code)) it.copy(phase = PrompterPhase.SHOWING, refusal = null, acknowledged = true)
                             else PrompterState(refusal = code)
                         }
                     }
@@ -82,7 +83,7 @@ class Teleprompter(private val connection: GlassesConnection) {
             SnApp.data("session_id", UUID.randomUUID().toString()), SnApp.data("app_type", APP_TYPE_NATIVE),
             if (look.followVoice) SnApp.data("asr_enabled", 1) else null,
         )
-        _state.update { it.copy(phase = PrompterPhase.STARTING, refusal = null, shown = text, look = look) }
+        _state.update { it.copy(phase = PrompterPhase.STARTING, refusal = null, acknowledged = false, shown = text, look = look) }
         connection.submit { it.sendOnService(SVC_STATUS, SnApp.MT_START_APP, SnApp.app(APP_TELEPROMPTER, data)) }
         // No answer: the start went out, and the glasses may still be drawing it.
         settleAfter { if (it.phase == PrompterPhase.STARTING) it.copy(phase = PrompterPhase.SHOWING) else it }

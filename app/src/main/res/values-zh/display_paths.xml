@@ -1,0 +1,21 @@
+<resources>
+    <string name="toolkit_name_short">Toolkit</string>
+    <string name="hd_config">安装 Toolkit 需要在本机配置 VISOR_META_AR_TOKEN 后重新构建。当前可用「提词器」显示文字。</string>
+    <string name="hd_network">暂时无法连接 Meta，请检查手机网络后重试。</string>
+    <string name="hd_login">请检查 Meta 登录状态后重新打开，或切换到本地显示方式。</string>
+    <string name="hd_path">显示方式</string>
+    <string name="hd_text_path">提词器</string>
+    <string name="hd_card_path">简报卡片</string>
+    <string name="hd_text_hint">直接显示中文和示例列表，无需 Toolkit。不启用语音跟读，不改已有文稿。</string>
+    <string name="hd_card_hint">仅部分固件会主动请求临时卡片。若没有简报入口或一直等待，请关闭显示，改用提词器。</string>
+    <string name="hd_native_hint">切换字号，检查日目、未末、晴睛、0O 和 1l。</string>
+    <string name="hd_prompt_ok">提词器已应答</string>
+    <string name="hd_prompt_timeout">提词器未应答，需确认画面</string>
+    <string name="hd_prompt_busy">已有文稿正在使用，请先关闭现有提词器。</string>
+    <string name="hd_card_wait">等待眼镜请求简报卡片</string>
+    <string name="hd_card_sent">简报卡片已发送，等待确认</string>
+    <string name="hd_permission_note">首次配置 Toolkit 可能需要联网和 Meta 授权。</string>
+    <string name="hd_close_first">关闭当前显示后可切换方式。</string>
+    <string name="hd_rejected">眼镜拒绝启动提词器。请检查电量和温度，再重新打开。</string>
+    <string name="hd_route_size">提词字号（sp）</string>
+</resources>

@@ -13,6 +13,7 @@ import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesLink
 import com.macedonga.visor.core.identity.appstore.fetchEntitlements
 import com.macedonga.visor.core.identity.appstore.grantEntitlement
+import com.macedonga.visor.core.identity.token.TokenError
 import com.macedonga.visor.core.media.AirshipReceiver
 import com.macedonga.visor.core.media.AppInstall
 import com.macedonga.visor.core.session.LinkState
@@ -32,6 +33,7 @@ import java.security.MessageDigest
 import java.security.PrivateKey
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -110,11 +112,25 @@ class Toolkit @Inject constructor(
             _progress.value = ToolkitProgress.Ready
             notification(null)
             ToolkitReady(address, appKey, appPublic, pair.version, pair.salt)
-        } catch (e: KitException) {
+        } catch (e: CancellationException) {
+            notification(null)
+            _progress.value = ToolkitProgress.Idle
+            throw e
+        } catch (error: Exception) {
             val step = (_progress.value as? ToolkitProgress.Running)?.step
+            // Network and login failures also end setup. Never put a server response or token in a notification.
+            val e = when (error) {
+                is KitException -> error
+                is TokenError -> if (error.unreachable) {
+                    KitException(ErrorCode.FAILED, context.getString(R.string.hd_network), reason = "meta_network")
+                } else {
+                    KitException(ErrorCode.FAILED, context.getString(R.string.hd_login), reason = "meta_login")
+                }
+                else -> KitException(ErrorCode.FAILED, context.getString(R.string.hd_failed), reason = "setup_failed")
+            }
             _progress.value = ToolkitProgress.Failed(step, e.message.orEmpty())
             notification(null)
-            log.add("Toolkit: setup failed at $step: ${e.message}")
+            log.add("Toolkit: setup failed at $step (${e.reason ?: error.javaClass.simpleName})")
             throw e
         }
     }
@@ -133,9 +149,16 @@ class Toolkit @Inject constructor(
         val waiting = CompletableDeferred<Boolean>().also { answer = it }
         _progress.value = ToolkitProgress.Asking(app)
         open()
-        val allowed = withTimeoutOrNull(ASK_MS) { waiting.await() } ?: false
-        if (!allowed) _progress.value = ToolkitProgress.Idle
-        return allowed
+        try {
+            val allowed = withTimeoutOrNull(ASK_MS) { waiting.await() } ?: false
+            if (!allowed) _progress.value = ToolkitProgress.Idle
+            return allowed
+        } catch (e: CancellationException) {
+            _progress.value = ToolkitProgress.Idle
+            throw e
+        } finally {
+            answer = null
+        }
     }
 
     // Visor's companion device association lets it open its screen from the background.
@@ -162,16 +185,19 @@ class Toolkit @Inject constructor(
     private suspend fun installToolkitApp(serial: String, release: String) {
         val install = AppInstall(connection, airship)
         if ("installed=true" in install.query(TOOLKIT_APP)) return
+        if (com.macedonga.visor.core.identity.BuildConfig.META_AR_TOKEN.isBlank()) {
+            throw KitException(ErrorCode.FAILED, context.getString(R.string.hd_config), reason = "meta_config")
+        }
         // The store lists the toolkit app only once the account holds it; the Meta app grants it on its first install.
         var held = withContext(Dispatchers.IO) { fetchEntitlements(login.source.get(), serial, release) }
         if (held.none { it.packageName == TOOLKIT_APP }) {
             val granted = withContext(Dispatchers.IO) { runCatching { grantEntitlement(login.source.get(), TOOLKIT_APP_ID) } }
-            log.add("Toolkit: asked Meta for the toolkit app: ${granted.getOrElse { "failed, ${it.message}" } ?: "no package named"}")
+            log.add("Toolkit: asked Meta for the toolkit app: ${if (granted.isSuccess) "answered" else "failed"}")
             held = withContext(Dispatchers.IO) { fetchEntitlements(login.source.get(), serial, release) }
         }
         val offer = held.firstOrNull { it.packageName == TOOLKIT_APP }
         if (offer == null) {
-            log.add("Toolkit: the store lists ${held.size} apps for these glasses on release \"$release\": ${held.joinToString { "${it.name} (${it.packageName})" }}")
+            log.add("Toolkit: the store returned ${held.size} offers without the toolkit app")
             throw KitException(ErrorCode.UNSUPPORTED, "Meta's store has no toolkit app for these glasses on this account.", reason = "no_toolkit_app")
         }
         val apk = File(context.cacheDir, "toolkit/${offer.packageName}-${offer.versionCode}.apk")

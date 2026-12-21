@@ -46,7 +46,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 
 /** What the Display's cards on the home open. */
-enum class DisplayTool { TELEPROMPTER, CAPTIONS, GESTURES, MIRROR }
+enum class DisplayTool { LAB, TELEPROMPTER, CAPTIONS, GESTURES, MIRROR }
 
 @HiltViewModel
 class ShelfModel @Inject constructor(
@@ -68,6 +68,14 @@ fun DisplayShelf(onOpen: (DisplayTool) -> Unit, modifier: Modifier = Modifier, m
     val glasses by model.connection.state.collectAsStateWithLifecycle()
     val bandBattery = glasses.device?.bandBattery ?: band.battery
     LazyRow(modifier, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        item(key = "display_lab") {
+            ToolCard(
+                VisorIcons.Glasses,
+                stringResource(R.string.display_lab),
+                stringResource(R.string.display_lab_summary),
+                onClick = { onOpen(DisplayTool.LAB) },
+            )
+        }
         item(key = "prompter") {
             val words = remember(text) { wordCount(text) }
             ToolCard(
