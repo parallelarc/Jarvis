@@ -1,0 +1,4 @@
+<resources>
+    <string name="voice_remote">Allow remote glasses recording</string>
+    <string name="voice_remote_hint">%1$s · While the connection service is running, an authenticated Mac can start, submit or stop glasses audio. Idle standby sends no audio. Turn it off here.</string>
+</resources>

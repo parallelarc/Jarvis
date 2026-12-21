@@ -117,6 +117,9 @@ class Assistant(
     val micDiagnostics = MicDiagnostics()
     val labVoice = LabVoice(context)
     private val buttons = ButtonTurns()
+    val voiceControl = VoiceControl(labVoice, RemoteCommands(buttons) { startLabButton(ButtonSource.GLASSES) }) {
+        connection.state.value.link == LinkState.READY
+    }
 
     /** Every turn, oldest first. */
     val turns: StateFlow<List<TurnRecord>> = diary.turns
@@ -2232,8 +2235,12 @@ class Assistant(
 
     val buttonState: StateFlow<LabReport> = buttons.state
 
-    fun attachButtons(service: CoroutineScope) = buttons.attach(service)
+    fun attachButtons(service: CoroutineScope) {
+        buttons.attach(service)
+        voiceControl.attach(service)
+    }
     suspend fun detachButtons(service: CoroutineScope) {
+        voiceControl.enable(false)
         buttons.detach(service)
         // Give the glasses a chance to release their temporary stream before closing the data link.
         withTimeoutOrNull(1_500) { buttons.join() }

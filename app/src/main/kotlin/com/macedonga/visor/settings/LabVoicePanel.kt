@@ -16,11 +16,18 @@ import com.macedonga.visor.R
 import com.macedonga.visor.core.assistant.LabMode
 import com.macedonga.visor.core.assistant.LabPhase
 import com.macedonga.visor.core.assistant.LabVoice
+import com.macedonga.visor.core.assistant.VoiceControl
 
 @Composable
-internal fun LabVoicePanel(lab: LabVoice) {
+internal fun LabVoicePanel(lab: LabVoice, control: VoiceControl) {
     if (!lab.available) return
     val route by lab.route.collectAsStateWithLifecycle()
+    val remote by control.enabled.collectAsStateWithLifecycle()
+    val remoteStatus by control.status.collectAsStateWithLifecycle()
+    Rows({
+        ToggleRow(stringResource(R.string.voice_remote), remote, control::enable,
+            sub = stringResource(R.string.voice_remote_hint, remoteStatus))
+    })
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf(false) }
     var checking by remember(route) { mutableStateOf(false) }

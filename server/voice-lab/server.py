@@ -19,6 +19,7 @@ from speech import FIRST, SECOND, Speech, question
 from agent import CAMERA_TOOLS, MODEL, VoiceAgent
 from functools import partial
 import lan
+from control import ControlHub
 
 TOKEN = Path(__file__).resolve().parents[2] / "secrets/lab-p1.token"
 PORT = 18767
@@ -39,7 +40,7 @@ async def handshake(ws, key):
         raise ValueError("AUTH")
     hello = json.loads(await ws.recv())
     mode, client = hello["mode"], hello["nonce"]
-    if hello.get("type") != "hello" or mode not in ("mock", "codex", "probe", "partner", "follow", "button") or not re.fullmatch("[a-z0-9-]{16,64}", client):
+    if hello.get("type") != "hello" or mode not in ("mock", "codex", "probe", "partner", "follow", "button", "phone-control", "remote") or not re.fullmatch("[a-z0-9-]{16,64}", client):
         raise ValueError("AUTH")
     server = secrets.token_hex(24)
     await send(ws, "challenge", nonce=server, proof=proof(key, "server", mode, client, server))
@@ -410,10 +411,18 @@ class Turn:
                 await watch
 
 
-async def handle(ws, speech, key):
+async def handle(ws, speech, key, hub=None):
     task = closed = None
     try:
         mode = await asyncio.wait_for(handshake(ws, key), 4)
+        if hub is not None and mode in ("phone-control", "remote"):
+            if mode == "phone-control":
+                await hub.serve_phone(ws)
+            else:
+                await hub.serve_remote(ws)
+            return
+        if mode in ("phone-control", "remote"):
+            raise ValueError("CONTROL")
         if mode == "probe":
             await send(ws, "turn.ready")
             print("authenticated Wi-Fi check" if ws.transport.get_extra_info("ssl_object") else "authenticated USB check", flush=True)
@@ -452,8 +461,10 @@ async def main():
         await speech.agent.start()
     except (OSError, TimeoutError, RuntimeError):
         print("Codex warmup failed. Will retry on next voice request.", flush=True)
+    hub = ControlHub()
+
     async def handler(ws):
-        await handle(ws, speech, key)
+        await handle(ws, speech, key, hub)
 
     opts = dict(max_size=4096, max_queue=32, compression=None, close_timeout=2, open_timeout=5)
     async with serve(handler, "127.0.0.1", PORT, **opts):

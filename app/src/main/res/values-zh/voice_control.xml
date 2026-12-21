@@ -1,0 +1,4 @@
+<resources>
+    <string name="voice_remote">允许远程控制眼镜收音</string>
+    <string name="voice_remote_hint">%1$s · 服务运行时，已认证的 Mac 可以开始、提交或停止眼镜录音。待机不收音，可随时在此关闭。</string>
+</resources>

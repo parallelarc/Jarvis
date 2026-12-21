@@ -273,7 +273,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                 } else null,
             )
         }
-        item(key = "p1_voice") { LabVoicePanel(model.assistant.labVoice) }
+        item(key = "p1_voice") { LabVoicePanel(model.assistant.labVoice, model.assistant.voiceControl) }
         item(key = "mic_diagnostics") {
             val mode by model.assistant.labVoice.mode.collectAsStateWithLifecycle()
             if (mode != com.macedonga.visor.core.assistant.LabMode.PARTNER) MicDiagnosticsPanel(model.assistant.micDiagnostics)

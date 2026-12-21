@@ -401,6 +401,7 @@ internal class LabTurn(
             }
             awaitButtonSubmit(
                 submit,
+                disconnected = transport.disconnected,
                 listen = { accept ->
                     when (source) {
                         ButtonSource.GLASSES -> wakeWord.buttonListen(submit, accept)

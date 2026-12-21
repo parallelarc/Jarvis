@@ -141,5 +141,7 @@ internal class ButtonTurns {
         )
     }
 
-    suspend fun join() = synchronized(this) { worker }?.join()
+    suspend fun join(expected: String? = null) {
+        synchronized(this) { worker.takeIf { expected == null || latest.value.buttonId == expected } }?.join()
+    }
 }
