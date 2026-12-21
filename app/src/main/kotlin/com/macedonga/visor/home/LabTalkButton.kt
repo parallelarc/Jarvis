@@ -76,7 +76,8 @@ internal fun LabTalkButton(runtime: Assistant, ready: Boolean) {
         }, Modifier.fillMaxWidth(), enabled = !report.submitting && (active || (ready && mode == LabMode.OFF)))
         val note = when {
             report.submitting -> stringResource(R.string.voice_sending)
-            report.phase == LabPhase.UPLOAD && report.inputEnded -> stringResource(R.string.p63_stopped)
+            report.phase == LabPhase.UPLOAD && report.inputEnded -> stringResource(R.string.p63_stopped) +
+                report.inputProblem.takeIf { it.isNotEmpty() }?.let { " ($it)" }.orEmpty()
             denied -> stringResource(R.string.p60_permission)
             !ready -> stringResource(R.string.p60_offline)
             mode != LabMode.OFF -> stringResource(R.string.p60_busy)

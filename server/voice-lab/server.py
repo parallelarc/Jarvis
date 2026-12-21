@@ -22,6 +22,8 @@ import lan
 
 TOKEN = Path(__file__).resolve().parents[2] / "secrets/lab-p1.token"
 PORT = 18767
+# One complete in-memory utterance, PCM16 mono at 16 kHz. Matches CaptureTrace.MAX_BYTES.
+MAX_BUTTON_BYTES = 32 * 1024 * 1024
 DEVICE_TOOLS = {"get_status", "list_device_tools", "call_device_tool"}
 
 
@@ -103,6 +105,9 @@ class Turn:
         self.history = []
         self.image = None
         self.recording = bytearray() if mode == "button" else None
+        self.first_pcm = self.last_pcm = None
+        self.max_gap = 0
+        self.chunks = 0
         self.tools = ()
         self.device = ()
         self.session = None
@@ -112,6 +117,27 @@ class Turn:
 
     def log(self, event):
         print(f"{self.id} {self.mode} +{round((time.monotonic()-self.start)*1000)}ms {event}", flush=True)
+
+    def capture_stats(self):
+        count = len(self.recording)
+        return (f"chunks={self.chunks} bytes={count} pcm_ms={count//32} "
+                f"first_ms={self.first_pcm} last_ms={self.last_pcm} max_gap_ms={self.max_gap}")
+
+    def record_chunk(self, msg):
+        have = len(self.recording)
+        if not 0 < len(msg) <= 1280 or len(msg) % 2 or have + len(msg) > MAX_BUTTON_BYTES:
+            raise ValueError("UPLINK")
+        elapsed = round((time.monotonic() - self.start) * 1000)
+        if self.first_pcm is None:
+            self.first_pcm = elapsed
+        else:
+            self.max_gap = max(self.max_gap, elapsed - self.last_pcm)
+        self.last_pcm = elapsed
+        self.chunks += 1
+        self.recording.extend(msg)
+        checkpoint = 15 * 32000
+        if have == 0 or have // checkpoint != len(self.recording) // checkpoint:
+            self.log("button_progress " + self.capture_stats())
 
     async def listen(self):
         await send(self.ws, "turn.ready")
@@ -150,9 +176,7 @@ class Turn:
                         self.log(f"attached jpeg_bytes={count}")
                 break
             if self.recording is not None:
-                if not 0 < len(msg) <= 1280 or len(msg) % 2:
-                    raise ValueError("UPLINK")
-                self.recording.extend(msg)
+                self.record_chunk(msg)
                 vad.total += len(msg)//2
                 continue
             if not 0 < len(msg) <= 1280 or len(msg) % 2 or vad.total > 16 * 20_000:
@@ -185,7 +209,9 @@ class Turn:
         if self.recording is not None:
             if not self.recording:
                 raise ValueError("NO_SPEECH")
-            self.log(f"button_submit pcm_ms={len(self.recording)//32}")
+            trace = end.get("trace")
+            trace = trace if isinstance(trace, str) and re.fullmatch("[0-9a-f]{8}", trace) else "unknown"
+            self.log(f"button_submit trace={trace} " + self.capture_stats())
             await send(self.ws, "input.ack", bytes=len(self.recording))
             return ""
         self.log(f"input_end pcm_ms={vad.total//16} signal_ms={vad.signal//16}")
@@ -392,7 +418,12 @@ class Turn:
             raise ValueError("NO_TEXT")
 
     async def run(self):
-        query = await self.listen()
+        try:
+            query = await self.listen()
+        except BaseException:
+            if self.recording is not None:
+                self.log("button_aborted " + self.capture_stats())
+            raise
         watch = asyncio.create_task(self.watch())
         try:
             if self.mode == "mock":

@@ -49,6 +49,7 @@ data class LabReport(
     val previous: String = "",
     val photoStatus: String = "",
     val inputEnded: Boolean = false,
+    val inputProblem: String = "",
     val buttonId: String = "",
     val source: ButtonSource = ButtonSource.GLASSES,
     val submitting: Boolean = false,
@@ -392,35 +393,49 @@ internal class LabTurn(
         context: Context, address: String, submit: CompletableDeferred<Unit>, photo: LabPhoto,
         source: ButtonSource, wakeWord: CustomWakeWord,
     ) {
+        val trace = CaptureTrace()
+        val ref = micId.take(8)
+        fun stopped(reason: String) {
+            update { report ->
+                if (report.phase == LabPhase.UPLOAD && !report.submitting)
+                    report.copy(inputEnded = true, inputProblem = reason, sentMs = trace.bytes / 32)
+                else report
+            }
+        }
         try {
             val ws = transport.connect()
-            var bytes = 0
+            var accepted = 0
             val frames = LabPcmFrames { block ->
                 check(ws.queueSize() < 512_000 && ws.send(block.toByteString())) { "UPLINK_FULL" }
-                bytes += block.size
+                if (trace.sent(block.size)) android.util.Log.i("VisorButton", "progress $ref ${trace.summary()}")
             }
             awaitButtonSubmit(
                 submit,
                 listen = { accept ->
                     when (source) {
-                        ButtonSource.GLASSES -> wakeWord.buttonListen(submit, accept)
+                        ButtonSource.GLASSES -> wakeWord.buttonListen(submit, trace, ::stopped, accept)
                         ButtonSource.PHONE -> phoneButtonListen(context, accept)
                     }
                 },
                 onAudio = { samples, first ->
+                    if (source == ButtonSource.PHONE) trace.decoded(samples.size)
+                    if (samples.size * 2 > CaptureTrace.MAX_BYTES - accepted) throw ButtonStreamEnded("BUFFER_LIMIT")
+                    accepted += samples.size * 2
                     frames.accept(samples)
-                    if (first) android.util.Log.i("VisorButton", "READY input=$source")
-                    update { it.copy(phase = LabPhase.UPLOAD, sentMs = bytes / 32) }
+                    if (first) android.util.Log.i("VisorButton", "READY $ref input=$source")
+                    update { it.copy(phase = LabPhase.UPLOAD, sentMs = trace.bytes / 32) }
                 },
                 onStopped = { reason ->
                     frames.finish()
-                    android.util.Log.i("VisorButton", "Stopped input=$source reason=$reason pendingMs=${bytes / 32}")
-                    update { it.copy(inputEnded = true, sentMs = bytes / 32) }
+                    android.util.Log.i("VisorButton", "stopped $ref reason=$reason ${trace.summary()}")
+                    stopped(reason)
                 },
             )
             frames.finish()
+            val bytes = trace.bytes
             check(bytes > 0) { "NO_AUDIO" }
-            val end = JSONObject().put("type", "input.end").put("bytes", bytes)
+            check(bytes == accepted) { "SIZE" }
+            val end = JSONObject().put("type", "input.end").put("bytes", bytes).put("trace", ref)
                 .put("cameraTools", JSONArray(photo.tools)).put("deviceTools", JSONArray(photo.deviceTools))
                 .put("session", photo.session)
             check(ws.send(end.toString())) { "UPLINK_FULL" }
@@ -433,6 +448,7 @@ internal class LabTurn(
                         when (event.getString("type")) {
                             "input.ack" -> {
                                 check(event.getInt("bytes") == bytes) { "SIZE" }
+                                android.util.Log.i("VisorButton", "ack $ref confirmedBytes=$bytes ${trace.summary()}")
                                 recognized = true // explicit submission authorizes tools without a transcript
                                 control(event)
                             }
@@ -454,6 +470,7 @@ internal class LabTurn(
                 }
             }
         } finally {
+            android.util.Log.i("VisorButton", "closed $ref submitted=${submit.isCompleted} ${trace.summary()}")
             transport.close(finished)
             stop.complete()
         }

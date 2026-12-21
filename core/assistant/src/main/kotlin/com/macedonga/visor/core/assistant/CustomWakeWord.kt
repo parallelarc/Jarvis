@@ -117,17 +117,18 @@ class CustomWakeWord internal constructor(
         return speechOf(t.pcm.toByteArray())
     }
 
-    @Volatile private var button: Channel<Pair<Int, ByteArray>>? = null
+    private class MicEvent(val type: Int, val data: ByteArray, val atMs: Long)
+    @Volatile private var button: Channel<MicEvent>? = null
 
     /** Read only the temporary mic stream. Never send an utterance, enrollment or clear command. */
-    internal suspend fun buttonListen(submit: Deferred<Unit>, accept: (ShortArray) -> Unit) {
-        val channel = Channel<Pair<Int, ByteArray>>(128)
+    internal suspend fun buttonListen(
+        submit: Deferred<Unit>, trace: CaptureTrace, stopped: (String) -> Unit, accept: (ShortArray) -> Unit,
+    ) {
+        val channel = Channel<MicEvent>(128)
         val request = UUID.randomUUID().toString()
         check(button == null && take == null) { "AUDIO_BUSY" }
         val decoder = opusDecoder()
         var id: String? = null
-        var packets = 0
-        var decoded = 0
         var ptsUs = 0L
         var streamEnded = false
         val info = MediaCodec.BufferInfo()
@@ -137,29 +138,35 @@ class CustomWakeWord internal constructor(
             check(capture(true, request)) { "MIC_REQUEST" }
             Log.i("VisorButton", "Requested glasses mic")
             var header = false
+            var deadline = System.nanoTime() / 1_000_000 + 3_500L
             while (true) {
-                val event = withTimeoutOrNull(if (packets == 0) 3500L else 2000L) { channel.receive() }
-                    ?: if (packets > 0) throw ButtonStreamEnded("MIC_STALLED")
+                // Header-only traffic must not keep the UI recording after the last actual packet.
+                val event = withTimeoutOrNull(deadline - System.nanoTime() / 1_000_000) { channel.receive() }
+                    ?: if (trace.packets > 0) throw ButtonStreamEnded("MIC_STALLED")
                     else error(if (header) "MIC_NO_PACKETS" else "MIC_NO_STREAM")
-                when (event.first) {
+                when (event.type) {
                     MT_ENROLLMENT_HEADER -> {
                         header = true
-                        Log.i("VisorButton", "Glasses mic header bytes=" + event.second.size)
+                        Log.i("VisorButton", "Glasses mic header bytes=" + event.data.size)
                     }
-                    MT_STREAMER_DATA -> for (packet in packetsOf(event.second)) {
+                    MT_STREAMER_DATA -> for (packet in packetsOf(event.data)) {
                         if (packet.isEmpty()) continue
-                        packets++
-                        for (samples in decoder.decode16k(packet, ptsUs, info)) {
-                            decoded += samples.size
+                        deadline = event.atMs + 2_000L
+                        val duration = opusDurationUs(packet)
+                        trace.packet(event.atMs, duration)
+                        for (samples in decoder.decode16k(packet, ptsUs, info, trace::drop)) {
+                            trace.decoded(samples.size)
                             accept(samples)
                         }
-                        ptsUs += opusDurationUs(packet)
+                        if (trace.decoderStalled) throw ButtonStreamEnded("DECODE_STALLED")
+                        ptsUs += duration
                     }
-                    MT_STREAMER_END -> if (packets > 0) throw ButtonStreamEnded("MIC_ENDED")
+                    MT_STREAMER_END -> throw ButtonStreamEnded(if (trace.packets > 0) "MIC_ENDED" else "MIC_NO_PACKETS")
                 }
             }
         } catch (e: ButtonStreamEnded) {
             streamEnded = true
+            stopped(e.reason)
             throw e
         } finally {
             button = null
@@ -172,25 +179,25 @@ class CustomWakeWord internal constructor(
             }
             try {
                 // The last packet is usually still queued when the user taps Send.
-                if (packets > 0 && (streamEnded || (submit.isCompleted && !submit.isCancelled))) {
+                if (trace.packets > 0 && (streamEnded || (submit.isCompleted && !submit.isCancelled))) {
                     val tail = mutableListOf<ShortArray>()
                     runCatching { decoder.drain16k(ptsUs, info, waitUs = 5_000) { tail.add(it) } }
                     for (samples in tail) {
-                        decoded += samples.size
+                        trace.decoded(samples.size)
                         accept(samples)
                     }
                 }
             } finally {
                 runCatching { decoder.stop() }
                 decoder.release()
-                Log.i("VisorButton", "Glasses mic released packets=$packets samples=$decoded")
+                Log.i("VisorButton", "Released ${trace.summary()}")
             }
         }
     }
 
     internal fun onStream(type: Int, payload: ByteArray) {
         button?.let { channel ->
-            if (channel.trySend(type to payload.copyOf()).isFailure) channel.close(ButtonStreamEnded("MIC_OVERRUN"))
+            if (channel.trySend(MicEvent(type, payload.copyOf(), System.nanoTime() / 1_000_000)).isFailure) channel.close(ButtonStreamEnded("MIC_OVERRUN"))
             return
         }
         val t = take ?: return
