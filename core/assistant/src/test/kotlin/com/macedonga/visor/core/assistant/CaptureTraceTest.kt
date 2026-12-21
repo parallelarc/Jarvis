@@ -41,6 +41,38 @@ class CaptureTraceTest {
         }
     }
 
+    @Test fun emptyEndAfterHeaderDoesNotCancelARealUtteranceOrRenewTheDeadline() {
+        val window = CaptureWindow(2_000)
+        window.header()
+        window.end(empty = true)
+        window.header()
+        assertEquals(100, window.remaining(5_400))
+        window.packet(5_410)
+        assertEquals(2000, window.remaining(5_410))
+        window.header()
+        assertEquals(1, window.remaining(7_409))
+        assertEquals("MIC_ENDED", org.junit.Assert.assertThrows(ButtonStreamEnded::class.java) {
+            window.end(empty = true)
+        }.reason)
+    }
+
+    @Test fun openingMarkersWithoutPcmTimeOutSeparatelyFromAnInterruptedStream() {
+        fun failure(window: CaptureWindow) = org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+            window.timedOut()
+        }.message
+        val window = CaptureWindow(0)
+        assertEquals("MIC_NO_STREAM", failure(window))
+        window.header()
+        repeat(5) { window.end(empty = true) }
+        assertEquals(0, window.remaining(3500))
+        assertEquals("MIC_NO_PACKETS", failure(window))
+        assertEquals("MIC_NO_PACKETS", org.junit.Assert.assertThrows(IllegalStateException::class.java) {
+            window.end(empty = false)
+        }.message)
+        window.packet(3540)
+        assertEquals("MIC_STALLED", failure(window))
+    }
+
     @Test fun decoderStallAndDelayedArrivalHaveDistinctCounters() {
         var now = 100_000L
         val trace = CaptureTrace { now }

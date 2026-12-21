@@ -137,21 +137,19 @@ class CustomWakeWord internal constructor(
             id = begin("Hey Meta") ?: error("NO_ASSISTANT")
             check(capture(true, request)) { "MIC_REQUEST" }
             Log.i("VisorButton", "Requested glasses mic")
-            var header = false
-            var deadline = System.nanoTime() / 1_000_000 + 3_500L
+            val window = CaptureWindow(System.nanoTime() / 1_000_000)
             while (true) {
                 // Header-only traffic must not keep the UI recording after the last actual packet.
-                val event = withTimeoutOrNull(deadline - System.nanoTime() / 1_000_000) { channel.receive() }
-                    ?: if (trace.packets > 0) throw ButtonStreamEnded("MIC_STALLED")
-                    else error(if (header) "MIC_NO_PACKETS" else "MIC_NO_STREAM")
+                val event = withTimeoutOrNull(window.remaining(System.nanoTime() / 1_000_000)) { channel.receive() }
+                    ?: window.timedOut()
                 when (event.type) {
                     MT_ENROLLMENT_HEADER -> {
-                        header = true
+                        window.header()
                         Log.i("VisorButton", "Glasses mic header bytes=" + event.data.size)
                     }
                     MT_STREAMER_DATA -> for (packet in packetsOf(event.data)) {
                         if (packet.isEmpty()) continue
-                        deadline = event.atMs + 2_000L
+                        window.packet(event.atMs)
                         val duration = opusDurationUs(packet)
                         trace.packet(event.atMs, duration)
                         for (samples in decoder.decode16k(packet, ptsUs, info, trace::drop)) {
@@ -161,7 +159,7 @@ class CustomWakeWord internal constructor(
                         if (trace.decoderStalled) throw ButtonStreamEnded("DECODE_STALLED")
                         ptsUs += duration
                     }
-                    MT_STREAMER_END -> throw ButtonStreamEnded(if (trace.packets > 0) "MIC_ENDED" else "MIC_NO_PACKETS")
+                    MT_STREAMER_END -> window.end(event.data.isEmpty())
                 }
             }
         } catch (e: ButtonStreamEnded) {

@@ -1,5 +1,30 @@
 package com.macedonga.visor.core.assistant
 
+/** A header may be followed by an empty 6101 before the first packet. Only PCM-bearing traffic
+ * can renew the stream deadline. An opening marker must not discard the first real utterance. */
+internal class CaptureWindow(startMs: Long) {
+    private var header = false
+    private var audio = false
+    private var deadline = startMs + 3_500L
+
+    fun remaining(nowMs: Long) = (deadline - nowMs).coerceAtLeast(0)
+    fun header() { header = true }
+    fun packet(arrivalMs: Long) {
+        audio = true
+        deadline = arrivalMs + 2_000L
+    }
+
+    fun end(empty: Boolean) {
+        if (audio) throw ButtonStreamEnded("MIC_ENDED")
+        if (!empty) error("MIC_NO_PACKETS")
+    }
+
+    fun timedOut(): Nothing {
+        if (audio) throw ButtonStreamEnded("MIC_STALLED")
+        error(if (header) "MIC_NO_PACKETS" else "MIC_NO_STREAM")
+    }
+}
+
 /** Per-turn counters only. Times are monotonic, relative to the start of this turn. */
 internal class CaptureTrace(private val clockMs: () -> Long = { System.nanoTime() / 1_000_000 }) {
     private val start = clockMs()
