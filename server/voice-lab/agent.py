@@ -10,6 +10,7 @@ from pathlib import Path
 from interactive import INTERACTIVE, respond
 from glasses_bridge import GlassesBridge, MCP_PY
 from time import monotonic
+from thread_directory import Directory, TargetError, validate
 
 MODEL = os.environ.get("VISOR_CODEX_MODEL", "gpt-6.3-astra")
 EFFORT = "medium"
@@ -68,7 +69,8 @@ def phrase_boundary(pending):
 
 
 class VoiceAgent:
-    def __init__(self):
+    def __init__(self, *, marker=None):
+        self.directory = Directory(marker)
         self.proc = None
         self.work = Path.home() / "Library/Application Support/Visor Lab/Workspace"
         self.lock = asyncio.Lock()
@@ -81,7 +83,7 @@ class VoiceAgent:
         self.proc.stdin.write(json.dumps(data, ensure_ascii=False).encode() + b"\n")
         await self.proc.stdin.drain()
 
-    async def _read(self, *, photo_available=False):
+    async def _read(self, *, photo_available=False, owner=None):
         while True:
             line = await self.proc.stdout.readline()
             if not line:
@@ -91,6 +93,12 @@ class VoiceAgent:
                 if photo_available and item["method"] == "item/tool/call":
                     return item
                 if item["method"] in INTERACTIVE:
+                    params = item.get("params") or {}
+                    origin = params.get("threadId", params.get("conversationId"))
+                    if (origin is not None and (not owner or origin != owner[0])) or (
+                            params.get("turnId") is not None and (not owner or params["turnId"] != owner[1])):
+                        await self._write(dict(id=item["id"], error=dict(code=-32600, message="Unrelated interaction")))
+                        continue
                     try:
                         result = await respond(item["method"], item["params"])
                     except (ValueError, KeyError, OSError):
@@ -110,6 +118,9 @@ class VoiceAgent:
             message = await self._read()
             if message.get("id") == self.seq:
                 if "error" in message:
+                    error = message["error"]
+                    if method == "thread/resume" and isinstance(error, dict) and "already has an active writer" in str(error.get("message", "")):
+                        raise TargetError("OTHER_WRITER")
                     raise RuntimeError("CODEX_RPC")
                 return message["result"]
 
@@ -170,10 +181,36 @@ class VoiceAgent:
             await self.close()
             raise
 
-    async def ask(self, text, phrase, log, history=(), *, cameras=None, session=None, image=None, pcm=None):
+    async def threads(self, data):
+        directory = self.directory
+        try:
+            action = validate(data)
+        except ValueError as error:
+            return directory.response(data, str(error))
+        if self.lock.locked():
+            return directory.response(data, "BUSY")
+        async with self.lock:
+            try:
+                async with asyncio.timeout(15):
+                    if action != "clear" and (action != "status" or directory.target.thread_id):
+                        await self.start()
+                    return await directory.execute(self._call, data)
+            except TargetError as error:
+                return directory.response(data, error.code)
+            except asyncio.CancelledError:
+                await self.close()
+                raise
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
+                await self.close()
+                return directory.response(data, "UNAVAILABLE")
+
+    async def ask(self, text, phrase, log, history=(), *, cameras=None, session=None, image=None, pcm=None, target=None):
         """Keep the original image tool results in the same thread for follow-ups."""
         names = tuple(sorted(cameras or {}))
-        key = (session, names)
+        target = target or self.directory.target
+        if target.reselect:
+            raise TargetError("RESELECT")
+        key = (session, names, target.revision)
         async with self.lock:
             try:
                 await self.start()
@@ -181,7 +218,21 @@ class VoiceAgent:
                 started = monotonic()
                 prompt = text
                 dynamic = tuple(n for n in names if n in CAMERA_TOOLS) if not self.bridge.server else ()
-                if session and self.active and self.active[0] == key:
+                if target.thread_id:
+                    if self.active:
+                        await self._call("thread/unsubscribe", dict(threadId=self.active[1]))
+                        self.active = None
+                    try:
+                        async with asyncio.timeout(15):
+                            tid = await self.directory.resume(self._call, target)
+                    except TargetError:
+                        raise
+                    except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                        raise TargetError("UNAVAILABLE") from error
+                    # An existing thread owns its history and tools. Do not inject the previous wake's transcript.
+                    dynamic = ()
+                    log("thread_selected")
+                elif session and self.active and self.active[0] == key:
                     tid = self.active[1]
                     log("thread_resume")
                 else:
@@ -203,12 +254,15 @@ class VoiceAgent:
                 if image:
                     inputs.append(dict(type="image", url=image_url(image)))
                 self.bridge.bound = dict(cameras or {})
-                turn = await self._call("turn/start", dict(threadId=tid, input=inputs, effort=EFFORT))
+                params = dict(threadId=tid, input=inputs, effort=EFFORT)
+                if target.thread_id:
+                    params["model"] = MODEL
+                turn = await self._call("turn/start", params)
                 answer, pending = "", ""
                 seen = set()
                 commentary = set()
                 while True:
-                    event = await self._read(photo_available=bool(dynamic))
+                    event = await self._read(photo_available=bool(dynamic), owner=(tid, turn["turn"]["id"]))
                     method, params = event.get("method"), event.get("params", {})
                     if "id" in event and method == "item/tool/call":
                         name, call = params.get("tool"), params.get("callId")
@@ -251,11 +305,14 @@ class VoiceAgent:
                     phrase(pending.strip())
                 if not answer.strip():
                     raise RuntimeError("CODEX_EMPTY")
-                if session:
+                if session and not target.thread_id:
                     self.active = (key, tid)
                     active = self.active
                     self.expiry = asyncio.get_running_loop().call_later(
                         180, lambda: asyncio.create_task(self._expire(active)))
+                elif target.thread_id:
+                    # Unsubscribing alone can retain the writer. Release our own process promptly.
+                    await self.close()
                 else:
                     await self._call("thread/unsubscribe", dict(threadId=tid))
                 return answer.strip()

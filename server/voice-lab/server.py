@@ -18,6 +18,7 @@ from websockets.exceptions import ConnectionClosed
 from speech import FIRST, SECOND, Speech, question
 from agent import CAMERA_TOOLS, MODEL, VoiceAgent
 from functools import partial
+from thread_directory import MESSAGES, TargetError, serve_threads
 import lan
 
 TOKEN = Path(__file__).resolve().parents[2] / "secrets/lab-p1.token"
@@ -39,7 +40,7 @@ async def handshake(ws, key):
         raise ValueError("AUTH")
     hello = json.loads(await ws.recv())
     mode, client = hello["mode"], hello["nonce"]
-    if hello.get("type") != "hello" or mode not in ("mock", "codex", "probe", "partner", "follow", "button") or not re.fullmatch("[a-z0-9-]{16,64}", client):
+    if hello.get("type") != "hello" or mode not in ("mock", "codex", "probe", "partner", "follow", "button", "threads") or not re.fullmatch("[a-z0-9-]{16,64}", client):
         raise ValueError("AUTH")
     server = secrets.token_hex(24)
     await send(ws, "challenge", nonce=server, proof=proof(key, "server", mode, client, server))
@@ -94,6 +95,8 @@ async def read_attachment(ws, count):
 class Turn:
     def __init__(self, ws, speech, mode):
         self.ws, self.speech, self.mode = ws, speech, mode
+        directory = getattr(getattr(speech, "agent", None), "directory", None)
+        self.destination = directory.target if directory and mode != "mock" else None
         self.start = time.monotonic()
         self.id = secrets.token_hex(3)
         self.frame = asyncio.Event()
@@ -308,6 +311,8 @@ class Turn:
                     phrase(self.answer_text)
                     return
                 options = {}
+                if self.destination is not None:
+                    options["target"] = self.destination
                 if self.recording is not None:
                     options["pcm"] = self.recording
                 if self.image:
@@ -319,6 +324,10 @@ class Turn:
                 self.log(f"codex_start model={MODEL}")
                 self.answer_text = await self.speech.agent.ask(text, phrase, self.log, history=self.history, **options)
                 self.log(f"codex_done chars={len(self.answer_text)}")
+            except TargetError as error:
+                self.log("thread_error " + error.code)
+                self.answer_text = MESSAGES[error.code]
+                phrase(self.answer_text)
             except (RuntimeError, OSError, asyncio.TimeoutError):
                 self.log("codex_error")
                 if spoken:
@@ -418,6 +427,9 @@ async def handle(ws, speech, key):
             await send(ws, "turn.ready")
             print("authenticated Wi-Fi check" if ws.transport.get_extra_info("ssl_object") else "authenticated USB check", flush=True)
             return
+        if mode == "threads":
+            await serve_threads(ws, speech.agent)
+            return
         turn = Turn(ws, speech, mode)
         task = asyncio.create_task(turn.run())
         closed = asyncio.create_task(ws.wait_closed())
@@ -447,7 +459,7 @@ async def main():
     if not re.fullmatch(b"[0-9a-f]{64}", key):
         raise ValueError("missing lab key")
     speech = Speech(live=True)
-    speech.agent = VoiceAgent()
+    speech.agent = VoiceAgent(marker=lan.SETTINGS / "thread-selected")
     try:
         await speech.agent.start()
     except (OSError, TimeoutError, RuntimeError):
