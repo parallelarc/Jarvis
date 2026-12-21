@@ -40,6 +40,25 @@ class ButtonTurnsTest {
         assertEquals(LabPhase.SENT, turns.state.value.phase)
     }
 
+    @Test fun notificationCannotSubmitBeforeTheFullLeadIn() = runBlocking {
+        val turns = ButtonTurns()
+        turns.attach(this)
+        val captured = CompletableDeferred<ButtonTurn>()
+        turns.start(ButtonSource.GLASSES, null) { turn ->
+            turn.update { it.copy(phase = LabPhase.UPLOAD, sentMs = 399) }
+            captured.complete(turn)
+            awaitCancellation()
+        }
+        val turn = captured.await()
+        assertEquals("NOT_READY", turns.action(turn.id, ButtonAction.SEND))
+        turn.update { it.copy(inputEnded = true) }
+        assertEquals("NOT_READY", turns.action(turn.id, ButtonAction.SEND_PARTIAL))
+        assertFalse(turn.submit.isCompleted)
+        assertEquals("CANCELLED", turns.action(turn.id, ButtonAction.CANCEL))
+        turns.join()
+        assertEquals(LabPhase.INTERRUPTED, turns.state.value.phase)
+    }
+
     @Test fun staleButtonsCannotCancelOrSubmitAnotherTurn() = runBlocking {
         val turns = ButtonTurns()
         turns.attach(this)

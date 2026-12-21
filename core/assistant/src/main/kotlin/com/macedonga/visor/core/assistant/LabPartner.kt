@@ -43,6 +43,7 @@ internal class LabPartnerMic(val id: String, val stream: String) {
     private var waiting: CompletableDeferred<Long?>? = null
     private val pending = ArrayDeque<ShortArray>()
     private var ended = false
+    private var onFreshInput: (() -> Unit)? = null
 
     fun hear(data: ByteArray) {
         if (chunks.trySend(data.copyOf()).isFailure) job.cancel()
@@ -56,10 +57,12 @@ internal class LabPartnerMic(val id: String, val stream: String) {
         pending.clear()
         gate = null
         waiting = null
+        onFreshInput = null
         if (ended) turn.end()
     }
 
-    @Synchronized fun waitForSpeech(): CompletableDeferred<Long?> {
+    @Synchronized fun waitForSpeech(onOpen: () -> Unit): CompletableDeferred<Long?> {
+        onFreshInput = onOpen
         input = null
         gate = FollowOnset()
         return CompletableDeferred<Long?>().also {
@@ -68,7 +71,16 @@ internal class LabPartnerMic(val id: String, val stream: String) {
         }
     }
 
-    @Synchronized private fun samples(pcm: ShortArray, ms: Long) {
+    @Synchronized fun stopWaiting() {
+        onFreshInput = null
+        if (waiting?.isCompleted != true) {
+            waiting = null
+            gate = null
+        }
+    }
+
+    @Synchronized internal fun samples(pcm: ShortArray, ms: Long) {
+        if (pcm.isEmpty() || ended) return
         input?.let { it.hearPcm(pcm); return }
         val wake = waiting ?: return
         if (wake.isCompleted) {
@@ -76,6 +88,10 @@ internal class LabPartnerMic(val id: String, val stream: String) {
             return
         }
         val onset = gate ?: return
+        onFreshInput?.let {
+            onFreshInput = null
+            it()
+        }
         val start = onset.accept(ms, pcm) ?: return
         pending.addAll(onset.take())
         wake.complete(start)
@@ -97,6 +113,7 @@ internal class LabPartnerMic(val id: String, val stream: String) {
             decoder.close()
             synchronized(this) {
                 ended = true
+                onFreshInput = null
                 input?.end()
                 waiting?.complete(null)
             }

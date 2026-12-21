@@ -66,6 +66,23 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(camera_result("preview", jpeg)["contentItems"][1], dict(type="inputImage", imageUrl=url))
         self.assertEqual("".join(spoken), "红" * 202)
 
+    async def test_progress_never_exposes_tool_data_or_other_turns(self):
+        def event(kind, turn="question", method="item/started"):
+            return dict(method=method, params=dict(threadId="current", turnId=turn,
+                        item=dict(type=kind, id="item", command="private command", output="private output")))
+        agent = self.client([
+            event("commandExecution", "old"), event("reasoning"), event("fileChange"),
+            event("fileChange", method="item/completed"), event("mcpToolCall"),
+            dict(method="item/agentMessage/delta", params=dict(threadId="current", turnId="question",
+                 itemId="final", delta="完成。")),
+            dict(method="turn/completed", params=dict(threadId="current",
+                 turn=dict(id="question", status="completed"))),
+        ])
+        progress = AsyncMock()
+        reply = await agent.ask("查进度", lambda _: None, lambda _: None, progress=progress)
+        self.assertEqual(reply, "完成。")
+        self.assertEqual([call.args for call in progress.await_args_list], [("edit",), ("waiting",), ("tool",)])
+
     async def test_one_thread_per_wake(self):
         events = [{"method": "item/agentMessage/delta", "params": {"threadId": "current",
                    "turnId": "question", "delta": "回答"}},

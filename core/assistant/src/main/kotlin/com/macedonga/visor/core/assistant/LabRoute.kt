@@ -48,11 +48,17 @@ data class LabRoute(val network: LabNetwork, val ip: String, val meshIp: String 
 
 /** Resolve at connection time, including each reconnect. Binding to the VPN prevents a
  * disappearing route from falling back to the mobile carrier's own shared address space. */
-internal class LabDestination(val route: LabRoute, private val context: Context) {
+internal class LabDestination(val route: LabRoute, private val context: Context?) {
+    init { require(context != null || route.network == LabNetwork.USB) }
+
+    companion object {
+        fun loopback() = LabDestination(LabRoute(LabNetwork.USB, ""), null)
+    }
+
     fun meshSockets(): SocketFactory {
         check(route.network == LabNetwork.MESH && route.valid) { "MESH_IP" }
         val address = InetAddress.getByName(route.meshIp)
-        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val cm = checkNotNull(context).getSystemService(ConnectivityManager::class.java)
         val network = cm.activeNetwork ?: error("MESH_VPN")
         check(cm.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) { "MESH_VPN" }
         val link = cm.getLinkProperties(network) ?: error("MESH_VPN")

@@ -44,6 +44,7 @@ import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.settings.GlassesSettings
 import com.macedonga.visor.core.transport.LeKeeper
 import com.macedonga.visor.display.CaptionTranscripts
+import com.macedonga.visor.display.VoiceLens
 import com.macedonga.visor.gallery.ImportChoice
 import com.macedonga.visor.gallery.importOnItsOwn
 import com.macedonga.visor.gallery.notePlaces
@@ -148,6 +149,10 @@ class GlassesService : Service() {
     lateinit var captionTranscripts: CaptionTranscripts
 
     @Inject
+    lateinit var voiceLens: VoiceLens
+    private var feedback: Job? = null
+
+    @Inject
     lateinit var features: Features
 
     @Inject
@@ -200,6 +205,7 @@ class GlassesService : Service() {
         if (!started) {
             started = true
             assistant.attachButtons(scope)
+            feedback = scope.launch { voiceLens.run() }
             ContextCompat.registerReceiver(
                 this, voiceCommands, IntentFilter(ACTION_VOICE).apply { addDataScheme(VOICE_SCHEME) },
                 ContextCompat.RECEIVER_NOT_EXPORTED,
@@ -287,6 +293,7 @@ class GlassesService : Service() {
         runBlocking {
             // The collector stops first, so nothing is posted once the connection ends.
             notifications?.cancelAndJoin()
+            feedback?.cancelAndJoin()
             if (started) assistant.detachButtons(scope)
             connection.stop()
         }

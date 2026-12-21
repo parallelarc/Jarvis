@@ -1,0 +1,8 @@
+<resources>
+    <string name="voice_lens">眼镜反馈</string>
+    <string name="voice_lens_off">关闭</string>
+    <string name="voice_lens_status">仅状态</string>
+    <string name="voice_lens_words">语音字幕</string>
+    <string name="voice_lens_hint">Display 可显示识别到的问题和播报字幕。需要隐藏问题和回答时，请选「仅状态」。</string>
+    <string name="voice_lens_unavailable">显示被占用或眼镜未应答，语音继续。请先关闭其他显示应用，再开始下轮对话。</string>
+</resources>

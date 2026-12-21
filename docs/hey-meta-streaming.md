@@ -23,6 +23,8 @@
 - 验证时先问「Hey Meta，二十三加十八是多少」，听完直接追问「再乘以二呢」。曾在同一会话听到四十一和八十二。
 - 「Hey Meta · 唤醒测试」用于单独验证 3P 语言、唤醒事件和有效收音。测试不发起 Codex 问答。仅回读语言设置不能证明问答已接通。
 
+Display 可显示当前阶段、定稿问题和正在播报的句子。可选仅状态或关闭字幕。见[语音反馈与两轮联调](plans/p7-1-voice-control.md)。
+
 ## 眼镜 MCP 与技能
 
 语音 Codex 启动时注册独立的 `visor_glasses` 标准输入输出 MCP 服务。它经过私有 Unix 套接字，绑定到当前已认证的手机连接。MCP 服务不对局域网监听。自定义配置只作用于本机 Jarvis 的 Codex 子进程。见[服务端](../server/voice-lab/glasses_mcp.py)和[技能目录](../server/voice-lab/skills)。

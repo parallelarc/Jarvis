@@ -103,7 +103,7 @@ internal class ButtonTurns {
         return when (action) {
             ButtonAction.SEND, ButtonAction.SEND_PARTIAL -> when {
                 turn.submit.isCompleted -> "ALREADY_SUBMITTED"
-                report.phase != LabPhase.UPLOAD -> "NOT_READY"
+                report.phase != LabPhase.UPLOAD || report.sentMs < 400 -> "NOT_READY"
                 report.inputEnded != (action == ButtonAction.SEND_PARTIAL) -> "INPUT_CHANGED"
                 else -> {
                     latest.value = report.copy(submitting = true)

@@ -40,7 +40,12 @@ data class LabReport(
     val firstFrameMs: Long? = null,
     val tailMs: Long? = null,
     val confirmedMs: Int? = null,
+    val hasSound: Boolean = false,
+    val stage: String = "",
+    val phrase: String = "",
+    val phraseIndex: Int = 0,
     val transcript: String = "",
+    val transcriptFinal: Boolean = false,
     val answer: String = "",
     val events: String = "",
     val error: String = "",
@@ -57,7 +62,18 @@ data class LabReport(
 /** Addresses are local preferences. Voice processing remains opt-in for each process. */
 class LabVoice internal constructor(private val context: Context) {
     private val prefs = context.getSharedPreferences("lab_transport", Context.MODE_PRIVATE)
+    private val lensMode = MutableStateFlow(
+        LensMode.entries.firstOrNull { it.name == prefs.getString("lens_feedback", null) } ?: LensMode.CAPTIONS,
+    )
+    val feedback = lensMode.asStateFlow()
+    fun feedback(mode: LensMode) {
+        prefs.edit().putString("lens_feedback", mode.name).apply()
+        lensMode.value = mode
+    }
     val wirelessAvailable = BuildConfig.LAB_CERT.isNotEmpty()
+    private val lensUnavailable = MutableStateFlow(false)
+    val feedbackUnavailable = lensUnavailable.asStateFlow()
+    fun feedbackUnavailable(value: Boolean) { lensUnavailable.value = value }
     private val transport = MutableStateFlow(LabRoute(
         when {
             !wirelessAvailable -> LabNetwork.USB
@@ -156,15 +172,14 @@ internal class LabTurn(
     host: LabDestination,
     private val history: List<List<String>>,
     private val index: Int,
+    private val transport: LabTransport = LabTransport(host, if (mode == LabMode.PARTNER && index > 1) "follow" else mode.name.lowercase()),
     private val update: ((LabReport) -> LabReport) -> Unit,
 ) {
     val partner = mode == LabMode.PARTNER
-    private val name = if (partner && index > 1) "follow" else mode.name.lowercase()
     private val started = System.nanoTime()
     private fun ms() = (System.nanoTime() - started) / 1_000_000
     private val audio = Channel<ByteArray>(300)
     private val pcmInput = if (partner) Channel<ShortArray>(300) else null
-    private val transport = LabTransport(host, name)
     private val responses = transport.responses
     private val ready = CompletableDeferred<Unit>()
     private val stop = Job()
@@ -181,6 +196,8 @@ internal class LabTurn(
     @Volatile private var firmwareEnded = false
     @Volatile private var nativePlayback = false
     @Volatile var transcript = ""
+        private set
+    @Volatile var replyProblem = ""
         private set
     @Volatile var answer = ""
         private set
@@ -257,10 +274,12 @@ internal class LabTurn(
     // Both the decoder and the WebSocket sender run off the Bluetooth read loop.
     private suspend fun upload(ws: WebSocket, meter: MicDiagnostics.Meter?, photo: LabPhoto?) {
         var total = 0
+        var heard = false
         val frames = LabPcmFrames { frame ->
             check(ws.queueSize() < 192_000 && ws.send(frame.toByteString())) { "UPLINK_FULL" }
             total += frame.size
-            update { it.copy(sentMs = total / 32, firstUpMs = it.firstUpMs ?: ms()) }
+            heard = heard || frame.any { it != 0.toByte() }
+            update { it.copy(sentMs = total / 32, hasSound = heard, firstUpMs = it.firstUpMs ?: ms()) }
         }
         fun samples(pcm: ShortArray, @Suppress("UNUSED_PARAMETER") time: Long) {
             meter?.pcm(pcm)
@@ -283,6 +302,7 @@ internal class LabTurn(
         frames.finish()
         check(total > 0) { "NO_AUDIO" }
         val message = JSONObject().put("type", "input.end").put("bytes", total)
+        if (partner || mode == LabMode.CODEX) message.put("feedback", 1)
         // Only a photo explicitly associated with this interaction can accompany the question.
         val image = if (partner && photo?.available() == true) attachment?.invoke() else null
         attachment = null
@@ -316,7 +336,14 @@ internal class LabTurn(
                     recognized = text.isNotBlank()
                     transcript = text
                 }
-                update { it.copy(transcript = text) }
+                update { report ->
+                    if (report.transcriptFinal) report
+                    else report.copy(transcript = text, transcriptFinal = json.getString("type") == "asr.final")
+                }
+            }
+            "reply.progress" -> {
+                val stage = json.optString("stage")
+                if (stage in FEEDBACK_STAGES) update { it.copy(stage = stage) }
             }
             "tail.start" -> update { it.copy(tailMs = ms()) }
             "turn.error" -> error(json.optString("code").takeIf { it.matches(Regex("[A-Z_]{1,32}")) } ?: "SERVER")
@@ -347,6 +374,7 @@ internal class LabTurn(
 
     private fun audioReply(first: ByteString, ws: WebSocket, photo: LabPhoto?): Flow<ByteArray> = flow {
         var size = 0
+        var index = 1
         suspend fun push(bytes: ByteString) {
             size += bytes.size
             update { it.copy(receivedMs = size / 48) }
@@ -358,7 +386,18 @@ internal class LabTurn(
                 is ByteString -> push(data)
                 is String -> {
                     val json = JSONObject(data)
+                    if (json.getString("type") == "reply.phrase") {
+                        // A missing or late optional caption must never block or stop audio.
+                        val next = json.optInt("index", 0)
+                        val text = json.optString("text").take(220)
+                        if (next > index && json.optInt("offsetBytes", -1) == size && text.isNotBlank()) {
+                            index = next
+                            update { it.copy(phrase = text, phraseIndex = next) }
+                        }
+                        continue
+                    }
                     if (json.getString("type") == "turn.done") {
+                        replyProblem = json.optString("error").takeIf { it in setOf("UNAVAILABLE", "INCOMPLETE") }.orEmpty()
                         json.optString("text").takeIf { it.isNotBlank() }?.let { text ->
                             answer = text.take(180)
                             update { it.copy(answer = text.take(220)) }
@@ -429,7 +468,7 @@ internal class LabTurn(
             check(bytes > 0) { "NO_AUDIO" }
             val end = JSONObject().put("type", "input.end").put("bytes", bytes)
                 .put("cameraTools", JSONArray(photo.tools)).put("deviceTools", JSONArray(photo.deviceTools))
-                .put("session", photo.session)
+                .put("session", photo.session).put("feedback", 1)
             check(ws.send(end.toString())) { "UPLINK_FULL" }
             ready.complete(Unit)
             update { it.copy(phase = LabPhase.THINK, sentMs = bytes / 32, inputEnded = false, submitting = false) }
@@ -444,7 +483,10 @@ internal class LabTurn(
                                 control(event)
                             }
                             "camera.request" -> camera(ws, event, photo)
-                            "reply.start" -> update { it.copy(answer = event.getString("text")) }
+                            "reply.start" -> {
+                                val text = event.getString("text").take(220)
+                                update { it.copy(answer = text, phrase = text, phraseIndex = 1, stage = "") }
+                            }
                             else -> control(event)
                         }
                     }
@@ -455,7 +497,7 @@ internal class LabTurn(
                         withTimeout(4_000) { while (manager.mode != android.media.AudioManager.MODE_NORMAL) delay(50) }
                         mediaDrained(streamLabMedia(context, address, audioReply(data, ws, photo), ::sentFirst))
                         finished = true
-                        update { it.copy(phase = LabPhase.SENT) }
+                        completeReply()
                         break
                     }
                 }
@@ -464,6 +506,11 @@ internal class LabTurn(
             transport.close(finished)
             stop.complete()
         }
+    }
+
+    private fun completeReply() = update { report ->
+        if (replyProblem.isEmpty()) report.copy(phase = LabPhase.SENT, stage = "")
+        else report.copy(phase = LabPhase.ERROR, error = replyProblem, stage = "", followOpen = false)
     }
 
     fun launchIn(
@@ -497,7 +544,7 @@ internal class LabTurn(
                                         camera(ws, json, photo)
                                     } else if (json.getString("type") == "reply.start") {
                                         text = json.getString("text").take(220)
-                                        if (mode != LabMode.MOCK) update { it.copy(answer = text) }
+                                        if (mode != LabMode.MOCK) update { it.copy(answer = text, phrase = text, phraseIndex = 1, stage = "") }
                                     } else {
                                         control(json)
                                         if (partner && json.getString("type") == "asr.final" && transcript.isNotBlank()) {
@@ -519,7 +566,7 @@ internal class LabTurn(
                         keeping.cancel()
                     }
                     finished = true
-                    update { it.copy(phase = LabPhase.SENT) }
+                    completeReply()
                 }
             } catch (_: TimeoutCancellationException) {
                 fail("TIMEOUT")

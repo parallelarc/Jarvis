@@ -57,12 +57,23 @@ internal class ButtonAudioGate(private val emit: (ShortArray) -> Unit) {
             emit(samples)
             return
         }
-        pending.addLast(samples)
+        // The initial gate has an eight-second deadline, even if a faulty decoder runs faster than real time.
+        check(samples.size <= 8 * 16_000 - count) { "NO_AUDIO" }
+        pending.addLast(samples.copyOf())
         count += samples.size
         if (!audible) audible = samples.any { it.toInt() != 0 }
         if (count >= 6400 && audible) {
             ready = true
-            while (pending.isNotEmpty()) emit(pending.removeFirst())
+            // Publish a single, complete lead-in. The UI and the remote controller must not observe
+            // UPLOAD with only the first 20 ms (or with just the silence preceding the first sound).
+            val lead = ShortArray(count)
+            var offset = 0
+            while (pending.isNotEmpty()) {
+                val block = pending.removeFirst()
+                block.copyInto(lead, offset)
+                offset += block.size
+            }
+            emit(lead)
         }
     }
 }

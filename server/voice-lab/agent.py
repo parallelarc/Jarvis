@@ -15,8 +15,13 @@ MODEL = os.environ.get("VISOR_CODEX_MODEL", "gpt-6.3-astra")
 EFFORT = "medium"
 INSTRUCTIONS = (
     "这是佩戴者通过智能眼镜发起的语音对话。输入可能是原始语音，也可能是带唤醒词残留的中文转写。"
-    "回复会由语音合成在眼镜上播放。"
+    "回复会由语音合成在眼镜上播放。先说最重要的结论，短句分段，避免朗读网址和长代码。需要用户决定时说清问题。"
 )
+# Never forward tool arguments, paths, raw terminal output or private reasoning to the lenses.
+ACTIVITY = {
+    "commandExecution": "command", "fileChange": "edit", "webSearch": "search",
+    "mcpToolCall": "tool", "dynamicToolCall": "tool",
+}
 CAMERA_TOOLS = {
     "take_photo": "Press the glasses shutter to save a photo. Returns the new photo's preview if available. "
                   "'started' is a shutter acknowledgement without a preview.",
@@ -81,7 +86,7 @@ class VoiceAgent:
         self.proc.stdin.write(json.dumps(data, ensure_ascii=False).encode() + b"\n")
         await self.proc.stdin.drain()
 
-    async def _read(self, *, photo_available=False):
+    async def _read(self, *, photo_available=False, owner=None, progress=None):
         while True:
             line = await self.proc.stdout.readline()
             if not line:
@@ -91,12 +96,22 @@ class VoiceAgent:
                 if photo_available and item["method"] == "item/tool/call":
                     return item
                 if item["method"] in INTERACTIVE:
+                    params = item.get("params") or {}
+                    origin = params.get("threadId", params.get("conversationId"))
+                    if (origin is not None and (not owner or origin != owner[0])) or (
+                            params.get("turnId") is not None and (not owner or params["turnId"] != owner[1])):
+                        await self._write(dict(id=item["id"], error=dict(code=-32600, message="Unrelated interaction")))
+                        continue
+                    if progress and owner and origin == owner[0] and params.get("turnId") == owner[1]:
+                        await progress("approval")
                     try:
                         result = await respond(item["method"], item["params"])
                     except (ValueError, KeyError, OSError):
                         await self._write(dict(id=item["id"], error=dict(code=-32603, message="User interface unavailable")))
                     else:
                         await self._write(dict(id=item["id"], result=result))
+                    if progress:
+                        await progress("waiting")
                     continue
                 # Account token refresh and attestation require a matching host provider.
                 await self._write({"id": item["id"], "error": {"code": -32601, "message": "Not supported"}})
@@ -170,7 +185,7 @@ class VoiceAgent:
             await self.close()
             raise
 
-    async def ask(self, text, phrase, log, history=(), *, cameras=None, session=None, image=None, pcm=None):
+    async def ask(self, text, phrase, log, history=(), *, cameras=None, session=None, image=None, pcm=None, progress=None):
         """Keep the original image tool results in the same thread for follow-ups."""
         names = tuple(sorted(cameras or {}))
         key = (session, names)
@@ -208,7 +223,7 @@ class VoiceAgent:
                 seen = set()
                 commentary = set()
                 while True:
-                    event = await self._read(photo_available=bool(dynamic))
+                    event = await self._read(photo_available=bool(dynamic), owner=(tid, turn["turn"]["id"]), progress=progress)
                     method, params = event.get("method"), event.get("params", {})
                     if "id" in event and method == "item/tool/call":
                         name, call = params.get("tool"), params.get("callId")
@@ -230,6 +245,10 @@ class VoiceAgent:
                         break
                     if params.get("turnId") != turn["turn"]["id"]:
                         continue
+                    if progress and method in ("item/started", "item/completed"):
+                        action = ACTIVITY.get(params.get("item", {}).get("type"))
+                        if action:
+                            await progress(action if method == "item/started" else "waiting")
                     if method == "item/started":
                         item = params.get("item", {})
                         if item.get("type") == "agentMessage" and item.get("phase") == "commentary":
