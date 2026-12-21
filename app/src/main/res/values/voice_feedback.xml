@@ -1,0 +1,8 @@
+<resources>
+    <string name="voice_lens">Glasses feedback</string>
+    <string name="voice_lens_off">Off</string>
+    <string name="voice_lens_status">Status</string>
+    <string name="voice_lens_words">Captions</string>
+    <string name="voice_lens_hint">On Display, captions show recognized text and spoken replies. Use Status to keep their content off the lens.</string>
+    <string name="voice_lens_unavailable">Display is busy or did not confirm. Voice continues. Close the other display app before the next question.</string>
+</resources>

@@ -107,6 +107,57 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(turn.ws.send.await_args_list[0].args[0])["type"], "reply.start")
         self.assertFalse(self.fallback)
 
+    async def test_opted_in_captions_follow_pcm_boundaries_including_silent_gap(self):
+        def render(text, emit, cancelled):
+            emit(bytes(1920))
+            emit(bytes(960))
+
+        async def ask(text, phrase, log, history, progress=None):
+            if progress is not None:
+                await progress("command")
+            phrase("第一句。")
+            phrase("第一句。")
+            phrase("结束。")
+            return "第一句。第一句。结束。"
+
+        for enabled in (False, True):
+            turn = self.turn(render)
+            turn.feedback = enabled
+            turn.speech.agent.ask = ask
+            await turn.answer("测试")
+            cursor = 0
+            captions, stages = [], []
+            for call in turn.ws.send.await_args_list:
+                item = call.args[0]
+                if isinstance(item, bytes):
+                    cursor += len(item)
+                    continue
+                msg = json.loads(item)
+                if msg["type"] == "reply.progress":
+                    stages.append(msg["stage"])
+                    continue
+                if msg["type"] == "reply.phrase":
+                    self.assertEqual(msg["offsetBytes"], cursor)
+                    self.assertEqual(msg["index"], len(captions) + 1)
+                captions.append((cursor, msg["text"]))
+            self.assertEqual(stages, ["command"] if enabled else [])
+            self.assertEqual(captions, [(0, "第一句。"), (7680, "第一句。"), (15360, "结束。")]
+                             if enabled else [(0, "第一句。")])
+            self.assertEqual(cursor, 3 * 2880 + 2 * 4800)
+
+    async def test_interrupted_answer_ends_with_an_explicit_spoken_notice(self):
+        for partial in (False, True):
+            async def ask(text, phrase, log, history):
+                if partial:
+                    phrase("收到。")
+                raise RuntimeError("not for the display")
+            turn = self.turn(lambda text, emit, cancelled: emit(bytes(1920)))
+            turn.speech.agent.ask = ask
+            await turn.answer("测试")
+            self.assertEqual(turn.reply_error, "INCOMPLETE" if partial else "UNAVAILABLE")
+            self.assertIn("中断" if partial else "暂时没有响应", turn.answer_text)
+            self.assertNotIn("not for the display", turn.answer_text)
+
     async def test_stop_while_queue_is_full(self):
         finished = Event()
         def render(text, emit, cancelled):

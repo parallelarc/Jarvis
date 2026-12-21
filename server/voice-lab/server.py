@@ -101,6 +101,8 @@ class Turn:
         self.sent = 0
         self.due = 0
         self.answer_text = ""
+        self.feedback = False
+        self.reply_error = ""
         self.history = []
         self.image = None
         self.recording = bytearray() if mode == "button" else None
@@ -131,6 +133,7 @@ class Turn:
                 if end.get("type") != "input.end" or end.get("bytes") != vad.total * 2:
                     raise ValueError("SIZE")
                 self.history = read_history(self.mode, end)
+                self.feedback = type(end.get("feedback")) is int and end["feedback"] == 1
                 if self.mode in ("partner", "follow", "button"):
                     offered = end.get("cameraTools", [])
                     self.session = end.get("session")
@@ -298,6 +301,10 @@ class Turn:
         loop = asyncio.get_running_loop()
         cancelled = Event()
 
+        async def progress(code):
+            # Only the current operation class travels over the wire, never command output.
+            await send(self.ws, "reply.progress", stage=code)
+
         async def generate():
             spoken = []
             def phrase(piece):
@@ -308,7 +315,7 @@ class Turn:
                     self.answer_text = "没听清，请再说一遍。"
                     phrase(self.answer_text)
                     return
-                options = {}
+                options = {"progress": progress} if self.feedback else {}
                 if self.recording is not None:
                     options["pcm"] = self.recording
                 if self.image:
@@ -322,15 +329,14 @@ class Turn:
                 self.log(f"codex_done chars={len(self.answer_text)}")
             except (RuntimeError, OSError, asyncio.TimeoutError):
                 self.log("codex_error")
-                if spoken:
-                    self.answer_text = "".join(spoken)
-                    return
-                self.answer_text = "问答服务暂时没有响应。"
-                phrase(self.answer_text)
+                self.reply_error = "INCOMPLETE" if spoken else "UNAVAILABLE"
+                notice = "回答中断了，请再问一次。" if spoken else "问答服务暂时没有响应。"
+                self.answer_text = "".join(spoken) + notice
+                phrase(notice)
             finally:
                 phrases.put_nowait(None)
 
-        def stream_voice(part):
+        def stream_voice(index, part):
             # Called on the model thread. Bound queued PCM to 16 codec frames.
             # A phone disconnect must release a blocked producer as well.
             emitted = False
@@ -339,7 +345,7 @@ class Turn:
                 nonlocal emitted
                 if cancelled.is_set():
                     raise InterruptedError
-                pending = asyncio.run_coroutine_threadsafe(clips.put((part, block)), loop)
+                pending = asyncio.run_coroutine_threadsafe(clips.put((index, part, block)), loop)
                 while not cancelled.is_set():
                     try:
                         pending.result(timeout=0.1)
@@ -363,29 +369,36 @@ class Turn:
                 emit(self.speech.speak(part))
 
         async def synthesize():
-            first = True
+            index = 0
             while (part := await phrases.get()) is not None:
                 if not re.search(r"\w", part):
                     continue
-                if first:
+                if not index:
                     self.log("tts_start")
                 elif self.speech.voice:
-                    await clips.put((part, bytes(48 * 100)))
-                first = False
+                    await clips.put((0, "", bytes(48 * 100)))
+                index += 1
                 if self.speech.voice:
-                    await asyncio.to_thread(stream_voice, part)
+                    await asyncio.to_thread(stream_voice, index, part)
                 else:
-                    await clips.put((part, await asyncio.to_thread(self.speech.speak, part)))
+                    await clips.put((index, part, await asyncio.to_thread(self.speech.speak, part)))
             await clips.put(None)
 
         try:
             async with asyncio.TaskGroup() as workers:
                 workers.create_task(generate())
                 workers.create_task(synthesize())
+                last = 0
                 while (clip := await clips.get()) is not None:
-                    part, pcm = clip
-                    if not self.sent:
-                        await send(self.ws, "reply.start", text=part)
+                    index, part, pcm = clip
+                    if not pcm:
+                        continue
+                    if index and index != last:
+                        if not last:
+                            await send(self.ws, "reply.start", text=part)
+                        elif self.feedback:
+                            await send(self.ws, "reply.phrase", index=index, offsetBytes=self.sent, text=part)
+                        last = index
                     await self.audio(pcm)
         finally:
             cancelled.set()
@@ -400,7 +413,8 @@ class Turn:
                 await self.mock()
             else:
                 await self.answer(query)
-            await send(self.ws, "turn.done", text=self.answer_text[:1000])  # UI summary only, all phrases are spoken
+            fields = {"error": self.reply_error} if self.feedback and self.reply_error else {}
+            await send(self.ws, "turn.done", text=self.answer_text[:1000], **fields)
             self.log(f"done reply_ms={self.sent//48}")
             # Keep the socket alive until the phone has flushed the Opus encoder.
             with contextlib.suppress(asyncio.TimeoutError):

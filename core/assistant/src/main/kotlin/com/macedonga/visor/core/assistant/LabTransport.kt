@@ -70,7 +70,12 @@ private fun clientFor(ip: String): OkHttpClient {
 }
 
 /** One connection per utterance. No microphone byte is sent until mutual authentication succeeds. */
-internal class LabTransport(private val ip: String?, private val name: String) : WebSocketListener() {
+internal class LabTransport(
+    private val ip: String?,
+    private val name: String,
+    private val key: String = BuildConfig.LAB_KEY,
+    private val loopbackPort: Int = 18767,
+) : WebSocketListener() {
     private val nonce = UUID.randomUUID().toString()
     val responses = Channel<Any>(150)
     val disconnected = CompletableDeferred<String>()
@@ -112,15 +117,15 @@ internal class LabTransport(private val ip: String?, private val name: String) :
 
     suspend fun connect(): WebSocket = withTimeout(5000) {
         val client = if (ip == null) usbClient else clientFor(ip)
-        val endpoint = if (ip == null) "ws://127.0.0.1:18767/p1" else "wss://$HOST:18768/p1"
+        val endpoint = if (ip == null) "ws://127.0.0.1:$loopbackPort/p1" else "wss://$HOST:18768/p1"
         val ws = client.newWebSocket(Request.Builder().url(endpoint).build(), this@LabTransport)
         socket = ws
         val challenge = JSONObject(responses.receive() as String)
         val remote = challenge.getString("nonce")
-        val expected = labProof(BuildConfig.LAB_KEY, "server", name, nonce, remote)
+        val expected = labProof(key, "server", name, nonce, remote)
         check(challenge.getString("type") == "challenge" &&
             MessageDigest.isEqual(expected.toByteArray(), challenge.getString("proof").toByteArray())) { "AUTH" }
-        val proof = labProof(BuildConfig.LAB_KEY, "client", name, nonce, remote)
+        val proof = labProof(key, "client", name, nonce, remote)
         check(ws.send("""{"type":"turn.start","proof":"$proof","inHz":16000,"outHz":24000}"""))
         check(JSONObject(responses.receive() as String).getString("type") == "turn.ready") { "AUTH" }
         ws

@@ -14,6 +14,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.macedonga.visor.R
 import com.macedonga.visor.core.assistant.LabMode
+import com.macedonga.visor.core.assistant.LensMode
 import com.macedonga.visor.core.assistant.LabPhase
 import com.macedonga.visor.core.assistant.LabVoice
 import com.macedonga.visor.core.assistant.VoiceControl
@@ -28,6 +29,7 @@ internal fun LabVoicePanel(lab: LabVoice, control: VoiceControl) {
         ToggleRow(stringResource(R.string.voice_remote), remote, control::enable,
             sub = stringResource(R.string.voice_remote_hint, remoteStatus))
     })
+    LensFeedbackSetting(lab)
     val scope = rememberCoroutineScope()
     var editing by remember { mutableStateOf(false) }
     var checking by remember(route) { mutableStateOf(false) }
@@ -110,6 +112,21 @@ internal fun LabVoicePanel(lab: LabVoice, control: VoiceControl) {
             }
         }
     }
+}
+
+@Composable
+internal fun LensFeedbackSetting(lab: LabVoice) {
+    val mode by lab.feedback.collectAsStateWithLifecycle()
+    val unavailable by lab.feedbackUnavailable.collectAsStateWithLifecycle()
+    Rows({
+        PillsRow(stringResource(R.string.voice_lens), listOf(
+            LensMode.OFF to stringResource(R.string.voice_lens_off),
+            LensMode.STATUS to stringResource(R.string.voice_lens_status),
+            LensMode.CAPTIONS to stringResource(R.string.voice_lens_words),
+        ), mode, lab::feedback, sub = stringResource(
+            if (unavailable) R.string.voice_lens_unavailable else R.string.voice_lens_hint,
+        ))
+    })
 }
 
 @Composable

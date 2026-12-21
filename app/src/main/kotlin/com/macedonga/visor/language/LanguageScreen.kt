@@ -39,6 +39,8 @@ import com.macedonga.visor.core.assistant.Assistant
 import com.macedonga.visor.core.settings.asBool
 import com.macedonga.visor.settings.MicResult
 import com.macedonga.visor.settings.PartnerReport
+import com.macedonga.visor.settings.LensFeedbackSetting
+import com.macedonga.visor.core.connection.isDisplayBuild
 import com.macedonga.visor.core.assistant.LabMode
 import com.macedonga.visor.settings.Card
 import com.macedonga.visor.settings.ChoiceSheet
@@ -130,6 +132,7 @@ fun LanguageScreen(model: LanguageViewModel = hiltViewModel()) {
                                 else -> null
                             })
                     })
+                    if (isDisplayBuild(glasses.info?.build)) LensFeedbackSetting(lab)
                     if (talking) PartnerReport(lab)
                     else Footnote(stringResource(if (config.enabled) R.string.p31_info else R.string.p31_enable))
                 }

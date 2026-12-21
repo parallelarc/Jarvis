@@ -2272,7 +2272,7 @@ class Assistant(
                 view = { if (l == null) null else photo(l, recording.id, Visual.NONE, fresh = true) },
                 device = { name, args -> labDevice(l, name, args) },
             )
-            val turn = LabTurn(recording.id, "", false, LabMode.BUTTON, route.host, emptyList(), 0, recording.update)
+            val turn = LabTurn(recording.id, "", false, LabMode.BUTTON, route.host, emptyList(), 0, update = recording.update)
             turn.button(context, checkNotNull(address), recording.submit, camera, source, wakeWord)
         }
     }
@@ -2402,7 +2402,7 @@ class Assistant(
                                 turn.trace("NO_ACK")
                                 break
                             }
-                            if (!current() || s.microphoneEnded) break
+                            if (!current() || s.microphoneEnded || turn.replyProblem.isNotEmpty()) break
                             l.closed.add(id)
                             if (turn.answer.isNotBlank() && turn.transcript.isNotBlank()) {
                                 if (history.size == 2) history.removeFirst()
@@ -2410,10 +2410,15 @@ class Assistant(
                             }
                             delay(140)
                             setPhase(l, AssistantPhase.LISTENING)
-                            val next = mic.waitForSpeech()
-                            turn.follow(true)
-                            val onset = withTimeoutOrNull(8_000) { next.await() }
-                            turn.follow(false)
+                            val next = mic.waitForSpeech {
+                                if (current() && !s.microphoneEnded) turn.follow(true)
+                            }
+                            val onset = try {
+                                withTimeoutOrNull(8_000) { next.await() }
+                            } finally {
+                                mic.stopWaiting()
+                                turn.follow(false)
+                            }
                             if (onset == null) {
                                 turn.trace("IDLE")
                                 break
