@@ -9,6 +9,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.text.input.KeyboardType
 import com.macedonga.visor.core.assistant.labPrivateAddress
+import com.macedonga.visor.core.assistant.labMeshAddress
+import com.macedonga.visor.core.assistant.LabNetwork
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -29,7 +31,7 @@ internal fun LabVoicePanel(lab: LabVoice, control: VoiceControl) {
             sub = stringResource(R.string.voice_remote_hint, remoteStatus))
     })
     val scope = rememberCoroutineScope()
-    var editing by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<LabNetwork?>(null) }
     var checking by remember(route) { mutableStateOf(false) }
     var timing by remember(route) { mutableStateOf<Long?>(null) }
     var failed by remember(route) { mutableStateOf(false) }
@@ -45,12 +47,19 @@ internal fun LabVoicePanel(lab: LabVoice, control: VoiceControl) {
         SectionLabel(stringResource(R.string.p1_section))
         if (lab.wirelessAvailable) {
             Rows({
-                ToggleRow(stringResource(R.string.lab_wifi), route.wifi, { on ->
-                    if (on && !labPrivateAddress(route.ip)) editing = true
-                    else lab.changeRoute(route.copy(wifi = on))
-                }, sub = stringResource(if (route.wifi) R.string.lab_wifi_note else R.string.lab_usb_note))
-            }, if (route.wifi) ({
-                ValueRow(stringResource(R.string.lab_address), route.ip, { editing = true })
+                PillsRow(stringResource(R.string.lab_connection), listOf(
+                    LabNetwork.USB to "USB", LabNetwork.LAN to "Wi-Fi", LabNetwork.MESH to "Tailscale",
+                ), route.network, { network ->
+                    val next = route.copy(network = network)
+                    if (next.valid) lab.changeRoute(next) else editing = network
+                }, sub = stringResource(when (route.network) {
+                    LabNetwork.USB -> R.string.lab_usb_note
+                    LabNetwork.LAN -> R.string.lab_wifi_note
+                    LabNetwork.MESH -> R.string.lab_mesh_note
+                }))
+            }, if (route.network != LabNetwork.USB) ({
+                ValueRow(stringResource(if (route.network == LabNetwork.MESH) R.string.lab_mesh_address else R.string.lab_address),
+                    route.address, { editing = route.network })
             }) else null, {
                 val status = when {
                     checking -> stringResource(R.string.p1_connect)
@@ -71,12 +80,21 @@ internal fun LabVoicePanel(lab: LabVoice, control: VoiceControl) {
                     }
                 }, busy = checking)
             })
-            if (editing) TextSheet(
-                title = stringResource(R.string.lab_address), initial = route.ip,
-                onSave = { lab.changeRoute(route.copy(wifi = true, ip = it.trim())) },
-                onDismiss = { editing = false }, sub = stringResource(R.string.lab_wifi_note),
-                hint = "192.168.1.10", keyboard = KeyboardType.Decimal, valid = { labPrivateAddress(it.trim()) },
-            )
+            editing?.let { network ->
+                val mesh = network == LabNetwork.MESH
+                TextSheet(
+                    title = stringResource(if (mesh) R.string.lab_mesh_address else R.string.lab_address),
+                    initial = if (mesh) route.meshIp else route.ip,
+                    onSave = {
+                        lab.changeRoute(if (mesh) route.copy(network = network, meshIp = it.trim())
+                            else route.copy(network = network, ip = it.trim()))
+                    },
+                    onDismiss = { editing = null },
+                    sub = stringResource(if (mesh) R.string.lab_mesh_note else R.string.lab_wifi_note),
+                    hint = if (mesh) "100.88.42.17" else "192.168.1.10", keyboard = KeyboardType.Decimal,
+                    valid = { if (mesh) labMeshAddress(it.trim()) else labPrivateAddress(it.trim()) },
+                )
+            }
         }
         Rows({
             ToggleRow(stringResource(R.string.p1_mock), mode == LabMode.MOCK, {

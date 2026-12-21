@@ -1,0 +1,5 @@
+<resources>
+    <string name="lab_connection">连接方式</string>
+    <string name="lab_mesh_note">需启用 Tailscale VPN · 只填 Mac 节点 IPv4</string>
+    <string name="lab_mesh_address">Mac 的 Tailscale IPv4</string>
+</resources>

@@ -10,6 +10,13 @@ case "${1:-status}" in
     test -s ../../secrets/lab-p1.token
     test -x "$base/venv/bin/python"
     voice="${VISOR_LAB_VOICE:-Serena}"
+    mesh="${VISOR_MESH_IP:-}"
+    if [[ -n "$mesh" ]]; then
+      "$base/venv/bin/python" -c 'import mesh, os; mesh.normalize(os.environ["VISOR_MESH_IP"])'
+      test -s ../../secrets/voice-lan.crt && test -s ../../secrets/voice-lan.key || {
+        echo "Mesh needs the local TLS certificate and key (lan.py)" >&2; exit 2;
+      }
+    fi
     case "$voice" in
       Serena|melo) ;;
       *) echo 'VISOR_LAB_VOICE must be Serena or melo' >&2; exit 2 ;;
@@ -17,7 +24,7 @@ case "${1:-status}" in
     if ! launchctl list "$name" >/dev/null 2>&1; then
       launchctl submit -l "$name" -o "$base/server.log" -e "$base/server-errors.log" -- \
         /usr/bin/env "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
-        "VISOR_LAB_VOICE=$voice" \
+        "VISOR_LAB_VOICE=$voice" "VISOR_MESH_IP=$mesh" \
         "$base/venv/bin/python" -u "$PWD/server.py"
     fi
     if [[ "$1" == "start" ]] && adb -d get-state >/dev/null 2>&1 && ! adb -d reverse --list | grep -q ' tcp:18767 tcp:18767$'; then

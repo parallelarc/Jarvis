@@ -54,29 +54,35 @@ data class LabReport(
     val submitting: Boolean = false,
 )
 
-data class LabRoute(val wifi: Boolean, val ip: String) {
-    val host get() = ip.takeIf { wifi }
-}
-
-/** Remember only the local transport and IP. Voice processing remains opt-in for each process. */
-class LabVoice internal constructor(context: Context) {
+/** Addresses are local preferences. Voice processing remains opt-in for each process. */
+class LabVoice internal constructor(private val context: Context) {
     private val prefs = context.getSharedPreferences("lab_transport", Context.MODE_PRIVATE)
     val wirelessAvailable = BuildConfig.LAB_CERT.isNotEmpty()
     private val transport = MutableStateFlow(LabRoute(
-        wirelessAvailable && prefs.getBoolean("wifi", labPrivateAddress(BuildConfig.LAB_HOST)),
+        when {
+            !wirelessAvailable -> LabNetwork.USB
+            prefs.getBoolean("mesh", false) -> LabNetwork.MESH
+            prefs.getBoolean("wifi", labPrivateAddress(BuildConfig.LAB_HOST)) -> LabNetwork.LAN
+            else -> LabNetwork.USB
+        },
         prefs.getString("host", null) ?: BuildConfig.LAB_HOST,
+        prefs.getString("mesh_host", null).orEmpty(),
     ))
     val route = transport.asStateFlow()
+
+    internal fun destination(route: LabRoute) = LabDestination(route, context)
+
     @Synchronized fun changeRoute(choice: LabRoute) {
-        if (choice == transport.value || (choice.wifi && (!wirelessAvailable || !labPrivateAddress(choice.ip)))) return
+        if (choice == transport.value || !choice.valid || (choice.network != LabNetwork.USB && !wirelessAvailable)) return
         active?.stop()
         active = null
-        prefs.edit().putBoolean("wifi", choice.wifi).putString("host", choice.ip).apply()
+        prefs.edit().putBoolean("wifi", choice.network == LabNetwork.LAN).putString("host", choice.ip)
+            .putBoolean("mesh", choice.network == LabNetwork.MESH).putString("mesh_host", choice.meshIp).apply()
         transport.value = choice
         latest.value = LabReport()
     }
     suspend fun probe(destination: LabRoute): Long = withContext(Dispatchers.IO) {
-        val probe = LabTransport(destination.host, "probe")
+        val probe = LabTransport(this@LabVoice.destination(destination), "probe")
         val start = System.nanoTime()
         try {
             probe.connect()
@@ -136,7 +142,7 @@ class LabVoice internal constructor(context: Context) {
         latest.value = LabReport(number = n, phase = LabPhase.CONNECT,
             partnerTurn = index,
             events = if (index == 1) "323" else if (index > 1) "337 71" else "", previous = previous)
-        return LabTurn(id, stream, session, selected.value, transport.value.host, history, index) { change ->
+        return LabTurn(id, stream, session, selected.value, destination(transport.value), history, index) { change ->
             latest.update { if (it.number == n) change(it) else it }
         }.also { active = it }
     }
@@ -147,7 +153,7 @@ internal class LabTurn(
     @Volatile var streamId: String,
     val session: Boolean,
     private val mode: LabMode,
-    host: String?,
+    host: LabDestination,
     private val history: List<List<String>>,
     private val index: Int,
     private val update: ((LabReport) -> LabReport) -> Unit,

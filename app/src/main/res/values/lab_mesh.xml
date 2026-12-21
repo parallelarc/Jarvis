@@ -1,0 +1,5 @@
+<resources>
+    <string name="lab_connection">Connection</string>
+    <string name="lab_mesh_note">Tailscale VPN required · Mac node IPv4 only</string>
+    <string name="lab_mesh_address">Mac Tailscale IPv4</string>
+</resources>

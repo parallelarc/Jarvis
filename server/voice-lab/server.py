@@ -1,4 +1,4 @@
-"""Jarvis. Loopback and authenticated LAN TLS, one authenticated voice turn per socket."""
+"""Jarvis. Loopback and authenticated private TLS, one authenticated voice turn per socket."""
 import asyncio
 import base64
 import contextlib
@@ -19,6 +19,8 @@ from speech import FIRST, SECOND, Speech, question
 from agent import CAMERA_TOOLS, MODEL, VoiceAgent
 from functools import partial
 import lan
+import mesh
+from listeners import PrivateListener
 from control import ControlHub
 
 TOKEN = Path(__file__).resolve().parents[2] / "secrets/lab-p1.token"
@@ -425,7 +427,7 @@ async def handle(ws, speech, key, hub=None):
             raise ValueError("CONTROL")
         if mode == "probe":
             await send(ws, "turn.ready")
-            print("authenticated Wi-Fi check" if ws.transport.get_extra_info("ssl_object") else "authenticated USB check", flush=True)
+            print("authenticated private TLS check" if ws.transport.get_extra_info("ssl_object") else "authenticated USB check", flush=True)
             return
         turn = Turn(ws, speech, mode)
         task = asyncio.create_task(turn.run())
@@ -469,27 +471,16 @@ async def main():
     opts = dict(max_size=4096, max_queue=32, compression=None, close_timeout=2, open_timeout=5)
     async with serve(handler, "127.0.0.1", PORT, **opts):
         print(f"ready 127.0.0.1:{PORT}", flush=True)
-        wifi = bound = None
+        listeners = [
+            PrivateListener("Wi-Fi", lan.address, handler, opts),
+            PrivateListener("Mesh", mesh.address, handler, opts),
+        ]
         try:
-            while True:
-                current = lan.address() if lan.CERT.exists() and lan.KEY.exists() else None
-                if current != bound:
-                    if wifi:
-                        wifi.close()
-                        await wifi.wait_closed()
-                        wifi = bound = None
-                    if current:
-                        try:
-                            wifi = await serve(handler, current, lan.PORT, ssl=lan.tls(), **opts)
-                            bound = current
-                            print(f"ready Wi-Fi {current}:{lan.PORT}", flush=True)
-                        except OSError as exc:
-                            print("Wi-Fi unavailable", type(exc).__name__, flush=True)
-                await asyncio.sleep(10)
+            async with asyncio.TaskGroup() as tasks:
+                for listener in listeners:
+                    tasks.create_task(listener.run())
         finally:
-            if wifi:
-                wifi.close()
-                await wifi.wait_closed()
+            await asyncio.gather(*(listener.close() for listener in listeners))
             await speech.agent.close()
 
 

@@ -24,19 +24,6 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONObject
 
-/** Only accept numeric RFC 1918 addresses, never DNS names, URL fragments or a public relay. */
-fun labPrivateAddress(text: String): Boolean {
-    val fields = text.split('.')
-    if (fields.size != 4) return false
-    val parts = fields.map {
-        val n = it.toIntOrNull() ?: return false
-        if (n !in 0..255 || n.toString() != it) return false
-        n
-    }
-    return parts[0] == 10 || (parts[0] == 172 && parts[1] in 16..31) ||
-        (parts[0] == 192 && parts[1] == 168)
-}
-
 private const val HOST = "visor-lab.invalid"
 private val usbClient by lazy {
     OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
@@ -59,9 +46,13 @@ private val secureClient by lazy {
     usbClient.newBuilder().sslSocketFactory(context.socketFactory, trust).build()
 }
 
-private fun clientFor(ip: String): OkHttpClient {
-    check(labPrivateAddress(ip)) { "LAN_IP" }
-    return secureClient.newBuilder().dns(object : Dns {
+private fun clientFor(target: LabDestination): OkHttpClient {
+    val route = target.route
+    check(route.valid) { if (route.network == LabNetwork.MESH) "MESH_IP" else "LAN_IP" }
+    val ip = checkNotNull(route.address)
+    val builder = secureClient.newBuilder()
+    if (route.network == LabNetwork.MESH) builder.socketFactory(target.meshSockets())
+    return builder.dns(object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             check(hostname == HOST)
             return listOf(InetAddress.getByName(ip))
@@ -70,7 +61,8 @@ private fun clientFor(ip: String): OkHttpClient {
 }
 
 /** One connection per utterance. No microphone byte is sent until mutual authentication succeeds. */
-internal class LabTransport(private val ip: String?, private val name: String) : WebSocketListener() {
+internal class LabTransport(private val target: LabDestination, private val name: String) : WebSocketListener() {
+    private val ip = target.route.address
     private val nonce = UUID.randomUUID().toString()
     val responses = Channel<Any>(150)
     val disconnected = CompletableDeferred<String>()
@@ -98,6 +90,7 @@ internal class LabTransport(private val ip: String?, private val name: String) :
         val code = when {
             ip == null -> "USB"
             t is javax.net.ssl.SSLException -> "TLS"
+            target.route.network == LabNetwork.MESH -> "MESH"
             else -> "WIFI"
         }
         disconnected.complete(code)
@@ -111,7 +104,7 @@ internal class LabTransport(private val ip: String?, private val name: String) :
     }
 
     suspend fun connect(): WebSocket = withTimeout(5000) {
-        val client = if (ip == null) usbClient else clientFor(ip)
+        val client = if (ip == null) usbClient else clientFor(target)
         val endpoint = if (ip == null) "ws://127.0.0.1:18767/p1" else "wss://$HOST:18768/p1"
         val ws = client.newWebSocket(Request.Builder().url(endpoint).build(), this@LabTransport)
         socket = ws

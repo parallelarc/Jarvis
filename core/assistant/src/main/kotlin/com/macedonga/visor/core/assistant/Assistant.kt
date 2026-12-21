@@ -2272,7 +2272,7 @@ class Assistant(
                 view = { if (l == null) null else photo(l, recording.id, Visual.NONE, fresh = true) },
                 device = { name, args -> labDevice(l, name, args) },
             )
-            val turn = LabTurn(recording.id, "", false, LabMode.BUTTON, route.host, emptyList(), 0, recording.update)
+            val turn = LabTurn(recording.id, "", false, LabMode.BUTTON, labVoice.destination(route), emptyList(), 0, recording.update)
             turn.button(context, checkNotNull(address), recording.submit, camera, source, wakeWord)
         }
     }

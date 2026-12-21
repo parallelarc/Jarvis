@@ -172,7 +172,7 @@ class VoiceControl internal constructor(
                     }
                     var retry = 1_000L
                     while (isActive) {
-                        val transport = LabTransport(route.host, "phone-control")
+                        val transport = LabTransport(lab.destination(route), "phone-control")
                         try {
                             connection.value = "CONNECTING"
                             val socket = transport.connect()
@@ -200,7 +200,7 @@ class VoiceControl internal constructor(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            connection.value = e.message?.takeIf { it in setOf("AUTH", "WIFI", "USB", "TLS", "CONTROL") } ?: "OFFLINE"
+                            connection.value = e.message?.takeIf { it in setOf("AUTH", "WIFI", "MESH", "MESH_IP", "MESH_VPN", "MESH_ROUTE", "USB", "TLS", "CONTROL") } ?: "OFFLINE"
                         } finally {
                             transport.close(false)
                         }

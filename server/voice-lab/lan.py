@@ -16,11 +16,13 @@ LOCAL = tuple(ipaddress.ip_network(s) for s in ("10.0.0.0/8", "172.16.0.0/12", "
 
 
 def address():
-    result = subprocess.run(["/usr/sbin/ipconfig", "getifaddr", "en0"], capture_output=True, text=True)
     try:
+        result = subprocess.run(["/usr/sbin/ipconfig", "getifaddr", "en0"], capture_output=True, text=True, timeout=2)
+        if result.returncode:
+            return None
         ip = ipaddress.IPv4Address(result.stdout.strip())
         return str(ip) if any(ip in net for net in LOCAL) else None
-    except ipaddress.AddressValueError:
+    except (ipaddress.AddressValueError, OSError, subprocess.SubprocessError):
         return None
 
 
