@@ -1,4 +1,0 @@
-interface:
-  display_name: "眼镜看现场"
-  short_description: "用 Meta 眼镜辨认实物、读字、翻译标牌，并根据同一次对话的画面回答追问。"
-  default_prompt: "使用 $visor-scene 处理我的眼镜请求。"

@@ -15,6 +15,13 @@ android {
         versionCode = providers.environmentVariable("VISOR_VERSION_CODE").orNull?.toInt() ?: 18
         versionName = providers.environmentVariable("VISOR_VERSION_NAME").orNull ?: "3.6.1-jarvis"
         buildConfigField("boolean", "TAGGED", providers.environmentVariable("VISOR_VERSION_NAME").isPresent.toString())
+        val seedToken = providers.fileContents(rootProject.layout.projectDirectory.file("secrets/jarvis.token"))
+            .asText.orNull?.trim().orEmpty().replace("\"", "")
+        val seedUrl = providers.environmentVariable("JARVIS_SEED_URL").orNull
+            ?: providers.exec { commandLine("ipconfig", "getifaddr", "en0") }.standardOutput.asText.orNull?.trim()?.takeIf { it.isNotEmpty() }?.let { "http://$it:18768" }
+            ?: "http://127.0.0.1:18768"
+        buildConfigField("String", "JARVIS_SEED_URL", "\"$seedUrl\"")
+        buildConfigField("String", "JARVIS_SEED_TOKEN", "\"$seedToken\"")
     }
 
     // The release key comes from the environment: the CI's secrets, or a shell that exports the same names.
@@ -65,6 +72,7 @@ dependencies {
     implementation(project(":core:media"))
     implementation(project(":core:settings"))
     implementation(project(":core:assistant"))
+    implementation(libs.okhttp)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

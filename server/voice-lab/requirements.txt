@@ -1,4 +1,0 @@
-numpy==2.5.5
-onnxruntime==1.32.0
-sherpa-onnx==2.0.4
-websockets==16.1.1

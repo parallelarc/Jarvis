@@ -1,4 +1,0 @@
-interface:
-  display_name: "眼镜拍摄"
-  short_description: "用 Meta 眼镜拍照留存，并按需要核对新照片预览、比较多张照片和说明结果。"
-  default_prompt: "使用 $visor-photo 处理我的眼镜请求。"

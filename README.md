@@ -1,76 +1,77 @@
-# Jarvis · 贾维斯
+# Jarvis · 贾维斯 (v2)
 
-通过 Meta Ray-Ban Display 和 Android 手机，用中文与 Mac 上的 Codex 对话。可以按键说一整段话，也可以用 Hey Meta 唤醒后连续追问。Codex 能通过 MCP 调用眼镜相机和设备工具。
+通过 **Meta Ray-Ban Display**、**Android 硬件桥** 与 **Apple Watch 双指互点**，用自然中文操控这台 Mac 上的 **Codex「Jarvis · 眼镜主控」会话**，并由主控会话调度电脑上的其他活跃项目会话。
 
-基于 [macedonga/visor](https://github.com/macedonga/visor/tree/d859fd6) 的 Android 客户端开发，保留原项目历史、协议实现和 [AGPL-3.0 许可证](LICENSE)。本项目独立于 Meta 和 OpenAI。
+基于 [macedonga/visor](https://github.com/macedonga/visor) Android 客户端开发，保留完整的眼镜蓝牙/Airship 协议栈与 [AGPL-3.0 许可证](LICENSE)。
 
-[项目路线图](ROADMAP.md) · [里程碑](https://github.com/parallelarc/Jarvis/milestones) · [需求列表](https://github.com/parallelarc/Jarvis/issues) · [开发中的 PR](https://github.com/parallelarc/Jarvis/pulls)
+---
 
-**当前优先开发**　[眼镜高清显示 #19](https://github.com/parallelarc/Jarvis/issues/19) · [草稿 PR #20](https://github.com/parallelarc/Jarvis/pull/20)　先在眼镜上验证中文、图片和示例列表的实际清晰度。
+## 核心架构
 
-## 选择对话方式
+```text
+ [Meta Ray-Ban Display (v131)]
+    ▲  蓝牙 (Opus 连续收音 / A2DP 播报 / svc28 提词器 28sp 中文 HUD / 快门与 Airship 高清原图)
+    ▼
+ [Android · JarvisBridge (纯硬件外设桥，锁屏常驻 + 60s 无感自动续流)]
+    ▲  唯一 1 条持久双向 WebSocket (局域网 / USB / Tailscale 运行时动态配置)
+    ▼
+ [Mac · jarvisd 单端口常驻中枢 (:18768)]  ◄── HTTP/HTTPS ──► [Apple Watch (双指互点 / 快捷指令 / App)]
+    ├── 统一语音引擎：Zipformer 实时上屏字幕 + SenseVoice 分段高精度定稿 + MLX Qwen3-TTS (Serena)
+    ├── visor_glasses MCP：24/7 常驻，语音或电脑键盘均可随时拍照、拉高清原图、投送 HUD 卡片、查电量
+    └── codex_orchestrator MCP：直连本机共享 Codex 守护进程，由「Jarvis · 眼镜主控」查看与指挥全电脑会话
+```
 
-|  | 按键直连（默认） | Hey Meta 中文问答 |
-| --- | --- | --- |
-| 开始 | 首页点「开始收音」，出现「正在收音」后说话 | 启用 3P 中文问答后说 Hey Meta |
-| 提交 | 点「停止并发送」 | 语音停顿后自动判断结束 |
-| Codex 输入 | 整段 WAV，保留中间停顿 | Mac 本地识别的中文，按需附图 |
-| 回答 | 蓝牙媒体通道播放到眼镜 | 眼镜原生会话播放 |
-| 追问 | 再按一次开始，约 3 分钟内复用临时会话 | 回答后直接追问，最长等待约 8 秒 |
-
-两种模式共用本机 Qwen3-TTS 1.7B 的 Serena 音色。按钮模式默认使用眼镜麦克风，只有显式选择才会使用手机麦克风。
+---
 
 ## 快速开始
 
-需要已配对的兼容眼镜、Android 12 或更高版本的手机和一台 Mac。默认语音合成使用 Apple Silicon。新设备配对另需本地 Meta 配置，见[构建与配对](#构建与配对)。
-
-1. 在 Mac 上准备 JDK 21、Android SDK 37.0、Python 3.12、uv、curl、OpenSSL 3 和已登录的 Codex CLI。
-2. 在仓库根目录执行以下命令。首次安装会下载模型并生成本机连接凭据，请先完成初始化再构建 APK。
+### 1. 启动 Mac 常驻中枢与双 MCP 服务
 
 ```sh
-python3.12 server/voice-lab/setup.py
-server/voice-lab/lab.sh wifi
-./gradlew :app:assembleRelease
+server/jarvis/jarvis.sh start
+server/jarvis/jarvis.sh status
 ```
 
-3. 使用自己的签名安装。手机和 Mac 接入同一局域网，打开「设置 → Meta AI → Jarvis · 流式语音」，核对 Mac 地址并点「测试连接」。
-4. 保持模拟回放、单轮问答及 3P 关闭，回到首页试一次按键对话。需要免手持时，按[中文连续对话说明](docs/hey-meta-streaming.md#hey-meta-中文连续对话)切换。
+`jarvis.sh start` 会自动完成三件事：
+1. 生成或读取本机 `secrets/jarvis.token`；
+2. 将 `visor_glasses` 与 `codex_orchestrator` 两大 MCP 服务热加载进本机运行的 Codex 守护进程，并确保 **「Jarvis · 眼镜主控」** 会话就绪；
+3. 通过 `launchd` 在后台启动 `jarvisd`（监听 `18768` 端口），若检测到 USB 手机则自动建立 `adb reverse tcp:18768 tcp:18768`，并打印局域网地址、Tailscale 地址（若已安装）和访问令牌。
 
-## 构建与配对
+### 2. 编译与安装 Android 客户端
 
-- 包名沿用 `com.macedonga.visor.lab`。从 Visor Lab 原地更新时须用同一签名。请保留已有安装和配对数据。未配置签名时，Release 只生成未签名 APK。
-- Gradle 通过环境变量 `VISOR_KEYSTORE`、`VISOR_KEYSTORE_PASSWORD`、`VISOR_KEY_ALIAS` 读取本地签名配置。
-- 从新设备登录和设置所有权时，Visor 依赖 `VISOR_META_HW_TOKEN`、`VISOR_META_AR_TOKEN`、`VISOR_META_FRL_TOKEN`。由环境变量或本地 `local.properties` 提供。缺少它们仍可编译，不能依此判定新设备配对可用。
-- 不带 `secrets/` 的干净检出可以编译和运行单元测试。语音入口需要初始化后重新构建。个人构建包含共享密钥，**不要上传 APK、密钥、配对备份或音视频样本**。
+包名保持 `com.macedonga.visor.lab`。在已有配对的手机上原地更新请使用同一签名配置：
 
-### 原版 Visor 能连接，Jarvis 提示重新设置
+```sh
+./gradlew :app:assembleRelease
+# 或调试构建：./gradlew :app:assembleDebug
+```
 
-手机蓝牙已配对时，眼镜仍可能拒绝 Jarvis 之前保存的配对。此时可以只更换配对，保留语音、模型、账号和其他设备的设置。
+打开手机 **「设置 → Meta AI → Jarvis · Mac 主控连接」**：
+- 填入 `jarvis.sh status` 输出的 **Mac 服务地址**（如家庭 Wi-Fi `http://192.168.x.x:18768`、USB `http://127.0.0.1:18768`，或安装 Tailscale 后的 `http://100.x.y.z:18768`）与 **Bearer Token**，无需重编 APK 即可随时切换网络；
+- 点击「测试 Mac 连接」确认延迟，首页即出现 **「对 Jarvis 说话」** 卡片；
+- 开始收音后可随时锁屏揣入口袋，支持跨 60 秒固件限制的数分钟连续口述，也可直接在锁屏通知栏点击「停止并发送」或「取消」。
 
-1. 在同一部手机的[原版 Visor](https://github.com/macedonga/visor/releases) 中使用原来的 Meta 账号连接这副眼镜，确认显示「就绪」和电量。在「设置 → 备份与恢复」开启「包含密钥与账号」，将新的加密备份保存在手机本地。请保管好口令和文件。
-2. 暂停原版，避免两个客户端争用连接。打开 Jarvis，选中断开连接的这副眼镜。进入「设置 → 备份与恢复 → 仅更新眼镜配对」。若看到缺少配置的提示，也可点「从备份恢复」进入这个页面。
-3. 选择刚保存的文件，在手机输入口令，核对提示后点「更新并连接」。只会替换当前眼镜的配对。确认眼镜重新显示就绪和实时电量。完整「恢复」还会写入账号和设置。
-4. 备份仍包含原版的登录信息。请勿上传或分享，确认连接正常后妥善保存或删除。
+### 3. Apple Watch 双指互点遥控（免装 Xcode 即刻可用）
 
-该流程用于同手机、同眼镜的重连。首次配对、换手机、地址不匹配及其他眼镜不能通过此入口替换已有配对。它不会补齐 Meta 应用配置。
+在 iPhone「快捷指令」App 新建一个同步到 Apple Watch 的快捷指令（如命名为 **Jarvis**）：
+1. 添加单个操作 **「获取 URL 内容」**（Get Contents of URL）：
+   - **URL**：填入 `jarvis.sh status` 打印的 `Watch Toggle URL`（或使用 `POST http://<Mac-IP-或-Tailscale-IP>:18768/api/v1/talk/toggle`，请求头加 `Authorization: Bearer <token>`）；
+   - **方法**：`POST`。
+2. 将该快捷指令放到 Apple Watch 表盘复杂功能、智能叠放或操作按钮（Action Button）上：
+   - **第一次触发 / 双指互点**：等待眼镜麦克风确认收到首帧有效声音后返回成功并触发腕上反馈，镜片同步亮起 `● 正在听 00:00` 与实时中文字幕；
+   - **第二次触发 / 双指互点**：停止收音并提交给「Jarvis · 眼镜主控」会话，眼镜流式播报回答并在镜片定格 3 行结论摘要；
+   - **播报中再次触发**：立即打断当前播报并开启新一轮收音。
 
-## 数据流与限制
+> 如后续在 Mac 上安装了完整版 Xcode，也可直接编译 [JarvisWatchApp.swift](prototypes/watchOS/JarvisWatchApp.swift) 原生 watchOS 应用，对接的是同一套接口。
 
-眼镜通过蓝牙把声音传给手机，手机分块发到 Mac。按键模式在确认发送后才将整段音频提交给 OpenAI Codex。取消会丢弃尚未提交的录音。唤醒模式会将本机转写结果交给 Codex。启用视觉工具后，照片预览也可能发给 OpenAI。语音回复在 Mac 上合成。
+---
 
-- **长录音**曾在约一分钟后停流。若与 Mac 的连接仍正常，可发送已录部分或取消。停流后不会自行续录。
-- **相机**已验证语音触发快门。眼镜不一定回传预览，能拍照不代表模型已看到图片。
-- **会话**目前由语音服务创建临时线程。桌面已有会话的接续、眼镜上的会话列表和 Apple Watch 远程控制尚未接通。
+## 目录导航
 
-## 开发导航
-
-| 路径 | 内容 |
+| 路径 | 说明 |
 | --- | --- |
-| [app](app) | Android 界面、配对、声音设置、显示及手势入口 |
-| [core/assistant](core/assistant) | 眼镜收音、3P 会话、音频传输、播放与相机请求 |
-| [server/voice-lab](server/voice-lab/README.md) | Mac 服务、Codex App Server、ASR、TTS 和测试命令 |
-| [skills](server/voice-lab/skills) | 设备操作、拍照留存、现场辨认三个 Codex 技能 |
-| [语音与眼镜接口](docs/hey-meta-streaming.md) | 数据流、故障处理、MCP 工具和实测边界 |
-| [prototypes/watchOS](prototypes/watchOS) | 独立的手表按键原型 |
-
-提交前的本机检查见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+| [server/jarvis](server/jarvis/README.md) | Mac 常驻中枢 `jarvisd`、语音流水线、Codex 主控连接与两大常驻 MCP 服务 |
+| [JarvisBridge.kt](app/src/main/kotlin/com/macedonga/visor/jarvis/JarvisBridge.kt) | Android 瘦硬件外设桥（单一持久 WS、60 秒自动续流、提词器 HUD、相机与 Airship 高清原图） |
+| [JarvisUi.kt](app/src/main/kotlin/com/macedonga/visor/jarvis/JarvisUi.kt) | Android 首页一键对话卡片与运行时连接配置面板 |
+| [JarvisWatchApp.swift](prototypes/watchOS/JarvisWatchApp.swift) | 原生 watchOS 双指互点客户端源码 |
+| [PairRecovery.kt](app/src/main/kotlin/com/macedonga/visor/settings/PairRecovery.kt) | 从加密备份仅恢复当前眼镜配对密钥（保留本机设置） |

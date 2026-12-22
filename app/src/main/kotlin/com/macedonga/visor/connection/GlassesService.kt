@@ -45,6 +45,9 @@ import com.macedonga.visor.gallery.notePlaces
 import com.macedonga.visor.home.moodWords
 import com.macedonga.visor.features.Features
 import com.macedonga.visor.features.keepFocusOnWear
+import com.macedonga.visor.jarvis.JarvisBridge
+import com.macedonga.visor.jarvis.JarvisPhase
+import com.macedonga.visor.jarvis.JarvisState
 import com.macedonga.visor.language.keepAssistantConfig
 import com.macedonga.visor.log.EventLog
 import com.macedonga.visor.notify.PhoneContacts
@@ -148,6 +151,9 @@ class GlassesService : Service() {
     @Inject
     lateinit var hearing: Hearing
 
+    @Inject
+    lateinit var jarvis: JarvisBridge
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private var started = false
@@ -166,6 +172,14 @@ class GlassesService : Service() {
         running = true
         if (intent?.action == ACTION_STOP_LIVE) {
             live.stop()
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_JARVIS_TOGGLE) {
+            jarvis.requestToggle()
+            return START_STICKY
+        }
+        if (intent?.action == ACTION_JARVIS_CANCEL) {
+            jarvis.requestCancel()
             return START_STICKY
         }
 
@@ -212,21 +226,25 @@ class GlassesService : Service() {
             media.steadiedOnGlasses = steadiedOnGlasses(glassesSettings)
             media.steadyOnPhone = { steady.on.value }
             media.keepOnGlasses = { keepOnGlasses.on.value }
+            jarvis.ensureStarted()
             notifications = scope.launch {
                 var shown: Shown? = null
-                combine(connection.state, liveNow(), outside.glimpse, ::Triple).collect { (state, now, glimpse) ->
+                combine(connection.state, liveNow(), outside.glimpse, jarvis.state) { state, now, glimpse, jState ->
+                    val jNow = jState.takeIf { it.active }?.let { JarvisNow(it.phase, it.recordingStartedWallMs) }
+                    jNow ?: now ?: status(state, glimpse)
+                }.collect { shows ->
                     // The state changes every few seconds; the notification only when what it says does.
-                    val shows: Shown = now ?: status(state, glimpse)
                     if (shows != shown) {
                         shown = shows
                         val n = when (shows) {
                             is Status -> notification(shows)
                             is LiveNow -> liveNotification(shows)
+                            is JarvisNow -> jarvisNotification(shows)
                         }
                         posted = n
                         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, n)
                     }
-                    if (state.noGlasses) stopSelf()
+                    if (connection.state.value.noGlasses) stopSelf()
                 }
             }
         } else if (intent?.action == ACTION_RECONNECT) {
@@ -331,6 +349,50 @@ class GlassesService : Service() {
     /** What the Live is doing, for the notification. */
     private data class LiveNow(@StringRes val label: Int, val since: Long, val badge: String) : Shown
 
+    /** Active Jarvis voice turn notification for lock-screen control. */
+    private data class JarvisNow(val phase: JarvisPhase, val sinceWallMs: Long) : Shown
+
+    private fun jarvisNotification(now: JarvisNow): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val togglePi = PendingIntent.getService(
+            this, 11, Intent(this, GlassesService::class.java).setAction(ACTION_JARVIS_TOGGLE), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val cancelPi = PendingIntent.getService(
+            this, 12, Intent(this, GlassesService::class.java).setAction(ACTION_JARVIS_CANCEL), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val title = when (now.phase) {
+            JarvisPhase.STARTING -> "Jarvis · 正在开启麦克风"
+            JarvisPhase.RECORDING -> "Jarvis · 正在听眼镜收音"
+            JarvisPhase.THINKING -> "Jarvis · 正在主控会话处理"
+            JarvisPhase.SPEAKING -> "Jarvis · 正在向眼镜播报"
+            JarvisPhase.IDLE -> "Jarvis"
+        }
+        val builder = Notification.Builder(this, LIVE_CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText("锁屏可继续进行，可直接在通知栏操作")
+            .setSmallIcon(R.drawable.ic_stat_visor)
+            .setOngoing(true)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setContentIntent(open)
+        if (now.phase == JarvisPhase.RECORDING && now.sinceWallMs > 0L) {
+            builder.setWhen(now.sinceWallMs).setShowWhen(true).setUsesChronometer(true)
+        }
+        when (now.phase) {
+            JarvisPhase.STARTING, JarvisPhase.RECORDING -> {
+                builder.addAction(Notification.Action.Builder(null, "停止并发送", togglePi).build())
+                builder.addAction(Notification.Action.Builder(null, "取消", cancelPi).build())
+            }
+            JarvisPhase.THINKING, JarvisPhase.SPEAKING -> {
+                builder.addAction(Notification.Action.Builder(null, "打断并重说", togglePi).build())
+                builder.addAction(Notification.Action.Builder(null, "停止", cancelPi).build())
+            }
+            JarvisPhase.IDLE -> Unit
+        }
+        return builder.build()
+    }
+
     private fun liveNow() = combine(live.status, live.since, live.outputs.recording, live.outputs.broadcast.state) { status, since, recording, broadcast ->
         when {
             status.phase == LivePhase.IDLE || status.phase == LivePhase.FAILED -> null
@@ -430,6 +492,8 @@ class GlassesService : Service() {
         const val LIVE_CHANNEL_ID = "live"
         const val NOTIFICATION_ID = 1
         const val ACTION_STOP_LIVE = "com.macedonga.visor.action.STOP_LIVE"
+        const val ACTION_JARVIS_TOGGLE = "com.macedonga.visor.action.JARVIS_TOGGLE"
+        const val ACTION_JARVIS_CANCEL = "com.macedonga.visor.action.JARVIS_CANCEL"
         const val ACTION_RECONNECT = "com.macedonga.visor.action.RECONNECT"
         const val ACTION_RELOAD = "com.macedonga.visor.action.RELOAD"
         /** Only takes the foreground service's microphone type, now that Visor is in front. */

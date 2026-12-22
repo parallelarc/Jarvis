@@ -1,0 +1,239 @@
+package com.macedonga.visor.jarvis
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.macedonga.visor.connection.GlassesService
+import com.macedonga.visor.settings.ActionPill
+import com.macedonga.visor.settings.Footnote
+import com.macedonga.visor.settings.Rows
+import com.macedonga.visor.settings.SectionLabel
+import com.macedonga.visor.settings.TextSheet
+import com.macedonga.visor.settings.ToggleRow
+import com.macedonga.visor.settings.ValueRow
+import com.macedonga.visor.settings.WidePill
+import com.macedonga.visor.ui.paste
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+@Composable
+fun JarvisHomeCard(bridge: JarvisBridge, glassesReady: Boolean, modifier: Modifier = Modifier) {
+    val cfg by bridge.config.collectAsStateWithLifecycle()
+    val st by bridge.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    LaunchedEffect(bridge) { bridge.ensureStarted() }
+
+    if (!cfg.enabled) return
+
+    var elapsedSec by remember(st.phase, st.recordingStartedElapsedMs) { mutableLongStateOf(0L) }
+    LaunchedEffect(st.phase, st.recordingStartedElapsedMs) {
+        while (st.phase == JarvisPhase.RECORDING && st.recordingStartedElapsedMs > 0L) {
+            elapsedSec = (SystemClock.elapsedRealtime() - st.recordingStartedElapsedMs) / 1000L
+            delay(300)
+        }
+    }
+
+    val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            GlassesService.hearInBackground(context)
+            bridge.requestToggle()
+        }
+    }
+
+    val mm = elapsedSec / 60
+    val ss = elapsedSec % 60
+    val buttonLabel = when (st.phase) {
+        JarvisPhase.STARTING -> "正在开启麦克风…"
+        JarvisPhase.RECORDING -> "● 正在收音 %02d:%02d · 点击发送".format(mm, ss)
+        JarvisPhase.THINKING -> "◐ Jarvis 思考中 · 点击打断"
+        JarvisPhase.SPEAKING -> "▶ 正在播报 · 点击打断并重说"
+        JarvisPhase.IDLE -> if (cfg.preferPhoneMic) "对 Jarvis 说话（手机麦）" else "对 Jarvis 说话"
+    }
+
+    val canAct = st.connected && (st.active || cfg.preferPhoneMic || glassesReady)
+
+    Column(modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        WidePill(
+            text = buttonLabel,
+            onClick = {
+                if (!st.active && cfg.preferPhoneMic &&
+                    context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    micPerm.launch(Manifest.permission.RECORD_AUDIO)
+                } else {
+                    GlassesService.hearInBackground(context)
+                    bridge.requestToggle()
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = canAct,
+            busy = st.phase == JarvisPhase.STARTING,
+        )
+
+        if (st.phase == JarvisPhase.RECORDING || st.phase == JarvisPhase.STARTING) {
+            WidePill(
+                text = "取消本轮收音",
+                onClick = bridge::requestCancel,
+                modifier = Modifier.fillMaxWidth(),
+                quiet = true,
+            )
+        }
+
+        val statusLine = when {
+            !cfg.configured -> "尚未配置 Mac 服务地址与令牌（前往 设置 → Meta AI 配置）"
+            !st.connected -> "未连接 Mac 上的 jarvisd（${cfg.serverUrl}）" + if (st.lastError.isNotBlank()) " · ${st.lastError}" else ""
+            !glassesReady && !cfg.preferPhoneMic -> "Mac 已连接 · 等待眼镜蓝牙就绪"
+            st.phase == JarvisPhase.RECORDING -> "锁屏揣兜可继续说（支持数分钟自动续流，已续接 ${st.rolloverCount} 次）"
+            st.lastError.isNotBlank() -> "提示：${st.lastError}"
+            else -> "已连接 ${st.masterThreadName} · 支持锁屏与 Apple Watch 双指互点"
+        }
+        Footnote(statusLine)
+
+        if (st.transcript.isNotBlank()) {
+            Footnote("我说 · ${st.transcript}")
+        }
+        if (st.lastAnswerSummary.isNotBlank()) {
+            Footnote("Jarvis · ${st.lastAnswerSummary.replace('\n', ' ')}")
+        }
+    }
+}
+
+@Composable
+fun JarvisSettingsSection(bridge: JarvisBridge) {
+    val cfg by bridge.config.collectAsStateWithLifecycle()
+    val st by bridge.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var editingUrl by remember { mutableStateOf(false) }
+    var editingToken by remember { mutableStateOf(false) }
+    var probing by remember { mutableStateOf(false) }
+    var probeInfo by remember { mutableStateOf<String?>(null) }
+    var probeProblem by remember { mutableStateOf<String?>(null) }
+
+    Column {
+        SectionLabel("Jarvis · Mac 主控连接")
+        Rows(
+            {
+                ToggleRow(
+                    title = "启用 Jarvis 眼镜桥",
+                    on = cfg.enabled,
+                    onChange = { on -> bridge.updateConfig { it.copy(enabled = on) } },
+                    sub = if (st.connected) "已连接 · ${st.masterThreadName}" else if (cfg.enabled) "等待连接到 jarvisd" else "已停用",
+                )
+            },
+            if (cfg.enabled) ({
+                ValueRow(
+                    title = "Mac 服务地址",
+                    value = cfg.serverUrl.ifBlank { "未设置" },
+                    onClick = { editingUrl = true },
+                    sub = "局域网 http://<Mac-IP>:18768、USB 127.0.0.1:18768 或 Tailscale 100.x.y.z:18768",
+                )
+            }) else null,
+            if (cfg.enabled) ({
+                val maskedTok = if (cfg.token.length > 8) "${cfg.token.take(4)}••••${cfg.token.takeLast(4)}" else if (cfg.token.isNotBlank()) "已设置" else "未设置"
+                ValueRow(
+                    title = "访问令牌 (Token)",
+                    value = maskedTok,
+                    onClick = { editingToken = true },
+                )
+            }) else null,
+            if (cfg.enabled && cfg.configured) ({
+                ValueRow(
+                    title = "测试 Mac 连接",
+                    value = probeInfo ?: if (st.connected) "在线" else "点击测试",
+                    problem = probeProblem,
+                    busy = probing,
+                    onClick = {
+                        if (!probing) scope.launch {
+                            probing = true
+                            probeProblem = null
+                            try {
+                                val ms = bridge.probe(cfg)
+                                probeInfo = "${ms} ms"
+                                bridge.restartConnection()
+                            } catch (e: Exception) {
+                                probeInfo = null
+                                probeProblem = "连接失败：${e.message}"
+                            } finally {
+                                probing = false
+                            }
+                        }
+                    },
+                )
+            }) else null,
+            if (cfg.enabled) ({
+                ToggleRow(
+                    title = "镜片 28sp 实时字幕与摘要",
+                    on = cfg.hudEnabled,
+                    onChange = { on -> bridge.updateConfig { it.copy(hudEnabled = on) } },
+                    sub = "通过原生提词器显示实时听写和三行回答结论",
+                )
+            }) else null,
+            if (cfg.enabled) ({
+                ToggleRow(
+                    title = "使用手机麦克风代替眼镜",
+                    on = cfg.preferPhoneMic,
+                    onChange = { on -> bridge.updateConfig { it.copy(preferPhoneMic = on) } },
+                    sub = "默认关闭（优先使用眼镜麦克风并支持跨 60 秒自动续流）",
+                )
+            }) else null,
+        )
+    }
+
+    if (editingUrl) {
+        TextSheet(
+            title = "Mac 服务地址",
+            initial = cfg.serverUrl,
+            onSave = { v -> bridge.updateConfig { it.copy(serverUrl = v.trim()) } },
+            onDismiss = { editingUrl = false },
+            sub = "支持局域网 IP、USB 127.0.0.1 或 Tailscale 虚拟 IP",
+            hint = "http://192.168.1.16:18768",
+            keyboard = KeyboardType.Uri,
+            valid = { it.trim().isNotEmpty() },
+            extra = { set ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionPill("USB 本机", { set("http://127.0.0.1:18768") }, quiet = true)
+                    ActionPill("粘贴", { paste(context)?.let(set) }, quiet = true)
+                }
+            },
+        )
+    }
+
+    if (editingToken) {
+        TextSheet(
+            title = "Bearer 访问令牌",
+            initial = cfg.token,
+            onSave = { v -> bridge.updateConfig { it.copy(token = v.trim()) } },
+            onDismiss = { editingToken = false },
+            sub = "在 Mac 终端运行 server/jarvis/jarvis.sh status 查看",
+            hint = "粘贴 jarvis.token",
+            secret = true,
+            valid = { it.trim().length >= 8 },
+            extra = { set ->
+                ActionPill("粘贴", { paste(context)?.trim()?.let(set) }, quiet = true)
+            },
+        )
+    }
+}

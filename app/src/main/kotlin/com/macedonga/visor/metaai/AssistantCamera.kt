@@ -4,7 +4,6 @@ import com.macedonga.visor.core.assistant.AssistantConfigStore
 import com.macedonga.visor.core.assistant.CameraAction
 import com.macedonga.visor.core.assistant.LiveAiCamera
 import com.macedonga.visor.core.assistant.VOICE_PHOTOS_OFF
-import com.macedonga.visor.core.assistant.VOICE_PHOTOS_PENDING
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.Shutter
 import com.macedonga.visor.core.connection.VideoKind
@@ -43,7 +42,7 @@ class AssistantCamera @Inject constructor(
         CameraAction.TAKE_PHOTO -> {
             // The switch as the wearer left it, and the glasses told so: a value from before it went off does not count.
             check(config.config.value.voicePhotos) { VOICE_PHOTOS_OFF }
-            check(glassesConfig.state.value.values[ROBUSTA] == true) { VOICE_PHOTOS_PENDING }
+            check(glassesConfig.state.value.values[ROBUSTA] == true) { "the glasses are not set up for voice photos yet; try again in a minute" }
             shutter.photo()
         }
         CameraAction.RECORD_VIDEO, CameraAction.RECORD_HYPERLAPSE -> {

@@ -35,15 +35,9 @@ import com.macedonga.visor.core.design.Visor
 import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.settings.GlassesSettings
 import com.macedonga.visor.core.assistant.AssistantConfigStore
-import com.macedonga.visor.core.assistant.Assistant
-import com.macedonga.visor.core.settings.asBool
-import com.macedonga.visor.settings.MicResult
-import com.macedonga.visor.settings.PartnerReport
-import com.macedonga.visor.core.assistant.LabMode
 import com.macedonga.visor.settings.Card
 import com.macedonga.visor.settings.ChoiceSheet
 import com.macedonga.visor.settings.ValueRow
-import com.macedonga.visor.settings.ToggleRow
 import com.macedonga.visor.settings.Spinner
 import com.macedonga.visor.settings.ChoiceMark
 import com.macedonga.visor.settings.ConfirmSheet
@@ -66,7 +60,6 @@ class LanguageViewModel @Inject constructor(
     val settings: GlassesSettings,
     val connection: GlassesConnection,
     val assistant: AssistantConfigStore,
-    val runtime: Assistant,
 ) : ViewModel()
 
 /** The glasses' language: the one in use and its voices, the others to switch to or fetch from Meta. */
@@ -86,14 +79,7 @@ fun LanguageScreen(model: LanguageViewModel = hiltViewModel()) {
     // A switch sent and not yet seen back on the glasses, and one they refused.
     val switching = state.pending[VOICE_KEY]
     val refused = VOICE_KEY in state.kept
-    val diagnostics = model.runtime.micDiagnostics
-    val mic by diagnostics.state.collectAsStateWithLifecycle()
-    val status by model.installer.probeStatus.collectAsStateWithLifecycle()
-    val lab = model.runtime.labVoice
-    val mode by lab.mode.collectAsStateWithLifecycle()
-    val config by model.assistant.config.collectAsStateWithLifecycle()
-    val talking = mode == LabMode.PARTNER
-    val busy = work is LanguageWork.Working || switching != null || mic.probe || talking
+    val busy = work is LanguageWork.Working || switching != null
     var asking by remember { mutableStateOf<GlassesLanguage?>(null) }
     var askingPhotos by remember { mutableStateOf(false) }
     var pickingPhone by remember { mutableStateOf(false) }
@@ -115,56 +101,6 @@ fun LanguageScreen(model: LanguageViewModel = hiltViewModel()) {
             }
         }
         item(key = "work") { WorkCard(work, model.installer::cancel, model.installer::dismiss) }
-        item(key = "p3_probe") {
-            Column {
-                val restore = model.installer.needsProbeRestore()
-                val canStart = ready && !busy && !mic.enabled && state.readAt != null && !state.unserved &&
-                    voiceId != null && state.pair != null && (restore || asBool(model.settings.value("wakeword_enabled")))
-                if (lab.available && !mic.probe && (!restore || talking)) {
-                    SectionLabel(stringResource(R.string.p31_title))
-                    Rows({
-                        ValueRow(stringResource(if (talking) R.string.p31_stop else R.string.p31_start), voiceId,
-                            onClick = when {
-                                talking -> ({ model.installer.stopProbe() })
-                                canStart && config.enabled -> ({ model.installer.probeChinese(diagnostics, lab) })
-                                else -> null
-                            })
-                    })
-                    if (talking) PartnerReport(lab)
-                    else Footnote(stringResource(if (config.enabled) R.string.p31_info else R.string.p31_enable))
-                }
-                if (lab.available && !mic.probe) {
-                    SectionLabel(stringResource(R.string.p50_title))
-                    Rows({
-                        ToggleRow(stringResource(R.string.ai_voice_photos), config.voicePhotos,
-                            onChange = { on -> model.assistant.update { it.copy(voicePhotos = on) } })
-                    })
-                    Footnote(stringResource(if (config.vision) R.string.p50_note else R.string.p50_vision))
-                }
-                if (talking) return@Column
-                SectionLabel(stringResource(R.string.p3_title))
-                Rows({
-                    ValueRow(
-                        stringResource(when {
-                            mic.probe -> R.string.p3_stop
-                            restore -> R.string.p3_restore
-                            else -> R.string.p3_start
-                        }),
-                        voiceId,
-                        onClick = when {
-                            mic.probe -> ({ model.installer.stopProbe() })
-                            canStart -> ({ model.installer.probeChinese(diagnostics) })
-                            else -> null
-                        },
-                    )
-                })
-                Footnote(stringResource(if (status == 0) R.string.p3_info else status))
-                if (mic.probe || (status != 0 && !mic.enabled)) {
-                    val recent = mic.recent.take(3)
-                    if (recent.isNotEmpty()) Rows(recent) { MicResult(it) }
-                }
-            }
-        }
         if (!ready) item(key = "away") { Footnote(stringResource(R.string.language_need_glasses)) }
         if (current != null && !current.partner) item(key = "voices") {
             Column {

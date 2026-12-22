@@ -173,38 +173,6 @@ suspend fun headsetListen(context: Context, address: String?, onPcm: (ShortArray
     }
 }
 
-/** The phone microphone is a separate, explicitly selected input. No automatic switching. */
-@SuppressLint("MissingPermission")
-internal suspend fun phoneButtonListen(context: Context, onPcm: (ShortArray) -> Unit): String = withContext(Dispatchers.IO) {
-    val am = context.getSystemService(AudioManager::class.java)
-    check(am.mode == AudioManager.MODE_NORMAL) { "AUDIO_BUSY" }
-    val mic = am.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
-        ?: error("NO_PHONE_MIC")
-    val recorder = AudioRecord(MediaRecorder.AudioSource.MIC, RATE, AudioFormat.CHANNEL_IN_MONO,
-        AudioFormat.ENCODING_PCM_16BIT, maxOf(RATE * 2,
-            AudioRecord.getMinBufferSize(RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)))
-    try {
-        check(recorder.setPreferredDevice(mic)) { "NO_PHONE_MIC" }
-        recorder.startRecording()
-        val buffer = ShortArray(RATE / 20)
-        while (true) {
-            ensureActive()
-            val before = recorder.routedDevice
-            val n = recorder.read(buffer, 0, buffer.size)
-            ensureActive()
-            check(n >= 0) { "NO_PHONE_MIC" }
-            if (before == null) continue
-            check(before.type == mic.type && recorder.routedDevice?.type == mic.type) { "ROUTE_LOST" }
-            if (n > 0) onPcm(buffer.copyOf(n))
-        }
-        @Suppress("UNREACHABLE_CODE")
-        "NO_PHONE_MIC"
-    } finally {
-        runCatching { recorder.stop() }
-        recorder.release()
-    }
-}
-
 private fun AudioDeviceInfo.isHeadset() = type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET
 
 /** Whether this input, if any, is the headset at [address]: never the phone's own microphone. */

@@ -90,6 +90,8 @@ import com.macedonga.visor.core.transport.LeKeeper
 import com.macedonga.visor.display.DisplayShelf
 import com.macedonga.visor.display.DisplayTool
 import com.macedonga.visor.gallery.rememberImportGate
+import com.macedonga.visor.jarvis.JarvisBridge
+import com.macedonga.visor.jarvis.JarvisHomeCard
 import com.macedonga.visor.pairs.Looks
 import com.macedonga.visor.pairs.Pairs
 import com.macedonga.visor.settings.ActionPill
@@ -159,7 +161,7 @@ class HomeViewModel @Inject constructor(
     val band: BandLink,
     val bands: Bands,
     val star: StarAsk,
-    val runtime: com.macedonga.visor.core.assistant.Assistant,
+    val jarvis: JarvisBridge,
 ) : ViewModel() {
     /** The LE link is up: the glasses are right here, whatever RFCOMM says. */
     val nearby = keeper.connected
@@ -478,8 +480,8 @@ fun HomeScreen(
                     WaitingCard(waiting, previews, transferring || leaving, if (leaving) 1f else imp.progress, onImport, m, problem, overBluetooth, ready)
                 }
             } else null
-            if (model.runtime.labVoice.available && !elsewhere && !adding) {
-                item(key = "lab_button") { LabTalkButton(model.runtime, ready) }
+            if (!elsewhere && !adding) {
+                item(key = "jarvis_talk") { JarvisHomeCard(model.jarvis, ready) }
             }
             item(key = "hero") {
                 val here = (ready && state.device != null) || importing

@@ -1,8 +1,7 @@
-# Jarvis
+# Jarvis (`jarvisd` + Visor Android Hardware Bridge)
 
-Android client for Meta's glasses. The phone speaks the glasses' protocol over Bluetooth (LE L2CAP,
-RFCOMM) and Wi-Fi Direct. It talks to Meta to log in and take ownership during setup, and to fetch
-the frame style and language packs. Works on real glasses as of 2026-10-05.
+Android client for Meta Ray-Ban Display glasses paired with the macOS `jarvisd` central daemon.
+The phone speaks the glasses' protocol over Bluetooth (LE L2CAP, RFCOMM) and Wi-Fi Direct, acting as a thin hardware peripheral bridge to `jarvisd`, which connects directly to the shared macOS Codex App-Server Daemon.
 
 ## Modules
 
@@ -10,65 +9,33 @@ the frame style and language packs. Works on real glasses as of 2026-10-05.
 - `core/transport`: LE L2CAP, RFCOMM and TCP byte pipes, and the wire log.
 - `core/session`: the link: handshake, channel mux, reconnect ladder.
 - `core/identity`: owner key store, svc36 trust, Meta login (`token/`), change owner (`provision/`).
-- `core/connection`: `GlassesConnection` and `GlassesState`, svc100 canary, svc28 device status.
-- `core/media`: airship (svc20) file receiver, the svc18 capture list, and `GlassesConfig` (MobileConfig flags
-  read from a bug report, written back as mctables on airship `mobileconfig`).
-- `core/settings`: glasses settings over svc31 and RLDrive (svc33), the catalogue `settings_ui.json`, contacts.
-- `core/assistant`: plays Meta's server on svc15 (ev57 in, VARM out) with the user's own model.
-- `core/design`: colours and type.
-- `app`: `GlassesService`, the screens (`VisorNav`), the event log, setup, media import.
-
-- `server/voice-lab` runs Codex, the glasses MCP bridge and local speech models on macOS.
+- `core/connection`: `GlassesConnection` and `GlassesState`, svc100 canary, svc28 device status, `Teleprompter`, `Shutter`.
+- `core/media`: airship (svc20) file receiver, svc18 capture list, `MediaImport`, and `GlassesConfig`.
+- `core/settings`: glasses settings over svc31 and RLDrive (svc33), `settings_ui.json`, contacts.
+- `core/assistant`: upstream assistant protocol (`svc15`) and `CustomWakeWord.streamContinuous` (wideband Opus mic streaming with automatic ~60s rollover).
+- `app/.../jarvis`: `JarvisBridge` (single persistent multiplexed WebSocket to `jarvisd`) and `JarvisUi` (Home card & runtime settings).
+- `server/jarvis`: `jarvisd.py` (Starlette single-port hub), `speech_engine.py` (Zipformer + SenseVoice + MLX Qwen3-TTS Serena), `codex_hub.py` (shared Unix-socket Codex client & Master Thread binding), `mcp_glasses.py`, `mcp_orchestrator.py`, and `jarvis.sh`.
 
 ## Working on it
 
-- See [README](README.md) for setup, builds and tests. Check protocol changes on a real device.
-- Keep local credentials, model files, media, logs and signed APKs outside Git.
-- The application ID remains `com.macedonga.visor.lab` for upgrade compatibility.
+- Keep local credentials (`secrets/`), model weights, media, logs and signed APKs outside Git.
+- The Android application ID remains `com.macedonga.visor.lab` for in-place upgrade compatibility.
+- Do not hardcode certificates or tokens into APK `BuildConfig` validation; connection URL and Bearer token are runtime-configurable in `JarvisBridge`.
 
-## Protocol traps
+## Verification Commands
+
+```sh
+export JAVA_HOME="$HOME/Library/Caches/visor-build/jdk21/Contents/Home"
+./gradlew :core:assistant:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+(cd server/jarvis && "$HOME/Library/Caches/visor-build/p1/venv/bin/python" -m unittest discover -v)
+```
+
+## Key Protocol Notes
 
 - EndLinkSetup UUIDs must be RFC 4122 v4: `(b[6] & 0xf0) == 0x40`, `(b[8] & 0xc0) == 0x80`.
-  Otherwise the glasses tear the channel down silently.
 - Only the opening frame carries service id and message type. Continuations report 0 and are padded.
-- The channel registry keys on the originator bit (high bit of the channel id).
-- A key hint's salt says its own length: the high nibble of its first byte is the length minus one (3 for four
-  bytes). With a random first byte the Display matches no key, and svc151 answers error 2.
 - Framing is `4 + length`, not `header_len + length`.
-- Trust is signed with `NONEwithECDSA` over a prehashed digest, coordinates fixed at 32 bytes,
-  `s` low-half. Any mistake shows up as `0x1043 INVALID_APP_IDENTITY`.
-- Airship: accepting a file (or refusing it) must end with a drop on type 7, or the glasses'
-  send queue stalls behind it.
-- DataX OK on the wire is status 0. 0x1000 is svc36's own result; sent as OK, it made the Display's
-  image loader retry every image.
-- Replies on a channel the glasses opened go on `DataXConnection.mirror`. Replies on a channel Visor
-  opened keep the originator bit.
-
-Display:
-
-- svc28 device state comes wrapped in HNDeviceState `{1: stateCommon}`. Unwrapped as a plain
-  DeviceState, the battery reads 0%.
-- svc41108: the Display takes the phone's internet state only on a channel the phone opens. Until
-  then its apps stay off the phone's internet.
-- svc26 must be opened with an empty type 3 on every connection, or every share fails ("No remote
-  channel at identifier: MWA").
-- svc70 folder names are lowercase. With "SENT" a sent text reloads as still sending.
-- A text notification needs app id `com.android.sms`, provider 3 and the SMS thread id, or the
-  Messages app drops it.
-- Captions and translation turn on only through a svc29 pack install and FEATURE_CHANGE. The same
-  pack on airship `language_resource` turns nothing on.
-- Each Meta `/login` exchange ends the older sessions. Keep one token per run.
-- With an Android phone the music screen ignores AVRCP cover art. The cover comes only over svc9012.
-- The Phone app's recent calls wait on svc70 type 11, once per provider. svc11006 does not fill them.
-
-## Build
-
-JDK from Android Studio, SDK `platforms/android-37.0`. Versions only in `gradle/libs.versions.toml`.
-
-    ./gradlew :app:assembleDebug
-    adb install -r app/build/outputs/apk/debug/app-debug.apk
-
-Use the existing signing key for an in-place update. Keep signing keys outside the repository.
-
-Emulator: the `medium_phone` AVD. Close it when done. Debug builds write every Bluetooth frame
-to `files/wire.log`: `adb exec-out run-as com.macedonga.visor.lab cat files/wire.log` (`adb shell` mangles binary).
+- Trust is signed with `NONEwithECDSA` over a prehashed digest, coordinates fixed at 32 bytes, `s` low-half.
+- Airship: accepting or refusing a file must end with a drop on type 7, or the glasses' send queue stalls.
+- Display teleprompter (`svc28` StartApp `35`) renders native UTF-8 Chinese cleanly at `28 sp` in paged mode without requiring Meta AR manifest tokens.
+- `svc15` `EV_CAPTURE_CONTROL (394)` sends an empty `6101` right after the `6106` header, and caps each take at ~60s with a second `6101`; `CustomWakeWord.streamContinuous` ignores the opening marker and automatically chains takes across 60s boundaries.

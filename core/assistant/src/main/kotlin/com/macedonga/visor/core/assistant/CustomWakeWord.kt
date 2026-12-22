@@ -1,18 +1,18 @@
 package com.macedonga.visor.core.assistant
 
 import android.media.MediaCodec
-import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import com.macedonga.visor.core.protocol.ThriftWriter
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -62,6 +62,9 @@ class CustomWakeWord internal constructor(
 
     @Volatile
     private var take: Take? = null
+
+    @Volatile
+    private var streamChannel: Channel<Pair<Int, ByteArray>>? = null
 
     private val _level = MutableStateFlow(0f)
 
@@ -117,80 +120,9 @@ class CustomWakeWord internal constructor(
         return speechOf(t.pcm.toByteArray())
     }
 
-    @Volatile private var button: Channel<Pair<Int, ByteArray>>? = null
-
-    /** Read only the temporary mic stream. Never send an utterance, enrollment or clear command. */
-    internal suspend fun buttonListen(submit: Deferred<Unit>, accept: (ShortArray) -> Unit) {
-        val channel = Channel<Pair<Int, ByteArray>>(128)
-        val request = UUID.randomUUID().toString()
-        check(button == null && take == null) { "AUDIO_BUSY" }
-        val decoder = opusDecoder()
-        var id: String? = null
-        var packets = 0
-        var decoded = 0
-        var ptsUs = 0L
-        var streamEnded = false
-        val info = MediaCodec.BufferInfo()
-        try {
-            button = channel
-            id = begin("Hey Meta") ?: error("NO_ASSISTANT")
-            check(capture(true, request)) { "MIC_REQUEST" }
-            Log.i("VisorButton", "Requested glasses mic")
-            var header = false
-            while (true) {
-                val event = withTimeoutOrNull(if (packets == 0) 3500L else 2000L) { channel.receive() }
-                    ?: if (packets > 0) throw ButtonStreamEnded("MIC_STALLED")
-                    else error(if (header) "MIC_NO_PACKETS" else "MIC_NO_STREAM")
-                when (event.first) {
-                    MT_ENROLLMENT_HEADER -> {
-                        header = true
-                        Log.i("VisorButton", "Glasses mic header bytes=" + event.second.size)
-                    }
-                    MT_STREAMER_DATA -> for (packet in packetsOf(event.second)) {
-                        if (packet.isEmpty()) continue
-                        packets++
-                        for (samples in decoder.decode16k(packet, ptsUs, info)) {
-                            decoded += samples.size
-                            accept(samples)
-                        }
-                        ptsUs += opusDurationUs(packet)
-                    }
-                    MT_STREAMER_END -> if (packets > 0) throw ButtonStreamEnded("MIC_ENDED")
-                }
-            }
-        } catch (e: ButtonStreamEnded) {
-            streamEnded = true
-            throw e
-        } finally {
-            button = null
-            channel.cancel()
-            withContext(NonCancellable) {
-                id?.let { session ->
-                    runCatching { withTimeoutOrNull(1000) { capture(false, request) } }
-                    runCatching { withTimeoutOrNull(1000) { end(session) } }
-                }
-            }
-            try {
-                // The last packet is usually still queued when the user taps Send.
-                if (packets > 0 && (streamEnded || (submit.isCompleted && !submit.isCancelled))) {
-                    val tail = mutableListOf<ShortArray>()
-                    runCatching { decoder.drain16k(ptsUs, info, waitUs = 5_000) { tail.add(it) } }
-                    for (samples in tail) {
-                        decoded += samples.size
-                        accept(samples)
-                    }
-                }
-            } finally {
-                runCatching { decoder.stop() }
-                decoder.release()
-                Log.i("VisorButton", "Glasses mic released packets=$packets samples=$decoded")
-            }
-        }
-    }
-
     internal fun onStream(type: Int, payload: ByteArray) {
-        button?.let { channel ->
-            if (channel.trySend(type to payload.copyOf()).isFailure) channel.close(ButtonStreamEnded("MIC_OVERRUN"))
+        streamChannel?.let { ch ->
+            ch.trySend(type to payload.copyOf())
             return
         }
         val t = take ?: return
@@ -199,6 +131,106 @@ class CustomWakeWord internal constructor(
             MT_STREAMER_DATA -> for (packet in packetsOf(payload)) t.decode(packet)
             // The glasses send an empty 6101 right after the header, as the stream opens: only one after audio ends the take.
             MT_STREAMER_END -> if (t.packets > 0) t.ended.complete(Unit)
+        }
+    }
+
+    /**
+     * Stream continuous 16 kHz 16-bit mono PCM (40 ms / 1280-byte frames) from the glasses' microphone until cancelled.
+     * Automatically rolls over across the firmware's ~60-second per-take cap (6101) so multi-minute dictation is seamless.
+     */
+    suspend fun streamContinuous(
+        onStarted: () -> Unit,
+        onRollover: (Int) -> Unit = {},
+        onPcm16k: (ByteArray) -> Unit,
+    ) {
+        check(take == null && streamChannel == null) { "AUDIO_BUSY" }
+        val ch = Channel<Pair<Int, ByteArray>>(256)
+        val codec = opusDecoder()
+        val info = MediaCodec.BufferInfo()
+        val frameBuf = ByteBuffer.allocate(1280).order(ByteOrder.LITTLE_ENDIAN)
+        var notifiedStart = false
+        var segment = 0
+        var activeSession: String? = null
+        var activeRequest: String? = null
+
+        fun flushPartial(force: Boolean) {
+            if (frameBuf.position() > 0 && (force || !frameBuf.hasRemaining())) {
+                val out = frameBuf.array().copyOf(frameBuf.position())
+                frameBuf.clear()
+                onPcm16k(out)
+            }
+        }
+
+        streamChannel = ch
+        try {
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val session = begin("Hey Meta") ?: error("NO_GLASSES_MIC")
+                val request = UUID.randomUUID().toString()
+                activeSession = session
+                activeRequest = request
+                check(capture(true, request)) { "MIC_REQUEST_FAILED" }
+
+                var segmentPackets = 0
+                var firstPacketWaitMs = 4_500L
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val ev = withTimeoutOrNull(if (segmentPackets == 0) firstPacketWaitMs else 3_000L) { ch.receive() }
+                    if (ev == null) {
+                        if (!notifiedStart) error("MIC_TIMEOUT")
+                        // Mid-utterance stream stall: cleanly roll over to a fresh 60s take
+                        break
+                    }
+                    val (type, data) = ev
+                    when (type) {
+                        MT_ENROLLMENT_HEADER -> firstPacketWaitMs = 4_500L
+                        MT_STREAMER_DATA -> {
+                            for (pkt in packetsOf(data)) {
+                                if (pkt.isEmpty()) continue
+                                segmentPackets++
+                                for (samples in codec.decode16k(pkt, 0, info)) {
+                                    if (!notifiedStart && samples.any { it.toInt() != 0 }) {
+                                        notifiedStart = true
+                                        onStarted()
+                                    }
+                                    val loud = samples.maxOfOrNull { kotlin.math.abs(it.toInt()) } ?: 0
+                                    _level.value = (loud / LOUD).coerceIn(0f, 1f)
+                                    for (s in samples) {
+                                        frameBuf.putShort(s)
+                                        if (!frameBuf.hasRemaining()) flushPartial(false)
+                                    }
+                                }
+                            }
+                        }
+                        MT_STREAMER_END -> {
+                            // Ignore the empty 6101 sent right after 6106 header; roll over once real audio packets arrived.
+                            if (segmentPackets > 0) break
+                        }
+                    }
+                }
+
+                withContext(NonCancellable) {
+                    runCatching { withTimeoutOrNull(600) { capture(false, request) } }
+                    runCatching { withTimeoutOrNull(600) { end(session) } }
+                }
+                activeSession = null
+                activeRequest = null
+                segment++
+                onRollover(segment)
+            }
+        } finally {
+            streamChannel = null
+            ch.cancel()
+            _level.value = 0f
+            runCatching { flushPartial(true) }
+            withContext(NonCancellable) {
+                val req = activeRequest
+                val sess = activeSession
+                if (req != null) runCatching { withTimeoutOrNull(800) { capture(false, req) } }
+                if (sess != null) runCatching { withTimeoutOrNull(800) { end(sess) } }
+            }
+            runCatching { codec.stop() }
+            runCatching { codec.release() }
         }
     }
 

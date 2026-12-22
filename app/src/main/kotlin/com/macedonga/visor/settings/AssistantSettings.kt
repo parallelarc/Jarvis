@@ -45,6 +45,8 @@ import com.macedonga.visor.MemoriesKey
 import com.macedonga.visor.R
 import com.macedonga.visor.WakeWordKey
 import com.macedonga.visor.features.featureSection
+import com.macedonga.visor.jarvis.JarvisBridge
+import com.macedonga.visor.jarvis.JarvisSettingsSection
 import com.macedonga.visor.core.assistant.ANSWER_WAITS
 import com.macedonga.visor.core.assistant.Assistant
 import com.macedonga.visor.core.assistant.AssistantConfig
@@ -87,6 +89,7 @@ class AssistantViewModel @Inject constructor(
     val settings: GlassesSettings,
     val hub: McpHub,
     val chatGpt: ChatGptPlan,
+    val jarvis: JarvisBridge,
 ) : ViewModel()
 
 /** What came of asking the provider for its models, which is also the test of the key. */
@@ -273,11 +276,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                 } else null,
             )
         }
-        item(key = "p1_voice") { LabVoicePanel(model.assistant.labVoice) }
-        item(key = "mic_diagnostics") {
-            val mode by model.assistant.labVoice.mode.collectAsStateWithLifecycle()
-            if (mode != com.macedonga.visor.core.assistant.LabMode.PARTNER) MicDiagnosticsPanel(model.assistant.micDiagnostics)
-        }
+        item(key = "jarvis_bridge") { JarvisSettingsSection(model.jarvis) }
         item(key = "model") {
             Column {
                 SectionLabel(stringResource(R.string.ai_section_model))

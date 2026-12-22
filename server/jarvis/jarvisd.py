@@ -1,0 +1,663 @@
+"""Jarvis Hub (jarvisd) — Single-port central daemon on macOS.
+
+Unifies:
+1. Persistent multiplexed WebSocket (/ws/bridge) for Android GlassesBridgeService
+2. Synchronous-ready REST API (/api/v1/talk/toggle, /api/v1/status, ...) for Apple Watch Double-Pinch & CLI
+3. Localhost internal RPC (/internal/glasses/*) for the resident visor_glasses MCP server
+4. Unified Streaming ASR (live HUD captions + multi-minute SenseVoice segmentation) + MLX Qwen3-TTS (Serena)
+5. Direct connection to the shared Codex daemon Master Thread ("Jarvis · 眼镜主控")
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import hmac
+import json
+import os
+from pathlib import Path
+import secrets
+import tempfile
+from threading import Event
+import time
+from typing import Any
+
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route, WebSocketRoute
+from starlette.websockets import WebSocket, WebSocketDisconnect
+import uvicorn
+
+from codex_hub import CodexHub
+from speech_engine import SpeechEngine, SpeechTurnSession, phrase_boundary, summarize_for_hud
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SECRETS_DIR = Path(os.getenv("JARVIS_SECRETS_DIR", REPO_ROOT / "secrets"))
+TOKEN_FILE = SECRETS_DIR / "jarvis.token"
+PHOTO_CACHE_DIR = Path(tempfile.gettempdir()) / "jarvis-photos"
+PORT = int(os.getenv("JARVIS_PORT", "18768"))
+
+
+def load_or_create_token(path: Path = TOKEN_FILE) -> str:
+    env_tok = os.getenv("JARVIS_TOKEN", "").strip()
+    if env_tok:
+        return env_tok
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.is_file():
+        tok = path.read_text().strip()
+        if len(tok) >= 24:
+            return tok
+    tok = secrets.token_urlsafe(24)
+    path.write_text(tok + "\n")
+    os.chmod(path, 0o600)
+    return tok
+
+
+class JarvisHubState:
+    """Single source of truth for device connection, active voice turn, HUD, and camera requests."""
+
+    def __init__(
+        self,
+        *,
+        token: str,
+        speech: SpeechEngine | None = None,
+        codex: CodexHub | None = None,
+    ) -> None:
+        self.token = token
+        self.speech = speech or SpeechEngine(load_models=True)
+        self.codex = codex or CodexHub()
+        self.bridge_ws: WebSocket | None = None
+        self.ws_send_lock = asyncio.Lock()
+
+        # Device hardware state reported by Android
+        self.device: dict[str, Any] = {
+            "phoneConnected": False,
+            "glassesConnected": False,
+            "battery": None,
+            "caseBattery": None,
+            "model": "",
+            "firmware": "",
+            "updatedAt": 0.0,
+        }
+
+        # Voice state machine: idle | starting | recording | thinking | speaking
+        self.phase: str = "idle"
+        self.turn_id: str = ""
+        self.turn_source: str = "glasses"
+        self.speech_turn: SpeechTurnSession | None = None
+        self.mic_ready_event: asyncio.Event | None = None
+        self.mic_error: str = ""
+        self.last_hud_push: float = 0.0
+        self.last_transcript: str = ""
+        self.last_answer: str = ""
+        self.last_error: str = ""
+        self.rollover_count: int = 0
+
+        self.tts_cancel = Event()
+        self.active_turn_task: asyncio.Task | None = None
+        self.pending_rpc: dict[str, asyncio.Future] = {}
+        PHOTO_CACHE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    def check_auth(self, header_val: str, query_tok: str = "") -> bool:
+        candidate = ""
+        if header_val.lower().startswith("bearer "):
+            candidate = header_val[7:].strip()
+        elif query_tok:
+            candidate = query_tok.strip()
+        return bool(candidate) and hmac.compare_digest(candidate, self.token)
+
+    def snapshot(self) -> dict[str, Any]:
+        rec_sec = round(self.speech_turn.duration_sec, 1) if self.speech_turn else 0.0
+        live_text = self.speech_turn.preview_text if self.speech_turn else self.last_transcript
+        return {
+            "ok": True,
+            "phase": self.phase,
+            "turnId": self.turn_id,
+            "source": self.turn_source,
+            "recordingSec": rec_sec,
+            "rolloverCount": self.rollover_count,
+            "transcript": live_text,
+            "lastAnswerSummary": summarize_for_hud(self.last_answer) if self.last_answer else "",
+            "lastError": self.last_error,
+            "device": dict(self.device),
+            "masterThread": {
+                "threadId": self.codex.master_thread_id,
+                "name": self.codex.master_name,
+                "cwd": self.codex.master_cwd,
+            },
+        }
+
+    async def send_json(self, kind: str, **fields: Any) -> bool:
+        ws = self.bridge_ws
+        if ws is None:
+            return False
+        payload = json.dumps({"type": kind, **fields}, ensure_ascii=False)
+        async with self.ws_send_lock:
+            try:
+                await ws.send_text(payload)
+                return True
+            except Exception:
+                return False
+
+    async def send_bytes(self, data: bytes) -> bool:
+        ws = self.bridge_ws
+        if ws is None:
+            return False
+        async with self.ws_send_lock:
+            try:
+                await ws.send_bytes(data)
+                return True
+            except Exception:
+                return False
+
+    async def push_hud(self, text: str, *, size_sp: int = 28, paged: bool = True) -> bool:
+        return await self.send_json("hud.show", text=text, sizeSp=size_sp, paged=paged)
+
+    # ---------------- Voice Turn Lifecycle ----------------
+
+    async def start_recording(self, source: str = "glasses", wait_ready_sec: float = 4.0) -> dict[str, Any]:
+        if self.bridge_ws is None:
+            self.last_error = "PHONE_OFFLINE"
+            return {**self.snapshot(), "ok": False, "error": "PHONE_OFFLINE", "message": "Android 手机未连接 jarvisd"}
+        if source == "glasses" and not self.device.get("glassesConnected"):
+            self.last_error = "GLASSES_OFFLINE"
+            return {**self.snapshot(), "ok": False, "error": "GLASSES_OFFLINE", "message": "眼镜蓝牙尚未就绪"}
+
+        if self.phase in ("speaking", "thinking"):
+            await self.interrupt_current()
+
+        if self.phase in ("starting", "recording"):
+            return self.snapshot()
+
+        self.turn_id = secrets.token_hex(4)
+        self.turn_source = source
+        self.phase = "starting"
+        self.last_error = ""
+        self.mic_error = ""
+        self.rollover_count = 0
+        self.speech_turn = self.speech.new_turn()
+        ready_ev = asyncio.Event()
+        self.mic_ready_event = ready_ev
+
+        sent = await self.send_json("mic.start", turnId=self.turn_id, source=source)
+        if not sent:
+            self.phase = "idle"
+            self.speech_turn = None
+            self.last_error = "PHONE_OFFLINE"
+            return {**self.snapshot(), "ok": False, "error": "PHONE_OFFLINE"}
+
+        try:
+            await asyncio.wait_for(ready_ev.wait(), timeout=wait_ready_sec)
+        except TimeoutError:
+            await self.send_json("mic.cancel", turnId=self.turn_id)
+            self.phase = "idle"
+            self.speech_turn = None
+            self.last_error = "MIC_TIMEOUT"
+            return {**self.snapshot(), "ok": False, "error": "MIC_TIMEOUT", "message": "等待眼镜麦克风首帧超时"}
+
+        if self.mic_error:
+            err = self.mic_error
+            self.phase = "idle"
+            self.speech_turn = None
+            self.last_error = err
+            return {**self.snapshot(), "ok": False, "error": err}
+
+        await self.push_hud("● 正在听 00:00\n请直接说话…")
+        self.last_hud_push = time.monotonic()
+        return self.snapshot()
+
+    async def stop_and_submit(self) -> dict[str, Any]:
+        if self.phase not in ("recording", "starting") or self.speech_turn is None:
+            return {**self.snapshot(), "ok": False, "error": "NOT_RECORDING"}
+
+        tid = self.turn_id
+        turn_session = self.speech_turn
+        self.speech_turn = None
+        self.phase = "thinking"
+        await self.send_json("mic.stop", turnId=tid)
+        await self.push_hud("◐ 正在整理语音…")
+
+        transcript = await asyncio.to_thread(turn_session.finalize)
+        self.last_transcript = transcript
+        if not transcript.strip():
+            self.phase = "idle"
+            self.last_error = "NO_SPEECH"
+            await self.push_hud("○ 未检测到清晰语音")
+            return {**self.snapshot(), "ok": False, "error": "NO_SPEECH", "message": "未识别到语音内容"}
+
+        preview_q = transcript if len(transcript) <= 28 else ("…" + transcript[-27:])
+        await self.push_hud(f"◐ Jarvis 思考中\n「{preview_q}」")
+        self.active_turn_task = asyncio.create_task(self._run_codex_and_speak(tid, transcript))
+        return self.snapshot()
+
+    async def cancel_recording(self) -> dict[str, Any]:
+        tid = self.turn_id
+        self.speech_turn = None
+        if self.phase in ("starting", "recording"):
+            self.phase = "idle"
+            await self.send_json("mic.cancel", turnId=tid)
+            await self.push_hud("○ 已取消本轮收音")
+        elif self.phase in ("thinking", "speaking"):
+            await self.interrupt_current()
+        return self.snapshot()
+
+    async def interrupt_current(self) -> dict[str, Any]:
+        self.tts_cancel.set()
+        await self.send_json("tts.interrupt")
+        await self.codex.interrupt_master()
+        task, self.active_turn_task = self.active_turn_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        if self.phase in ("thinking", "speaking"):
+            self.phase = "idle"
+        return self.snapshot()
+
+    async def toggle_talk(self, source: str = "glasses") -> dict[str, Any]:
+        """Primary Apple Watch Double-Pinch & Android 1-tap toggle."""
+        if self.phase in ("recording", "starting"):
+            return await self.stop_and_submit()
+        if self.phase in ("speaking", "thinking"):
+            await self.interrupt_current()
+            return await self.start_recording(source=source)
+        return await self.start_recording(source=source)
+
+    async def _run_codex_and_speak(self, turn_id: str, transcript: str) -> None:
+        self.tts_cancel = Event()
+        phrase_queue: asyncio.Queue[str | None] = asyncio.Queue()
+        pending_buf = ""
+
+        async def tts_worker() -> None:
+            started_audio = False
+            try:
+                while not self.tts_cancel.is_set():
+                    sentence = await phrase_queue.get()
+                    if sentence is None:
+                        break
+                    if not started_audio:
+                        started_audio = True
+                        if self.turn_id == turn_id:
+                            self.phase = "speaking"
+                        await self.send_json("tts.start", turnId=turn_id, sampleRate=24000)
+
+                    loop = asyncio.get_running_loop()
+                    chunk_q: asyncio.Queue[bytes | None] = asyncio.Queue()
+
+                    def emit(pcm: bytes) -> None:
+                        loop.call_soon_threadsafe(chunk_q.put_nowait, pcm)
+
+                    def synth() -> None:
+                        try:
+                            self.speech.synthesize_stream(sentence, emit, self.tts_cancel)
+                        finally:
+                            loop.call_soon_threadsafe(chunk_q.put_nowait, None)
+
+                    fut = loop.run_in_executor(None, synth)
+                    while True:
+                        pcm = await chunk_q.get()
+                        if pcm is None:
+                            break
+                        if not self.tts_cancel.is_set():
+                            await self.send_bytes(pcm)
+                    await fut
+            finally:
+                if started_audio and not self.tts_cancel.is_set():
+                    await self.send_json("tts.end", turnId=turn_id)
+
+        speaker_task = asyncio.create_task(tts_worker())
+        try:
+            async def on_delta(delta: str) -> None:
+                nonlocal pending_buf
+                pending_buf += delta
+                while pending_buf:
+                    cut = phrase_boundary(pending_buf)
+                    if not cut:
+                        break
+                    piece, pending_buf = pending_buf[:cut].strip(), pending_buf[cut:]
+                    if piece:
+                        await phrase_queue.put(piece)
+
+            async def on_activity(label: str) -> None:
+                if self.turn_id == turn_id and self.phase == "thinking":
+                    await self.push_hud(f"◐ Jarvis {label}…")
+
+            answer = await self.codex.ask_master(
+                transcript,
+                on_delta=on_delta,
+                on_activity=on_activity,
+            )
+            if pending_buf.strip():
+                await phrase_queue.put(pending_buf.strip())
+            await phrase_queue.put(None)
+
+            self.last_answer = answer
+            hud_card = summarize_for_hud(answer)
+            await self.push_hud(hud_card)
+            await self.send_json("turn.summary", turnId=turn_id, transcript=transcript, answer=answer, hud=hud_card)
+            await speaker_task
+        except asyncio.CancelledError:
+            self.tts_cancel.set()
+            with contextlib.suppress(Exception):
+                await phrase_queue.put(None)
+                speaker_task.cancel()
+            raise
+        except Exception as exc:
+            self.tts_cancel.set()
+            self.last_error = f"CODEX_ERROR: {exc}"
+            await phrase_queue.put("抱歉，调用主控会话时出了点问题，请在电脑上查看。")
+            await phrase_queue.put(None)
+            await self.push_hud(f"! 执行出错\n{str(exc)[:28]}")
+            with contextlib.suppress(Exception):
+                await speaker_task
+        finally:
+            if self.turn_id == turn_id and self.phase in ("thinking", "speaking"):
+                self.phase = "idle"
+                await self.send_json("state.sync", state=self.snapshot())
+
+    # ---------------- Android Bridge Event Ingestion ----------------
+
+    async def on_pcm_frame(self, pcm_bytes: bytes) -> None:
+        if self.phase != "recording" or self.speech_turn is None:
+            return
+        live_text = await asyncio.to_thread(self.speech_turn.accept_pcm16, pcm_bytes)
+        now = time.monotonic()
+        if now - self.last_hud_push >= 0.65:
+            self.last_hud_push = now
+            secs = int(self.speech_turn.duration_sec)
+            mm, ss = divmod(secs, 60)
+            tail = live_text[-30:] if len(live_text) > 30 else (live_text or "请继续说…")
+            line1 = tail[:15]
+            line2 = tail[15:30]
+            hud = f"● 正在听 {mm:02d}:{ss:02d}\n{line1}" + (f"\n{line2}" if line2 else "")
+            await self.push_hud(hud)
+
+    async def call_bridge_rpc(self, kind: str, timeout: float = 35.0, **fields: Any) -> dict[str, Any]:
+        if self.bridge_ws is None:
+            raise RuntimeError("Android 手机未连接 jarvisd")
+        req_id = secrets.token_hex(6)
+        fut: asyncio.Future = asyncio.get_running_loop().create_future()
+        self.pending_rpc[req_id] = fut
+        try:
+            ok = await self.send_json(kind, requestId=req_id, **fields)
+            if not ok:
+                raise RuntimeError("发送指令到 Android 失败")
+            return await asyncio.wait_for(fut, timeout=timeout)
+        finally:
+            self.pending_rpc.pop(req_id, None)
+
+
+def create_app(hub: JarvisHubState | None = None) -> Starlette:
+    state = hub or JarvisHubState(token=load_or_create_token())
+
+    def require_auth(request: Request) -> JSONResponse | None:
+        if not state.check_auth(request.headers.get("authorization", ""), request.query_params.get("token", "")):
+            return JSONResponse({"ok": False, "error": "UNAUTHORIZED"}, status_code=401)
+        return None
+
+    def require_localhost(request: Request) -> JSONResponse | None:
+        client_host = request.client.host if request.client else ""
+        if client_host not in ("127.0.0.1", "::1", "testclient"):
+            return JSONResponse({"ok": False, "error": "LOCAL_ONLY"}, status_code=403)
+        return require_auth(request)
+
+    async def health(_: Request) -> JSONResponse:
+        return JSONResponse({"ok": True, "service": "jarvisd", "version": "2.0.0", "phase": state.phase})
+
+    async def get_status(request: Request) -> JSONResponse:
+        if err := require_auth(request):
+            return err
+        return JSONResponse(state.snapshot())
+
+    async def post_toggle(request: Request) -> JSONResponse:
+        if err := require_auth(request):
+            return err
+        body: dict[str, Any] = {}
+        with contextlib.suppress(Exception):
+            body = await request.json()
+        source = body.get("source", "glasses") if isinstance(body, dict) else "glasses"
+        res = await state.toggle_talk(source=source if source in ("glasses", "phone") else "glasses")
+        return JSONResponse(res)
+
+    async def post_start(request: Request) -> JSONResponse:
+        if err := require_auth(request):
+            return err
+        body: dict[str, Any] = {}
+        with contextlib.suppress(Exception):
+            body = await request.json()
+        source = body.get("source", "glasses") if isinstance(body, dict) else "glasses"
+        return JSONResponse(await state.start_recording(source=source if source in ("glasses", "phone") else "glasses"))
+
+    async def post_stop(request: Request) -> JSONResponse:
+        if err := require_auth(request):
+            return err
+        return JSONResponse(await state.stop_and_submit())
+
+    async def post_cancel(request: Request) -> JSONResponse:
+        if err := require_auth(request):
+            return err
+        return JSONResponse(await state.cancel_recording())
+
+    async def post_interrupt(request: Request) -> JSONResponse:
+        if err := require_auth(request):
+            return err
+        return JSONResponse(await state.interrupt_current())
+
+    async def master_thread_endpoint(request: Request) -> JSONResponse:
+        if err := require_auth(request):
+            return err
+        if request.method == "GET":
+            info = await state.codex.ensure_master_thread()
+            return JSONResponse({"ok": True, "masterThread": info})
+        body = await request.json()
+        tid = (body.get("threadId") or "").strip()
+        if not tid:
+            info = await state.codex.ensure_master_thread()
+        else:
+            info = await state.codex.bind_master_thread(tid)
+        return JSONResponse({"ok": True, "masterThread": info})
+
+    # ---------------- Localhost Internal Endpoints for visor_glasses MCP ----------------
+
+    async def internal_hud(request: Request) -> JSONResponse:
+        if err := require_localhost(request):
+            return err
+        body = await request.json()
+        if body.get("close"):
+            ok = await state.send_json("hud.close")
+            return JSONResponse({"ok": ok})
+        text = str(body.get("text", "")).strip()
+        size_sp = int(body.get("sizeSp", 28))
+        ok = await state.push_hud(text, size_sp=size_sp, paged=bool(body.get("paged", True)))
+        return JSONResponse({"ok": ok, "shown": text})
+
+    async def internal_speak(request: Request) -> JSONResponse:
+        if err := require_localhost(request):
+            return err
+        body = await request.json()
+        text = str(body.get("text", "")).strip()
+        if not text or state.bridge_ws is None:
+            return JSONResponse({"ok": False, "error": "UNAVAILABLE"}, status_code=503)
+        tid = "mcp-" + secrets.token_hex(3)
+        cancel = Event()
+        await state.send_json("tts.start", turnId=tid, sampleRate=24000)
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue[bytes | None] = asyncio.Queue()
+        fut = loop.run_in_executor(
+            None,
+            lambda: (state.speech.synthesize_stream(text, lambda b: loop.call_soon_threadsafe(q.put_nowait, b), cancel), loop.call_soon_threadsafe(q.put_nowait, None)),
+        )
+        while True:
+            chunk = await q.get()
+            if chunk is None:
+                break
+            await state.send_bytes(chunk)
+        await fut
+        await state.send_json("tts.end", turnId=tid)
+        return JSONResponse({"ok": True})
+
+    async def internal_camera(request: Request) -> JSONResponse:
+        if err := require_localhost(request):
+            return err
+        body = await request.json()
+        action = body.get("action", "snap")
+        try:
+            if action == "list":
+                res = await state.call_bridge_rpc("camera.list", timeout=12.0, limit=int(body.get("limit", 5)))
+                return JSONResponse(res)
+            if action == "fetch_hd":
+                res = await state.call_bridge_rpc(
+                    "camera.fetch_hd",
+                    timeout=90.0,
+                    captureId=str(body.get("captureId", "latest")),
+                )
+            else:
+                res = await state.call_bridge_rpc(
+                    "camera.snap",
+                    timeout=35.0,
+                    highRes=bool(body.get("highRes", False)),
+                )
+            if res.get("jpegBase64"):
+                raw = base64.b64decode(res["jpegBase64"])
+                cid = res.get("captureId") or secrets.token_hex(4)
+                suffix = "hd" if res.get("isHd") else "preview"
+                saved = PHOTO_CACHE_DIR / f"{cid[:16]}_{suffix}.jpg"
+                saved.write_bytes(raw)
+                res["savedPath"] = str(saved)
+            return JSONResponse(res)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+    # ---------------- Persistent Multiplexed Android WebSocket ----------------
+
+    async def ws_bridge(ws: WebSocket) -> None:
+        auth_ok = state.check_auth(ws.headers.get("authorization", ""), ws.query_params.get("token", ""))
+        if not auth_ok:
+            await ws.close(code=4401)
+            return
+        await ws.accept()
+
+        old_ws = state.bridge_ws
+        state.bridge_ws = ws
+        state.device["phoneConnected"] = True
+        state.device["updatedAt"] = time.time()
+        if old_ws is not None and old_ws is not ws:
+            with contextlib.suppress(Exception):
+                await old_ws.close(code=1000)
+
+        await state.send_json("bridge.welcome", state=state.snapshot())
+        try:
+            while True:
+                message = await ws.receive()
+                if message.get("type") == "websocket.disconnect":
+                    break
+                if message.get("bytes") is not None:
+                    await state.on_pcm_frame(message["bytes"])
+                    continue
+                text_data = message.get("text")
+                if not text_data:
+                    continue
+                ev = json.loads(text_data)
+                kind = ev.get("type", "")
+
+                if kind in ("device.hello", "device.state"):
+                    for k in ("glassesConnected", "battery", "caseBattery", "model", "firmware"):
+                        if k in ev:
+                            state.device[k] = ev[k]
+                    state.device["phoneConnected"] = True
+                    state.device["updatedAt"] = time.time()
+                elif kind == "mic.started":
+                    if ev.get("turnId") == state.turn_id:
+                        state.phase = "recording"
+                        if state.mic_ready_event:
+                            state.mic_ready_event.set()
+                elif kind == "mic.rollover":
+                    state.rollover_count = int(ev.get("segment", state.rollover_count + 1))
+                    if state.speech_turn is not None:
+                        await asyncio.to_thread(state.speech_turn.flush_segment)
+                elif kind == "mic.error":
+                    if ev.get("turnId") == state.turn_id:
+                        state.mic_error = str(ev.get("error", "MIC_ERROR"))
+                        state.last_error = state.mic_error
+                        state.phase = "idle"
+                        state.speech_turn = None
+                        if state.mic_ready_event:
+                            state.mic_ready_event.set()
+                elif kind == "button.toggle":
+                    src = ev.get("source", "glasses")
+                    clean_src = src if src in ("glasses", "phone") else "glasses"
+
+                    async def _do_toggle(s: str = clean_src) -> None:
+                        res = await state.toggle_talk(source=s)
+                        await state.send_json("state.sync", state=res)
+
+                    asyncio.create_task(_do_toggle())
+                elif kind == "button.cancel":
+                    async def _do_cancel() -> None:
+                        res = await state.cancel_recording()
+                        await state.send_json("state.sync", state=res)
+
+                    asyncio.create_task(_do_cancel())
+                elif kind == "camera.result":
+                    req_id = ev.get("requestId", "")
+                    fut = state.pending_rpc.get(req_id)
+                    if fut is not None and not fut.done():
+                        fut.set_result(ev)
+                elif kind == "ping":
+                    await state.send_json("pong", ts=ev.get("ts"))
+        except WebSocketDisconnect:
+            pass
+        finally:
+            if state.bridge_ws is ws:
+                state.bridge_ws = None
+                state.device["phoneConnected"] = False
+                state.device["glassesConnected"] = False
+                if state.phase in ("starting", "recording"):
+                    state.phase = "idle"
+                    state.speech_turn = None
+                    if state.mic_ready_event:
+                        state.mic_error = "PHONE_DISCONNECTED"
+                        state.mic_ready_event.set()
+                for fut in state.pending_rpc.values():
+                    if not fut.done():
+                        fut.set_exception(ConnectionError("Android bridge disconnected"))
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: Starlette):
+        with contextlib.suppress(Exception):
+            info = await state.codex.ensure_master_thread()
+            print(f"[jarvisd] Connected to Codex Master Thread: {info['name']} ({info['thread_id']})", flush=True)
+        try:
+            yield
+        finally:
+            await state.codex.conn.close()
+
+    routes = [
+        Route("/api/v1/health", health, methods=["GET"]),
+        Route("/api/v1/status", get_status, methods=["GET"]),
+        Route("/api/v1/talk/toggle", post_toggle, methods=["POST"]),
+        Route("/api/v1/talk/start", post_start, methods=["POST"]),
+        Route("/api/v1/talk/stop", post_stop, methods=["POST"]),
+        Route("/api/v1/talk/cancel", post_cancel, methods=["POST"]),
+        Route("/api/v1/talk/interrupt", post_interrupt, methods=["POST"]),
+        Route("/api/v1/master-thread", master_thread_endpoint, methods=["GET", "POST"]),
+        Route("/internal/glasses/hud", internal_hud, methods=["POST"]),
+        Route("/internal/glasses/speak", internal_speak, methods=["POST"]),
+        Route("/internal/glasses/camera", internal_camera, methods=["POST"]),
+        WebSocketRoute("/ws/bridge", ws_bridge),
+    ]
+    app = Starlette(routes=routes, lifespan=lifespan)
+    app.state.hub = state
+    return app
+
+
+def main() -> None:
+    app = create_app()
+    host = os.getenv("JARVIS_BIND", "0.0.0.0")
+    print(f"[jarvisd] Listening on {host}:{PORT}", flush=True)
+    uvicorn.run(app, host=host, port=PORT, log_level="info", ws_max_size=16 * 1024 * 1024)
+
+
+if __name__ == "__main__":
+    main()
