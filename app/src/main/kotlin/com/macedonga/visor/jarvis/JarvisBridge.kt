@@ -209,10 +209,12 @@ class JarvisBridge @Inject constructor(
         if (connection.state.value.link != LinkState.READY) {
             runCatching { GlassesService.reconnect(context) }
         }
-        if (!prefs.getBoolean("auto_import_primed", false)) {
-            prefs.edit().putBoolean("auto_import_primed", true).apply()
-            if (importChoice.mode.value == AutoImport.CHARGING) {
-                importChoice.set(AutoImport.ALWAYS)
+        // Keep AutoImport on CHARGING so AutoImport's 15s background timer never hijacks Wi-Fi Direct mid-conversation;
+        // JarvisBridge's own idle watcher handles post-turn sync safely.
+        if (prefs.getBoolean("auto_import_primed", false)) {
+            prefs.edit().putBoolean("auto_import_primed", false).apply()
+            if (importChoice.mode.value == AutoImport.ALWAYS) {
+                importChoice.set(AutoImport.CHARGING)
             }
         }
         if (!watchingDevice) {
@@ -717,18 +719,17 @@ class JarvisBridge @Inject constructor(
     }
 
     private suspend fun handleEnableRobusta(ws: WebSocket, requestId: String) {
-        if (glassesConfig.state.value.values[ROBUSTA] == true) {
-            ws.send(
-                JSONObject().put("type", "camera.result").put("requestId", requestId)
-                    .put("ok", true).put("status", "already_enabled").toString(),
-            )
-            return
-        }
+        if (media.importing.value) runCatching { media.stop() }
         val err = enableRobustaShutter()
+        val s = glassesConfig.state.value
         if (err == null) {
             ws.send(
                 JSONObject().put("type", "camera.result").put("requestId", requestId)
-                    .put("ok", true).put("status", "written_restart_glasses_once").toString(),
+                    .put("ok", true)
+                    .put("valuesRobusta", s.values[ROBUSTA] == true)
+                    .put("reportedRobusta", s.reported[ROBUSTA] == true)
+                    .put("status", if (s.reported[ROBUSTA] == true) "active_on_glasses" else "written_restart_glasses_once")
+                    .toString(),
             )
         } else {
             sendCameraError(ws, requestId, err)
@@ -843,6 +844,10 @@ class JarvisBridge @Inject constructor(
     // ---------------- Camera Preview & Full-Resolution HD Airship Pull ----------------
 
     private suspend fun handleCameraSnap(ws: WebSocket, requestId: String, highRes: Boolean) {
+        bgSyncJob?.cancel()
+        if (media.importing.value) {
+            runCatching { media.stop() }
+        }
         if (connection.state.value.link != LinkState.READY) {
             runCatching { GlassesService.reconnect(context) }
             withTimeoutOrNull(12_000L) { connection.state.first { it.link == LinkState.READY } }
@@ -852,8 +857,10 @@ class JarvisBridge @Inject constructor(
             return
         }
         val beforeHandles = media.captures.value.map { it.handle }.toSet()
-        val robustaOn = glassesConfig.state.value.values[ROBUSTA] == true
-        val shutterFired = if (robustaOn) shutter.photo(timeoutMs = 4_000L) else false
+        val mcState = glassesConfig.state.value
+        val tryRobusta = mcState.reported[ROBUSTA] == true || mcState.values[ROBUSTA] == true
+        val shutterTimeout = if (mcState.reported[ROBUSTA] == true) 3_500L else 1_500L
+        val shutterFired = if (tryRobusta) shutter.photo(timeoutMs = shutterTimeout) else false
 
         if (!shutterFired) {
             if (_config.value.hudEnabled) {

@@ -516,7 +516,8 @@ class LiveStream(
                 if (err.serviceId == SVC_MEDIA_STREAMING_CONTROL) {
                     val code = err.errorId.toLong()
                     say("DataX error on svc51350: 0x%04x".format(err.errorId))
-                    if (receiver.lastFrameAt <= startedAt) startRejected = true
+                    // Bluetooth DataX errors apply only while running a Bluetooth stream, never killing a Wi-Fi Direct stream.
+                    if (params?.overWifi == false && receiver.lastFrameAt <= startedAt) startRejected = true
                     answers.forEach { (n, deferred) ->
                         deferred.complete(StreamAnswer(n, code, "DataX 0x%04x".format(err.errorId)))
                     }
@@ -1260,8 +1261,12 @@ class LiveStream(
         }
         if (connection.state.value.link != LinkState.READY || inCase() || lent.get()) return@withLock null
 
-        // Always try 2s Bluetooth first; never sticky-pin to 12s Wi-Fi Direct.
-        for (tier in listOf(0, 1)) {
+        // On Meta Ray-Ban Display (greatwhite), standalone svc51350 over Bluetooth immediately closes with 0xc010,
+        // so skip dead Tier 0 on Display and open Wi-Fi Direct directly; on non-Display glasses try Bluetooth first.
+        val isDisplay = isDisplayBuild(connection.state.value.info?.build) ||
+            connection.state.value.info?.model.equals("greatwhite", ignoreCase = true)
+        val tiers = if (isDisplay) listOf(1) else listOf(0, 1)
+        for (tier in tiers) {
             stopping?.takeIf { it.isActive }?.let { s -> withTimeoutOrNull(5_000L) { s.join() } }
             if (connection.state.value.link != LinkState.READY && wifi == null) {
                 withTimeoutOrNull(6_000L) { connection.state.first { it.link == LinkState.READY } } ?: continue
