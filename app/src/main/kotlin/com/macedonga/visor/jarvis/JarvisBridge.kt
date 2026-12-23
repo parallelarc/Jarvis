@@ -19,6 +19,7 @@ import com.macedonga.visor.core.connection.GlassesLink
 import com.macedonga.visor.core.connection.PrompterLook
 import com.macedonga.visor.core.connection.Shutter
 import com.macedonga.visor.core.connection.Teleprompter
+import com.macedonga.visor.core.connection.VideoKind
 import com.macedonga.visor.core.media.MediaImport
 import com.macedonga.visor.core.session.LinkState
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -380,6 +381,15 @@ class JarvisBridge @Inject constructor(
                 val limit = msg.optInt("limit", 5)
                 scope.launch { handleCameraList(ws, reqId, limit) }
             }
+            "camera.video_start" -> {
+                val reqId = msg.optString("requestId")
+                val hyperlapse = msg.optBoolean("hyperlapse", false)
+                scope.launch { handleVideoStart(ws, reqId, hyperlapse) }
+            }
+            "camera.video_stop" -> {
+                val reqId = msg.optString("requestId")
+                scope.launch { handleVideoStop(ws, reqId) }
+            }
             "pong" -> Unit
         }
     }
@@ -708,6 +718,43 @@ class JarvisBridge @Inject constructor(
         ws.send(
             JSONObject().put("type", "camera.result").put("requestId", requestId)
                 .put("ok", true).put("captures", arr).toString(),
+        )
+    }
+
+    private suspend fun handleVideoStart(ws: WebSocket, requestId: String, hyperlapse: Boolean) {
+        if (connection.state.value.link != LinkState.READY) {
+            sendCameraError(ws, requestId, "GLASSES_OFFLINE")
+            return
+        }
+        if (shutter.recording.first()) {
+            ws.send(
+                JSONObject().put("type", "camera.result").put("requestId", requestId)
+                    .put("ok", true).put("status", "already_recording").toString(),
+            )
+            return
+        }
+        val kind = if (hyperlapse) VideoKind.HYPERLAPSE else VideoKind.VIDEO
+        val ok = shutter.video(kind)
+        ws.send(
+            JSONObject().put("type", "camera.result").put("requestId", requestId)
+                .put("ok", ok).put("status", if (ok) "recording_started" else "SHUTTER_NO_ACK")
+                .put("mode", kind.wire).toString(),
+        )
+    }
+
+    private suspend fun handleVideoStop(ws: WebSocket, requestId: String) {
+        if (connection.state.value.link != LinkState.READY) {
+            sendCameraError(ws, requestId, "GLASSES_OFFLINE")
+            return
+        }
+        val ok = shutter.stop()
+        if (ok) {
+            delay(500)
+            media.refresh()
+        }
+        ws.send(
+            JSONObject().put("type", "camera.result").put("requestId", requestId)
+                .put("ok", ok).put("status", if (ok) "recording_stopped" else "STOP_NO_ACK").toString(),
         )
     }
 

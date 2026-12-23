@@ -121,5 +121,29 @@ async def glasses_list_captures(limit: int = 5) -> str:
         return json.dumps(r.json(), ensure_ascii=False, indent=2)
 
 
+@mcp.tool()
+async def glasses_start_video(hyperlapse: bool = False) -> str:
+    """控制眼镜开始录制视频（默认普通视频，hyperlapse=True 为延时摄影）。"""
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        r = await client.post(
+            f"{_base_url()}/internal/glasses/camera",
+            headers=_headers(),
+            json={"action": "video_start", "hyperlapse": hyperlapse},
+        )
+        return json.dumps(r.json(), ensure_ascii=False)
+
+
+@mcp.tool()
+async def glasses_stop_video() -> str:
+    """控制眼镜停止当前正在录制的视频。"""
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        r = await client.post(
+            f"{_base_url()}/internal/glasses/camera",
+            headers=_headers(),
+            json={"action": "video_stop"},
+        )
+        return json.dumps(r.json(), ensure_ascii=False)
+
+
 if __name__ == "__main__":
     mcp.run("stdio")

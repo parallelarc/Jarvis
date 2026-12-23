@@ -506,6 +506,16 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             if action == "list":
                 res = await state.call_bridge_rpc("camera.list", timeout=12.0, limit=int(body.get("limit", 5)))
                 return JSONResponse(res)
+            if action == "video_start":
+                res = await state.call_bridge_rpc(
+                    "camera.video_start",
+                    timeout=12.0,
+                    hyperlapse=bool(body.get("hyperlapse", False)),
+                )
+                return JSONResponse(res)
+            if action == "video_stop":
+                res = await state.call_bridge_rpc("camera.video_stop", timeout=12.0)
+                return JSONResponse(res)
             if action == "fetch_hd":
                 res = await state.call_bridge_rpc(
                     "camera.fetch_hd",

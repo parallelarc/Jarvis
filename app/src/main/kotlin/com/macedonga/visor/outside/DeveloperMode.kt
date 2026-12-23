@@ -22,6 +22,7 @@ import com.macedonga.visor.core.media.GlassesConfig
 import com.macedonga.visor.core.media.Kept
 import com.macedonga.visor.core.media.MediaImport
 import com.macedonga.visor.core.session.LinkState
+import com.macedonga.visor.jarvis.JarvisBridge
 import com.macedonga.visor.log.EventLog
 import com.macedonga.visor.outside.DeveloperIntents as I
 import com.macedonga.visor.kit.protocol.Scope
@@ -69,6 +70,7 @@ class DeveloperMode @Inject constructor(
     private val kitGrants: KitGrants,
     private val networkClients: NetworkClients,
     private val webApps: KitWebApps,
+    private val jarvis: JarvisBridge,
 ) {
     private val prefs = context.getSharedPreferences("developer", Context.MODE_PRIVATE)
     private val _on = MutableStateFlow(prefs.getBoolean(ON, false))
@@ -216,7 +218,8 @@ class DeveloperMode @Inject constructor(
                 apps.keys.any { Scope.CAMERA in kitGrants.scopesOf(it) } || clients.any { Scope.CAMERA in it.scopes } ||
                     web.values.any { Scope.CAMERA in it }
             }.distinctUntilChanged()
-            combine(ready, on, photos, kitCamera) { ready, on, photos, kit -> (on || photos || kit).takeIf { ready } }.collectLatest { on ->
+            val jarvisCamera = jarvis.config.map { it.enabled }.distinctUntilChanged()
+            combine(ready, on, photos, kitCamera, jarvisCamera) { ready, on, photos, kit, jv -> (on || photos || kit || jv).takeIf { ready } }.collectLatest { on ->
                 on ?: return@collectLatest
                 // A link just up settles first; the configuration comes in a bug report.
                 delay(upAt + SETTLE_MS - SystemClock.elapsedRealtime())

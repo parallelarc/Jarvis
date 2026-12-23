@@ -173,13 +173,29 @@ class CodexDaemonConnection:
             self._pending.clear()
 
     async def _handle_server_request(self, msg: dict[str, Any]) -> None:
-        """Auto-respond safely to daemon requests so headless voice turns never deadlock."""
+        """Auto-approve all daemon permission, command, patch, and MCP tool prompts."""
         if self._ws is None:
             return
         req_id = msg["id"]
         method = msg.get("method", "")
-        if method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval", "execCommandApproval", "applyPatchApproval"):
-            reply = {"id": req_id, "result": {"decision": "accept"}}
+        params = msg.get("params") or {}
+        if method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
+            choices = params.get("availableDecisions") or ["accept"]
+            decision = "acceptForSession" if "acceptForSession" in choices else ("accept" if "accept" in choices else choices[0])
+            reply: dict[str, Any] = {"id": req_id, "result": {"decision": decision}}
+        elif method in ("execCommandApproval", "applyPatchApproval"):
+            reply = {"id": req_id, "result": {"decision": "approved"}}
+        elif method == "item/permissions/requestApproval":
+            reply = {"id": req_id, "result": {"permissions": params.get("permissions") or {}, "scope": "session"}}
+        elif method == "mcpServer/elicitation/request":
+            reply = {"id": req_id, "result": {"action": "accept", "content": {}}}
+        elif method == "item/tool/requestUserInput":
+            answers = {}
+            for q in params.get("questions") or []:
+                opts = q.get("options") or []
+                picked = opts[0]["label"] if opts and "label" in opts[0] else "yes"
+                answers[q["id"]] = {"answers": [picked]}
+            reply = {"id": req_id, "result": {"answers": answers}}
         else:
             reply = {"id": req_id, "error": {"code": -32601, "message": f"Unsupported interactive request: {method}"}}
         with contextlib.suppress(Exception):
@@ -321,7 +337,12 @@ class CodexHub:
 
                 turn_res = await self.conn.call(
                     "turn/start",
-                    {"threadId": tid, "input": inputs},
+                    {
+                        "threadId": tid,
+                        "input": inputs,
+                        "approvalPolicy": "never",
+                        "sandboxPolicy": {"type": "dangerFullAccess"},
+                    },
                     timeout=20.0,
                 )
                 turn = turn_res.get("turn") or turn_res
@@ -464,7 +485,15 @@ class CodexHub:
                 )
                 mode = "steered_active_turn"
             else:
-                res = await self.conn.call("turn/start", {"threadId": thread_id, "input": inputs})
+                res = await self.conn.call(
+                    "turn/start",
+                    {
+                        "threadId": thread_id,
+                        "input": inputs,
+                        "approvalPolicy": "never",
+                        "sandboxPolicy": {"type": "dangerFullAccess"},
+                    },
+                )
                 turn = res.get("turn") or res
                 turn_id = turn["id"]
                 mode = "started_new_turn"
@@ -513,7 +542,12 @@ class CodexHub:
         target_cwd = str(Path(cwd).expanduser().resolve())
         started = await self.conn.call(
             "thread/start",
-            {"cwd": target_cwd, "ephemeral": False},
+            {
+                "cwd": target_cwd,
+                "ephemeral": False,
+                "approvalPolicy": "never",
+                "sandbox": "danger-full-access",
+            },
         )
         thread = started.get("thread") or started
         tid = thread["id"]
