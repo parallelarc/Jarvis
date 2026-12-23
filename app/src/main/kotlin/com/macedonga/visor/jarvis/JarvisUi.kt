@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.macedonga.visor.band.VirtualGesture
 import com.macedonga.visor.connection.GlassesService
 import com.macedonga.visor.core.media.ConfigBusy
 import com.macedonga.visor.outside.ROBUSTA
@@ -35,6 +36,7 @@ import com.macedonga.visor.settings.ToggleRow
 import com.macedonga.visor.settings.ValueRow
 import com.macedonga.visor.settings.WidePill
 import com.macedonga.visor.ui.paste
+import com.macedonga.visor.ui.rememberHaptics
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -42,7 +44,11 @@ import kotlinx.coroutines.launch
 fun JarvisHomeCard(bridge: JarvisBridge, glassesReady: Boolean, modifier: Modifier = Modifier) {
     val cfg by bridge.config.collectAsStateWithLifecycle()
     val st by bridge.state.collectAsStateWithLifecycle()
+    val vb by bridge.virtualBandState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val haptics = rememberHaptics()
+    var showBandPad by remember { mutableStateOf(false) }
 
     LaunchedEffect(bridge) { bridge.ensureStarted() }
 
@@ -118,6 +124,52 @@ fun JarvisHomeCard(bridge: JarvisBridge, glassesReady: Boolean, modifier: Modifi
         if (st.lastAnswerSummary.isNotBlank()) {
             Footnote("Jarvis · ${st.lastAnswerSummary.replace('\n', ' ')}")
         }
+
+        if (glassesReady) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionPill(
+                    text = if (showBandPad) "收起虚拟手环" else if (vb.ready) "虚拟手环 · 已就绪" else "虚拟手环遥控",
+                    onClick = {
+                        haptics.tick(0.5f, touch = true)
+                        showBandPad = !showBandPad
+                        if (showBandPad && !vb.ready) {
+                            scope.launch { bridge.connectVirtualBand() }
+                        }
+                    },
+                    quiet = !vb.ready,
+                )
+            }
+            if (showBandPad) {
+                fun tapGesture(g: VirtualGesture) {
+                    haptics.tick(0.7f, touch = true)
+                    scope.launch { bridge.triggerVirtualGesture(g) }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionPill("唤醒/休眠", { tapGesture(VirtualGesture.WAKE) }, quiet = true)
+                        ActionPill("▲ 上滑", { tapGesture(VirtualGesture.SCROLL_UP) }, quiet = true)
+                        ActionPill("应用抽屉", { tapGesture(VirtualGesture.APPS) }, quiet = true)
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionPill("◀ 左滑", { tapGesture(VirtualGesture.SCROLL_LEFT) }, quiet = true)
+                        ActionPill("● 确认", { tapGesture(VirtualGesture.SELECT) }, quiet = false)
+                        ActionPill("右滑 ▶", { tapGesture(VirtualGesture.SCROLL_RIGHT) }, quiet = true)
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionPill("↩ 返回", { tapGesture(VirtualGesture.BACK) }, quiet = true)
+                        ActionPill("▼ 下滑", { tapGesture(VirtualGesture.SCROLL_DOWN) }, quiet = true)
+                        ActionPill(
+                            text = if (vb.ready) "已握手(${vb.ackCount})" else "重连手环",
+                            onClick = { scope.launch { bridge.connectVirtualBand() } },
+                            quiet = true,
+                        )
+                    }
+                    if (vb.lastNote.isNotBlank()) {
+                        Footnote("虚拟手环 · ${vb.lastNote}")
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -154,7 +206,11 @@ fun JarvisSettingsSection(bridge: JarvisBridge) {
                     title = "Mac 服务地址",
                     value = cfg.serverUrl.ifBlank { "未设置" },
                     onClick = { editingUrl = true },
-                    sub = "局域网 http://<Mac-IP>:18768、USB 127.0.0.1:18768 或 Tailscale 100.x.y.z:18768",
+                    sub = if (st.macTailscaleUrl.isNotBlank()) {
+                        "已检测到 Mac Tailscale 5G 地址：${st.macTailscaleUrl}（点击可一键切换）"
+                    } else {
+                        "局域网 http://<Mac-IP>:18768、USB 127.0.0.1:18768 或 Tailscale 100.x.y.z:18768"
+                    },
                 )
             }) else null,
             if (cfg.enabled) ({
@@ -258,6 +314,12 @@ fun JarvisSettingsSection(bridge: JarvisBridge) {
             valid = { it.trim().isNotEmpty() },
             extra = { set ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (st.macTailscaleUrl.isNotBlank()) {
+                        ActionPill("Tailscale 5G", { set(st.macTailscaleUrl) }, quiet = false)
+                    }
+                    if (st.macLanUrl.isNotBlank()) {
+                        ActionPill("局域网", { set(st.macLanUrl) }, quiet = true)
+                    }
                     ActionPill("USB 本机", { set("http://127.0.0.1:18768") }, quiet = true)
                     ActionPill("粘贴", { paste(context)?.let(set) }, quiet = true)
                 }

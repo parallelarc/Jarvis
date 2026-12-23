@@ -1,6 +1,7 @@
 package com.macedonga.visor.core.assistant
 
 import android.util.Base64
+import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.objects
 import com.macedonga.visor.core.protocol.Wire
 import com.macedonga.visor.core.session.DataXConnection
@@ -74,6 +75,43 @@ class Timers(private val file: File) : Responder {
 
     private val _notes = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val notes: SharedFlow<String> = _notes.asSharedFlow()
+
+    /** Active timers, alarms, and reminders currently tracked for the glasses. */
+    fun listActive(nowMs: Long = System.currentTimeMillis()): List<Tar> =
+        kept.filterNot { t -> t.completed || (t.fireAt != null && !t.repeats && t.fireAt < nowMs) }
+
+    /** Create a countdown timer from the phone/MCP and sync it to the glasses (`SVC_TAR` 1100) so the glasses ring it natively. */
+    fun createTimer(connection: GlassesConnection, durationSec: Long, title: String = ""): Tar {
+        val cleanSec = durationSec.coerceIn(1L, 86_400L)
+        val nowMs = System.currentTimeMillis()
+        val durationMs = cleanSec * 1_000L
+        val id = UUID.randomUUID().toString()
+        val triggerDuration = Wire.fieldVarint(1, durationMs) + Wire.fieldVarint(2, nowMs)
+        val raw = Wire.fieldString(1, id) +
+            Wire.fieldVarint(2, TarType.TIMER.number) +
+            (if (title.isNotBlank()) Wire.fieldString(6, title.trim()) else ByteArray(0)) +
+            Wire.fieldBytes(101, triggerDuration)
+        val tar = Tar(raw)
+        keep(kept.filterNot { it.id == id } + tar)
+        note("Created timer ${words(tar)}")
+        connection.submit { mux -> sync(mux) }
+        return tar
+    }
+
+    /** Cancel active timer(s) matching [query] (by id or title substring, or all timers if blank/'all') and sync to glasses. */
+    fun cancelTimers(connection: GlassesConnection, query: String = ""): Int {
+        val q = query.trim().lowercase()
+        val targets = if (q.isEmpty() || q == "all") {
+            kept.filter { it.type == TarType.TIMER }
+        } else {
+            kept.filter { it.id.equals(q, ignoreCase = true) || q in it.title.lowercase() }
+        }
+        if (targets.isEmpty()) return 0
+        keep(kept - targets.toSet())
+        note("Cancelled ${targets.size} timer(s)")
+        connection.submit { mux -> sync(mux) }
+        return targets.size
+    }
 
     override suspend fun respond(message: DataXMessage, connection: DataXConnection) {
         val reply = DataXConnection.mirror(message.info.channelId)

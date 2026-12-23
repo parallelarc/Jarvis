@@ -18,6 +18,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import subprocess
 import tempfile
 from threading import Event
 import time
@@ -55,9 +56,21 @@ _PURE_VIDEO_STOP_CMDS = {
 _PURE_BATTERY_CMDS = {
     "眼镜电量", "眼镜还有多少电", "看看眼镜电量", "查下眼镜电量", "查看眼镜电量", "眼镜多少电", "还有多少电",
 }
+_PURE_VOL_UP_CMDS = {"声音大一点", "声音大点", "调大音量", "音量大一点", "音量大点", "大点声"}
+_PURE_VOL_DOWN_CMDS = {"声音小一点", "声音小点", "调小音量", "音量小一点", "音量小点", "小点声"}
+_PURE_MUTE_CMDS = {"静音", "眼镜静音", "把声音关掉"}
+_PURE_DND_ON_CMDS = {"开启勿扰", "打开勿扰", "开启勿扰模式", "打开勿扰模式", "勿扰模式"}
+_PURE_DND_OFF_CMDS = {"关闭勿扰", "退出勿扰", "关闭勿扰模式", "退出勿扰模式", "取消勿扰"}
+_PURE_MEDIA_PAUSE_CMDS = {"暂停", "暂停播放", "暂停音乐", "把歌停一下", "停止播放"}
+_PURE_MEDIA_RESUME_CMDS = {"继续播放", "恢复播放", "接着放"}
+_PURE_MEDIA_NEXT_CMDS = {"下一首", "切歌", "换一首", "下一曲"}
+_PURE_MEDIA_PREV_CMDS = {"上一首", "上一曲"}
+_PURE_HUD_CLOSE_CMDS = {"关闭字幕", "关闭提词器", "清屏", "关掉屏幕显示"}
+
 _PAST_PHOTO_RE = re.compile(
     r"(?:刚才|刚刚|刚拍|上一张|前一张|最新一张|最新那张|最近那张|最后一张|手机里那张|相册里|已经拍|拍的那张|这张照片|那张照片|这张图)"
 )
+_HD_DETAIL_RE = re.compile(r"(?:小字|文字|写着|写的什么|代码|报错|日志|屏幕|标签|说明书|菜单|看清|高清|原图|超清|细节)")
 _EXPLICIT_RESNAP_RE = re.compile(r"(?:再拍|重拍|重新拍|拍张照|拍一张|拍个照|拍张照片)")
 _TAKE_PHOTO_INTENT_RE = re.compile(r"(?:拍张照|拍一张|拍个照|拍张照片|拍照)")
 _LOOK_AT_VIEW_RE = re.compile(
@@ -67,7 +80,7 @@ _LOOK_AT_VIEW_RE = re.compile(
 
 
 def classify_fast_hardware_command(transcript: str) -> str | None:
-    """Return 'photo', 'video_start', 'video_stop', or 'battery' for unambiguous 1-step hardware commands."""
+    """Return fast command key for unambiguous 1-step hardware commands."""
     core = _PUNCT_RE.sub("", transcript.strip())
     for _ in range(3):
         nxt = _FAST_PREFIX_RE.sub("", core)
@@ -83,7 +96,32 @@ def classify_fast_hardware_command(transcript: str) -> str | None:
         return "video_stop"
     if core in _PURE_BATTERY_CMDS:
         return "battery"
+    if core in _PURE_VOL_UP_CMDS:
+        return "volume_up"
+    if core in _PURE_VOL_DOWN_CMDS:
+        return "volume_down"
+    if core in _PURE_MUTE_CMDS:
+        return "mute"
+    if core in _PURE_DND_ON_CMDS:
+        return "dnd_on"
+    if core in _PURE_DND_OFF_CMDS:
+        return "dnd_off"
+    if core in _PURE_MEDIA_PAUSE_CMDS:
+        return "media_pause"
+    if core in _PURE_MEDIA_RESUME_CMDS:
+        return "media_resume"
+    if core in _PURE_MEDIA_NEXT_CMDS:
+        return "media_next"
+    if core in _PURE_MEDIA_PREV_CMDS:
+        return "media_prev"
+    if core in _PURE_HUD_CLOSE_CMDS:
+        return "hud_close"
     return None
+
+
+def needs_hd_photo_detail(transcript: str) -> bool:
+    """True when the user specifically asks to read tiny text, screen code, labels, or full-res HD details."""
+    return bool(_HD_DETAIL_RE.search(transcript))
 
 
 def needs_latest_photo_attach(transcript: str) -> bool:
@@ -102,6 +140,38 @@ def needs_visual_precapture(transcript: str) -> bool:
     if _PAST_PHOTO_RE.search(clean):
         return False
     return bool(_TAKE_PHOTO_INTENT_RE.search(clean) or _LOOK_AT_VIEW_RE.search(clean))
+
+
+def detect_mac_endpoints(port: int = PORT) -> dict[str, Any]:
+    """Discover Mac LAN IPv4 and Tailscale 100.x.y.z IPv4 for Wi-Fi and 5G roaming."""
+    lan_ip = ""
+    for iface in ("en0", "en1"):
+        with contextlib.suppress(Exception):
+            out = subprocess.check_output(["ipconfig", "getifaddr", iface], text=True, timeout=1.5).strip()
+            if out:
+                lan_ip = out
+                break
+    ts_ip = ""
+    for bin_path in (
+        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        "/Applications/Tailscale.app/Contents/MacOS/tailscale",
+        "/opt/homebrew/bin/tailscale",
+        "/usr/local/bin/tailscale",
+    ):
+        if Path(bin_path).is_file():
+            with contextlib.suppress(Exception):
+                out = subprocess.check_output([bin_path, "ip", "-4"], text=True, stderr=subprocess.DEVNULL, timeout=1.5).strip()
+                if out:
+                    ts_ip = out.splitlines()[0].strip()
+                    break
+    return {
+        "port": port,
+        "macLanIp": lan_ip or "127.0.0.1",
+        "macTailscaleIp": ts_ip or None,
+        "lanUrl": f"http://{lan_ip or '127.0.0.1'}:{port}",
+        "tailscaleUrl": f"http://{ts_ip}:{port}" if ts_ip else None,
+        "usbUrl": f"http://127.0.0.1:{port}",
+    }
 
 
 def load_or_create_token(path: Path = TOKEN_FILE) -> str:
@@ -141,6 +211,11 @@ class JarvisHubState:
             "glassesConnected": False,
             "battery": None,
             "caseBattery": None,
+            "volume": None,
+            "hinge": None,
+            "mount": None,
+            "virtualBandReady": False,
+            "phoneTailscaleIp": None,
             "model": "",
             "firmware": "",
             "updatedAt": 0.0,
@@ -187,6 +262,7 @@ class JarvisHubState:
             "lastAnswerSummary": summarize_for_hud(self.last_answer) if self.last_answer else "",
             "lastError": self.last_error,
             "device": dict(self.device),
+            "endpoints": detect_mac_endpoints(PORT),
             "masterThread": {
                 "threadId": self.codex.master_thread_id,
                 "name": self.codex.master_name,
@@ -427,6 +503,37 @@ class JarvisHubState:
                 act_ms = int((time.monotonic() - t_act) * 1000)
                 answer = "录像已停止。" if res.get("ok") else "当前没有正在进行的录像。"
                 hud = "■ 录像已停止" if res.get("ok") else "○ 未在录像"
+            elif cmd in ("volume_up", "volume_down", "mute"):
+                cur = await self.call_bridge_rpc("glasses.control", timeout=6.0, action="volume_get")
+                base_pct = int(cur.get("percent") if cur.get("percent") is not None else 50)
+                target = 0 if cmd == "mute" else max(0, min(100, base_pct + (15 if cmd == "volume_up" else -15)))
+                res = await self.call_bridge_rpc("glasses.control", timeout=8.0, action="volume_set", percent=target)
+                act_ms = int((time.monotonic() - t_act) * 1000)
+                answer = "已静音。" if cmd == "mute" else f"音量已调到百分之{target}。"
+                hud = f"♪ 音量 {target}%"
+            elif cmd in ("dnd_on", "dnd_off"):
+                on = cmd == "dnd_on"
+                await self.call_bridge_rpc("glasses.control", timeout=8.0, action="dnd_set", enabled=on)
+                act_ms = int((time.monotonic() - t_act) * 1000)
+                answer = "已开启眼镜勿扰模式。" if on else "已关闭勿扰模式。"
+                hud = "☾ 勿扰模式已开启" if on else "○ 勿扰模式已关闭"
+            elif cmd in ("media_pause", "media_resume", "media_next", "media_prev"):
+                ctrl_map = {
+                    "media_pause": ("PAUSE", "已暂停播放。", "❚❚ 已暂停"),
+                    "media_resume": ("RESUME", "继续播放。", "▶ 继续播放"),
+                    "media_next": ("NEXT", "已切到下一首。", "⏭ 下一首"),
+                    "media_prev": ("PREVIOUS", "已回到上一首。", "⏮ 上一首"),
+                }
+                ctrl, ok_ans, ok_hud = ctrl_map[cmd]
+                res = await self.call_bridge_rpc("phone.control", timeout=8.0, action="media_control", control=ctrl)
+                act_ms = int((time.monotonic() - t_act) * 1000)
+                answer = ok_ans if res.get("ok") else "当前没有正在播放的媒体。"
+                hud = ok_hud if res.get("ok") else "○ 无播放媒体"
+            elif cmd == "hud_close":
+                await self.send_json("hud.close")
+                act_ms = int((time.monotonic() - t_act) * 1000)
+                answer = "好的。"
+                hud = ""
             else:  # battery
                 act_ms = 0
                 bat = self.device.get("battery")
@@ -442,7 +549,8 @@ class JarvisHubState:
                     hud = "! 眼镜未连接"
 
             self.last_answer = answer
-            await self.push_hud(hud)
+            if hud:
+                await self.push_hud(hud)
             await self.send_json("turn.summary", turnId=turn_id, transcript=transcript, answer=answer, hud=hud)
             tts_ms = await self._speak_direct(turn_id, answer)
             total_ms = int((time.monotonic() - t_stop) * 1000)
@@ -488,7 +596,8 @@ class JarvisHubState:
         )
         if self.bridge_ws is not None and needs_latest_photo_attach(transcript):
             t_snap = time.monotonic()
-            if fresh_button_shot and pushed is not None:
+            want_hd = needs_hd_photo_detail(transcript)
+            if fresh_button_shot and pushed is not None and not want_hd:
                 local_image_path = str(pushed["savedPath"])
                 cid = pushed.get("captureId", "")
                 precapture_ms = 0
@@ -499,7 +608,9 @@ class JarvisHubState:
                 )
             else:
                 with contextlib.suppress(Exception):
-                    latest = await self._fetch_latest_phone_photo(high_res=False)
+                    if want_hd:
+                        await self.push_hud("◐ 正在拉取 12MP 高清原图…")
+                    latest = await self._fetch_latest_phone_photo(high_res=want_hd)
                     precapture_ms = int((time.monotonic() - t_snap) * 1000)
                     if latest.get("ok") and latest.get("savedPath"):
                         local_image_path = str(latest["savedPath"])
@@ -507,7 +618,7 @@ class JarvisHubState:
                         src_mode = latest.get("captureMode", "phone_gallery_latest")
                         prompt_for_codex = (
                             f"{transcript}\n\n"
-                            f"[系统已自动读取手机/眼镜最近一张照片并附在本消息中（source={src_mode}, captureId={cid}）。"
+                            f"[系统已自动读取手机/眼镜最近一张{'高清原图' if want_hd else '照片'}并附在本消息中（source={src_mode}, captureId={cid}）。"
                             "请直接基于附图回答；仅当需要更高分辨率辨认极小字时再调用 glasses_get_latest_photo(high_res=True) 或 glasses_get_hd_photo。]"
                         )
         elif self.bridge_ws is not None and needs_visual_precapture(transcript):
@@ -839,6 +950,39 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
+    async def internal_glasses_control(request: Request) -> JSONResponse:
+        if err := require_localhost(request):
+            return err
+        body = await request.json()
+        timeout = float(body.pop("_timeout", 15.0))
+        try:
+            res = await state.call_bridge_rpc("glasses.control", timeout=timeout, **body)
+            return JSONResponse(res)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+    async def internal_band_control(request: Request) -> JSONResponse:
+        if err := require_localhost(request):
+            return err
+        body = await request.json()
+        timeout = float(body.pop("_timeout", 20.0))
+        try:
+            res = await state.call_bridge_rpc("band.control", timeout=timeout, **body)
+            return JSONResponse(res)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+    async def internal_phone_control(request: Request) -> JSONResponse:
+        if err := require_localhost(request):
+            return err
+        body = await request.json()
+        timeout = float(body.pop("_timeout", 25.0))
+        try:
+            res = await state.call_bridge_rpc("phone.control", timeout=timeout, **body)
+            return JSONResponse(res)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
     # ---------------- Persistent Multiplexed Android WebSocket ----------------
 
     async def ws_bridge(ws: WebSocket) -> None:
@@ -872,7 +1016,18 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                 kind = ev.get("type", "")
 
                 if kind in ("device.hello", "device.state"):
-                    for k in ("glassesConnected", "battery", "caseBattery", "model", "firmware"):
+                    for k in (
+                        "glassesConnected",
+                        "battery",
+                        "caseBattery",
+                        "volume",
+                        "hinge",
+                        "mount",
+                        "virtualBandReady",
+                        "phoneTailscaleIp",
+                        "model",
+                        "firmware",
+                    ):
                         if k in ev:
                             state.device[k] = ev[k]
                     state.device["phoneConnected"] = True
@@ -924,7 +1079,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                             f"[camera] Cached instant Bluetooth button preview: {saved_ev.get('captureId')} ({saved_ev.get('width')}x{saved_ev.get('height')})",
                             flush=True,
                         )
-                elif kind == "camera.result":
+                elif kind in ("camera.result", "rpc.result"):
                     req_id = ev.get("requestId", "")
                     fut = state.pending_rpc.get(req_id)
                     if fut is not None and not fut.done():
@@ -970,6 +1125,9 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         Route("/internal/glasses/hud", internal_hud, methods=["POST"]),
         Route("/internal/glasses/speak", internal_speak, methods=["POST"]),
         Route("/internal/glasses/camera", internal_camera, methods=["POST"]),
+        Route("/internal/glasses/control", internal_glasses_control, methods=["POST"]),
+        Route("/internal/glasses/band", internal_band_control, methods=["POST"]),
+        Route("/internal/phone/control", internal_phone_control, methods=["POST"]),
         WebSocketRoute("/ws/bridge", ws_bridge),
     ]
     app = Starlette(routes=routes, lifespan=lifespan)

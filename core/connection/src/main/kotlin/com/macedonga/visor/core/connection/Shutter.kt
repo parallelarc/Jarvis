@@ -38,12 +38,19 @@ class Shutter(private val connection: GlassesConnection) {
     val recording: Flow<Boolean> = connection.state.map { it.device?.camera == CAMERA_VIDEO_STARTED }.distinctUntilChanged()
 
     /** Take a photo. True once the glasses say the capture started. */
-    suspend fun photo(timeoutMs: Long = ANSWER_MS): Boolean = ask("photo", { it == CAMERA_PHOTO_STARTED }, timeoutMs) {
-        SnApp.intent(
-            ROBUSTA_CAPTURE,
-            listOf(SnApp.data(LAUNCH_TYPE, "CAPTURE_EXTRA_LAUNCH_TYPE_PHOTO"), SnApp.data(REFERRER, "SHORT_BUTTON"), SnApp.data(IS_MODAL, true)),
-        )
-    }
+    suspend fun photo(timeoutMs: Long = ANSWER_MS): Boolean =
+        ask("photo", { it == CAMERA_PHOTO_STARTED || it == CAMERA_PREVIEW_PHOTO_STARTED }, timeoutMs) {
+            SnApp.intent(
+                ROBUSTA_CAPTURE,
+                listOf(SnApp.data(LAUNCH_TYPE, "CAPTURE_EXTRA_LAUNCH_TYPE_PHOTO"), SnApp.data(REFERRER, "SHORT_BUTTON"), SnApp.data(IS_MODAL, true)),
+            )
+        }
+
+    /** Trigger a photo on Meta Ray-Ban Display via its SystemUI text-query broadcast (`ACTION_TEXT_QUERY_OVERLAY`). */
+    suspend fun photoByDisplayQuery(query: String = "Take a photo", timeoutMs: Long = 3_500L): Boolean =
+        ask("display_photo", { it == CAMERA_PHOTO_STARTED || it == CAMERA_PREVIEW_PHOTO_STARTED }, timeoutMs) {
+            SnApp.intent(DISPLAY_TEXT_QUERY_ACTION, listOf(SnApp.data(DISPLAY_TEXT_QUERY_KEY, query)))
+        }
 
     /** Start filming. True once the glasses say the video started. */
     suspend fun video(kind: VideoKind = VideoKind.VIDEO): Boolean = ask(kind.wire, { it == CAMERA_VIDEO_STARTED }) {
@@ -88,5 +95,7 @@ class Shutter(private val connection: GlassesConnection) {
         const val REFERRER = "android.intent.extra.REFERRER_NAME"
         const val IS_MODAL = "IS_MODAL"
         const val CAPTURE_TYPE = "capture_type"
+        const val DISPLAY_TEXT_QUERY_ACTION = "com.meta.smartglass.app.systemui.assistant.ACTION_TEXT_QUERY_OVERLAY"
+        const val DISPLAY_TEXT_QUERY_KEY = "text_query"
     }
 }

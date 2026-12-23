@@ -14,34 +14,51 @@ import android.media.AudioTrack
 import android.media.ExifInterface
 import android.media.MediaRecorder
 import android.content.ContentUris
+import android.location.Geocoder
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.MediaStore
 import com.macedonga.visor.BuildConfig
+import com.macedonga.visor.band.VirtualBand
+import com.macedonga.visor.band.VirtualGesture
 import com.macedonga.visor.connection.GlassesService
+import com.macedonga.visor.connection.PhonePosition
 import com.macedonga.visor.core.assistant.Assistant
+import com.macedonga.visor.core.assistant.MediaControl
+import com.macedonga.visor.core.assistant.Timers
 import com.macedonga.visor.core.connection.CAMERA_PHOTO_STARTED
+import com.macedonga.visor.core.connection.CAMERA_PREVIEW_PHOTO_STARTED
+import com.macedonga.visor.core.connection.Captions
+import com.macedonga.visor.core.connection.CaptionsMode
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesLink
 import com.macedonga.visor.core.connection.PrompterLook
 import com.macedonga.visor.core.connection.Shutter
 import com.macedonga.visor.core.connection.Teleprompter
 import com.macedonga.visor.core.connection.VideoKind
+import com.macedonga.visor.core.connection.isDisplayBuild
 import com.macedonga.visor.core.media.ConfigBusy
 import com.macedonga.visor.core.media.GlassesConfig
 import com.macedonga.visor.core.media.LiveStream
 import com.macedonga.visor.core.media.MediaImport
 import com.macedonga.visor.core.session.LinkState
+import com.macedonga.visor.core.settings.GlassesSettings
 import com.macedonga.visor.gallery.AutoImport
 import com.macedonga.visor.gallery.ImportChoice
 import com.macedonga.visor.outside.ROBUSTA
+import com.macedonga.visor.phone.OpenMeteo
+import com.macedonga.visor.phone.PhoneActions
+import com.macedonga.visor.phone.PhoneLine
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.net.Proxy
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -99,6 +116,8 @@ data class JarvisState(
     val lastAnswerSummary: String = "",
     val lastError: String = "",
     val masterThreadName: String = "Jarvis · 眼镜主控",
+    val macLanUrl: String = "",
+    val macTailscaleUrl: String = "",
 ) {
     val active: Boolean get() = phase != JarvisPhase.IDLE
 }
@@ -144,6 +163,13 @@ class JarvisBridge @Inject constructor(
     private val live: LiveStream,
     private val glassesConfig: GlassesConfig,
     private val importChoice: ImportChoice,
+    private val virtualBand: VirtualBand,
+    private val timers: Timers,
+    private val captions: Captions,
+    private val glassesSettings: GlassesSettings,
+    private val phoneActions: PhoneActions,
+    private val phoneLine: PhoneLine,
+    private val phonePosition: PhonePosition,
 ) {
     private val prefs = context.getSharedPreferences("jarvis_bridge_v2", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -175,6 +201,11 @@ class JarvisBridge @Inject constructor(
     private var watchingDevice = false
 
     val configState = glassesConfig.state
+    val virtualBandState = virtualBand.state
+
+    suspend fun connectVirtualBand() = virtualBand.connect()
+    suspend fun disconnectVirtualBand() = virtualBand.disconnect()
+    suspend fun triggerVirtualGesture(gesture: VirtualGesture, repeat: Int = 1) = virtualBand.sendGesture(gesture, repeat)
 
     private fun loadConfig(): JarvisConfig {
         val savedUrl = prefs.getString("server_url", null)
@@ -201,11 +232,13 @@ class JarvisBridge @Inject constructor(
             next.serverUrl.trim() != _config.value.serverUrl.trim() ||
             next.token.trim() != _config.value.token.trim()
         _config.value = next
+        assistant.setBridgeActive(next.enabled)
         if (!next.hudEnabled) teleprompter.close()
         if (reconnectNeeded) restartConnection()
     }
 
     fun ensureStarted() {
+        assistant.setBridgeActive(_config.value.enabled)
         if (connection.state.value.link != LinkState.READY) {
             runCatching { GlassesService.reconnect(context) }
         }
@@ -240,7 +273,7 @@ class JarvisBridge @Inject constructor(
                     .map { it.device?.camera }
                     .distinctUntilChanged()
                     .collect { cam ->
-                        if (cam == CAMERA_PHOTO_STARTED) {
+                        if (cam == CAMERA_PHOTO_STARTED || cam == CAMERA_PREVIEW_PHOTO_STARTED) {
                             delay(650)
                             media.refresh()
                             scheduleIdleGallerySync()
@@ -421,6 +454,11 @@ class JarvisBridge @Inject constructor(
             .put("glassesConnected", s.link == LinkState.READY)
             .put("battery", s.device?.battery?.percent?.toInt() ?: JSONObject.NULL)
             .put("caseBattery", s.device?.case?.percent ?: JSONObject.NULL)
+            .put("volume", s.device?.volume?.percent?.toInt() ?: JSONObject.NULL)
+            .put("hinge", s.device?.hinge ?: JSONObject.NULL)
+            .put("mount", s.device?.mount ?: JSONObject.NULL)
+            .put("virtualBandReady", virtualBand.state.value.ready)
+            .put("phoneTailscaleIp", detectPhoneIp(tailscaleOnly = true) ?: JSONObject.NULL)
             .put("model", s.info?.model.orEmpty())
             .put("firmware", s.info?.wearablesRelease?.ifBlank { s.info?.build }.orEmpty())
         ws.send(payload.toString())
@@ -503,6 +541,18 @@ class JarvisBridge @Inject constructor(
                 val reqId = msg.optString("requestId")
                 scope.launch { handleVideoStop(ws, reqId) }
             }
+            "glasses.control" -> {
+                val reqId = msg.optString("requestId")
+                scope.launch { handleGlassesControl(ws, reqId, msg) }
+            }
+            "band.control" -> {
+                val reqId = msg.optString("requestId")
+                scope.launch { handleBandControl(ws, reqId, msg) }
+            }
+            "phone.control" -> {
+                val reqId = msg.optString("requestId")
+                scope.launch { handlePhoneControl(ws, reqId, msg) }
+            }
             "pong" -> Unit
         }
     }
@@ -516,6 +566,9 @@ class JarvisBridge @Inject constructor(
             else -> JarvisPhase.IDLE
         }
         val masterName = remote.optJSONObject("masterThread")?.optString("name").orEmpty()
+        val endpoints = remote.optJSONObject("endpoints")
+        val lanUrl = endpoints?.optString("lanUrl").orEmpty()
+        val tsUrl = endpoints?.optString("tailscaleUrl").takeIf { !it.isNullOrBlank() && it != "null" }.orEmpty()
         val err = remote.optString("lastError")
         val transcript = remote.optString("transcript")
         val summary = remote.optString("lastAnswerSummary")
@@ -531,6 +584,8 @@ class JarvisBridge @Inject constructor(
                 lastAnswerSummary = summary.ifBlank { cur.lastAnswerSummary },
                 lastError = err,
                 masterThreadName = masterName.ifBlank { cur.masterThreadName },
+                macLanUrl = lanUrl.ifBlank { cur.macLanUrl },
+                macTailscaleUrl = tsUrl.ifBlank { cur.macTailscaleUrl },
             )
         }
     }
@@ -857,8 +912,44 @@ class JarvisBridge @Inject constructor(
             return
         }
         val beforeHandles = media.captures.value.map { it.handle }.toSet()
+        val info = connection.state.value.info
+        val isDisplay = isDisplayBuild(info?.build) || info?.model.equals("greatwhite", ignoreCase = true)
+
+        // Display ('greatwhite') firmware stripped legacy action.robusta.capture: skip the wasted 3.5s wait,
+        // try fast pure-Bluetooth ev73 assistant capture first, then fall straight into Wi-Fi Direct LiveStream.
+        if (isDisplay) {
+            val btBytes = runCatching { assistant.capturePhotoOverBluetooth(timeoutMs = 3_200L) }.getOrNull()
+            if (btBytes != null && btBytes.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                val savedUri = runCatching { live.outputs.savePhoto(btBytes, now, heic = false) }.getOrNull()
+                val captureId = "bt-$now"
+                lastLiveCaptureId = captureId
+                lastLiveRawBytes = btBytes
+                lastLiveHeic = false
+                lastLiveTakenAt = now
+                lastLiveUri = savedUri?.toString().orEmpty()
+                val maxSide = if (highRes) 4032 else 2560
+                val quality = if (highRes) 95 else 92
+                val (jpeg, bounds) = decodeUprightJpeg(btBytes, maxSide = maxSide, quality = quality)
+                    ?: (btBytes to imageBounds(btBytes))
+                ws.send(
+                    JSONObject().put("type", "camera.result").put("requestId", requestId)
+                        .put("ok", true)
+                        .put("captureId", captureId)
+                        .put("captureMode", "display_assistant_bt")
+                        .put("isHd", bounds.first >= 2000 || bounds.second >= 2000)
+                        .put("savedToGallery", savedUri != null)
+                        .put("width", bounds.first)
+                        .put("height", bounds.second)
+                        .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
+                        .toString(),
+                )
+                return
+            }
+        }
+
         val mcState = glassesConfig.state.value
-        val tryRobusta = mcState.reported[ROBUSTA] == true || mcState.values[ROBUSTA] == true
+        val tryRobusta = !isDisplay && (mcState.reported[ROBUSTA] == true || mcState.values[ROBUSTA] == true)
         val shutterTimeout = if (mcState.reported[ROBUSTA] == true) 3_500L else 1_500L
         val shutterFired = if (tryRobusta) shutter.photo(timeoutMs = shutterTimeout) else false
 
@@ -1114,6 +1205,563 @@ class JarvisBridge @Inject constructor(
                 .put("ok", false).put("error", code).toString(),
         )
     }
+
+    // ---------------- Glasses Native Hardware Controls, Virtual Neural Band & Phone Companion ----------------
+
+    private fun sendRpcResult(ws: WebSocket, requestId: String, payload: JSONObject) {
+        ws.send(
+            payload.put("type", "rpc.result").put("requestId", requestId).toString(),
+        )
+    }
+
+    private suspend fun handleBandControl(ws: WebSocket, requestId: String, msg: JSONObject) {
+        val action = msg.optString("action", "status")
+        fun stateJson(): JSONObject {
+            val s = virtualBand.state.value
+            return JSONObject()
+                .put("enabled", s.enabled)
+                .put("manifestInstalled", s.manifestInstalled)
+                .put("linkState", s.linkState.name)
+                .put("ready", s.ready)
+                .put("gesturesSubscribed", s.gesturesSubscribed)
+                .put("sentCount", s.sentCount)
+                .put("ackCount", s.ackCount)
+                .put("lastGesture", s.lastGesture)
+                .put("lastNote", s.lastNote)
+        }
+        try {
+            when (action) {
+                "status" -> sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("band", stateJson()))
+                "connect" -> {
+                    val res = virtualBand.connect()
+                    if (res.isSuccess) {
+                        sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("band", stateJson()))
+                    } else {
+                        sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", res.exceptionOrNull()?.message ?: "CONNECT_FAILED").put("band", stateJson()))
+                    }
+                }
+                "disconnect" -> {
+                    virtualBand.disconnect()
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("band", stateJson()))
+                }
+                "gesture" -> {
+                    val rawGesture = msg.optString("gesture")
+                    val repeat = msg.optInt("repeat", 1).coerceIn(1, 10)
+                    val g = VirtualGesture.of(rawGesture)
+                    if (g == null) {
+                        sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", "UNKNOWN_GESTURE: $rawGesture"))
+                        return
+                    }
+                    val res = virtualBand.sendGesture(g, repeat)
+                    if (res.isSuccess) {
+                        sendRpcResult(ws, requestId, res.getOrThrow().put("band", stateJson()))
+                    } else {
+                        sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", res.exceptionOrNull()?.message ?: "GESTURE_FAILED").put("band", stateJson()))
+                    }
+                }
+                else -> sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", "UNKNOWN_BAND_ACTION: $action"))
+            }
+        } catch (e: Exception) {
+            sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", e.message ?: "BAND_ERROR"))
+        }
+    }
+
+    private suspend fun handleGlassesControl(ws: WebSocket, requestId: String, msg: JSONObject) {
+        val action = msg.optString("action")
+        val audio = context.getSystemService(AudioManager::class.java)
+        val isDisplay = isDisplayBuild(connection.state.value.info?.build) ||
+            connection.state.value.info?.model.equals("greatwhite", ignoreCase = true)
+        try {
+            when (action) {
+                "volume_get" -> {
+                    val maxVol = (audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+                    val curVol = audio?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
+                    val btPct = (curVol * 100) / maxVol
+                    val devVol = connection.state.value.device?.volume?.percent?.toInt()
+                    val notifVol = glassesSettings.value("notification_volume")?.toIntOrNull()
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", true)
+                            .put("percent", devVol ?: btPct)
+                            .put("bluetoothMediaPercent", btPct)
+                            .put("notificationVolume", notifVol ?: JSONObject.NULL),
+                    )
+                }
+                "volume_set" -> {
+                    val pct = msg.optInt("percent", 50).coerceIn(0, 100)
+                    if (audio != null) {
+                        val maxVol = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                        val targetIdx = Math.round((pct / 100.0) * maxVol).toInt().coerceIn(0, maxVol)
+                        audio.setStreamVolume(AudioManager.STREAM_MUSIC, targetIdx, 0)
+                    }
+                    val wroteNotif = glassesSettings.write("notification_volume", pct.toString())
+                    val mcpRes = if (isDisplay && connection.state.value.link == LinkState.READY) {
+                        runCatching {
+                            assistant.callDisplayTool("setVolume", JSONObject().put("percent", pct), timeoutMs = 3_500L)
+                        }.getOrNull()
+                    } else null
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", true).put("percent", pct)
+                            .put("notificationUpdated", wroteNotif)
+                            .put("displayMcp", mcpRes?.text ?: JSONObject.NULL),
+                    )
+                }
+                "brightness_get" -> {
+                    val raw = glassesSettings.value("screen_brightness")?.toIntOrNull()
+                    val auto = glassesSettings.value("screen_brightness_mode")?.toBooleanStrictOrNull()
+                    val pct = raw?.let { ((it * 100) / 255).coerceIn(0, 100) }
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", true)
+                            .put("percent", pct ?: JSONObject.NULL)
+                            .put("raw255", raw ?: JSONObject.NULL)
+                            .put("auto", auto ?: JSONObject.NULL),
+                    )
+                }
+                "brightness_set" -> {
+                    val auto = if (msg.has("auto") && !msg.isNull("auto")) msg.optBoolean("auto") else null
+                    val pct = msg.optInt("percent", 60).coerceIn(1, 100)
+                    if (auto == true) {
+                        glassesSettings.write("screen_brightness_mode", "true")
+                        sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("auto", true))
+                    } else {
+                        glassesSettings.write("screen_brightness_mode", "false")
+                        val raw255 = ((pct * 255) / 100).coerceIn(1, 255)
+                        val wrote = glassesSettings.write("screen_brightness", raw255.toString())
+                        val mcpRes = if (isDisplay && connection.state.value.link == LinkState.READY) {
+                            runCatching {
+                                assistant.callDisplayTool("setDisplayBrightness", JSONObject().put("percent", pct), timeoutMs = 3_500L)
+                            }.getOrNull()
+                        } else null
+                        sendRpcResult(
+                            ws, requestId,
+                            JSONObject().put("ok", true).put("percent", pct).put("auto", false)
+                                .put("settingsUpdated", wrote)
+                                .put("displayMcp", mcpRes?.text ?: JSONObject.NULL),
+                        )
+                    }
+                }
+                "dnd_get" -> {
+                    val on = glassesSettings.value("sg_do_not_disturb") == "true"
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("enabled", on))
+                }
+                "dnd_set" -> {
+                    val on = msg.optBoolean("enabled", true)
+                    val wrote = glassesSettings.write("sg_do_not_disturb", on.toString())
+                    val mcpRes = if (isDisplay && connection.state.value.link == LinkState.READY) {
+                        runCatching {
+                            assistant.callDisplayTool("setDoNotDisturb", JSONObject().put("enabled", on), timeoutMs = 3_500L)
+                        }.getOrNull()
+                    } else null
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", true).put("enabled", on)
+                            .put("settingsUpdated", wrote)
+                            .put("displayMcp", mcpRes?.text ?: JSONObject.NULL),
+                    )
+                }
+                "timer_list" -> {
+                    val now = System.currentTimeMillis()
+                    val arr = JSONArray()
+                    for (t in timers.listActive(now)) {
+                        val remSec = t.fireAt?.let { ((it - now) / 1000L).coerceAtLeast(0L) }
+                        arr.put(
+                            JSONObject()
+                                .put("id", t.id)
+                                .put("type", t.type.name)
+                                .put("title", t.title)
+                                .put("durationSec", t.durationMs?.div(1000L) ?: JSONObject.NULL)
+                                .put("remainingSec", remSec ?: JSONObject.NULL)
+                                .put("fireAt", t.fireAt ?: JSONObject.NULL),
+                        )
+                    }
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("timers", arr))
+                }
+                "timer_create" -> {
+                    val sec = msg.optLong("durationSec", 60L).coerceIn(1L, 86_400L)
+                    val title = msg.optString("title", "")
+                    val tar = timers.createTimer(connection, sec, title)
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", true)
+                            .put("id", tar.id)
+                            .put("title", tar.title)
+                            .put("durationSec", sec)
+                            .put("fireAt", tar.fireAt ?: JSONObject.NULL),
+                    )
+                }
+                "timer_cancel" -> {
+                    val query = msg.optString("query", "")
+                    val removed = timers.cancelTimers(connection, query)
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("cancelledCount", removed))
+                }
+                "captions_status" -> {
+                    val st = captions.state.value
+                    val linesArr = JSONArray()
+                    for (line in st.lines.takeLast(20)) {
+                        linesArr.put(
+                            JSONObject()
+                                .put("id", line.id)
+                                .put("text", line.text)
+                                .put("source", line.source ?: JSONObject.NULL)
+                                .put("done", line.done)
+                                .put("time", line.time),
+                        )
+                    }
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", true)
+                            .put("phase", st.phase.name)
+                            .put("mode", st.mode.name)
+                            .put("lines", linesArr),
+                    )
+                }
+                "captions_start" -> {
+                    val mode = if (msg.optString("mode").equals("translation", ignoreCase = true)) {
+                        CaptionsMode.TRANSLATION
+                    } else {
+                        CaptionsMode.CAPTIONS
+                    }
+                    val selfLang = msg.optString("selfLang", "zh").ifBlank { "zh" }
+                    val otherLang = msg.optString("otherLang", "en").ifBlank { "en" }
+                    captions.start(mode, selfLang, otherLang)
+                    delay(400)
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", true)
+                            .put("phase", captions.state.value.phase.name)
+                            .put("mode", mode.name)
+                            .put("selfLang", selfLang)
+                            .put("otherLang", otherLang),
+                    )
+                }
+                "captions_stop" -> {
+                    captions.stop()
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("phase", captions.state.value.phase.name))
+                }
+                "display_navigate" -> {
+                    val dest = msg.optString("destination", "").trim()
+                    val mode = msg.optString("travelMode", "WALKING").uppercase(Locale.ROOT).let {
+                        if (it in setOf("WALKING", "DRIVING", "BICYCLING", "TRANSIT")) it else "WALKING"
+                    }
+                    var lat = msg.optDouble("latitude", Double.NaN)
+                    var lng = msg.optDouble("longitude", Double.NaN)
+                    var resolvedName = dest
+                    if (lat.isNaN() || lng.isNaN()) {
+                        if (dest.isEmpty()) {
+                            sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", "MISSING_DESTINATION"))
+                            return
+                        }
+                        val geocoded = geocodePlace(dest)
+                        if (geocoded != null) {
+                            lat = geocoded.first
+                            lng = geocoded.second
+                            resolvedName = geocoded.third
+                        } else {
+                            // Fallback: open map search directly on Display
+                            val mapRes = assistant.callDisplayTool("openMap", JSONObject().put("query", dest))
+                            sendRpcResult(
+                                ws, requestId,
+                                JSONObject().put("ok", !mapRes.isError)
+                                    .put("mode", "openMap_fallback")
+                                    .put("destination", dest)
+                                    .put("detail", mapRes.text),
+                            )
+                            return
+                        }
+                    }
+                    val args = JSONObject()
+                        .put("latitude", lat)
+                        .put("longitude", lng)
+                        .put("destinationName", resolvedName.ifBlank { "Destination" })
+                        .put("travelMode", mode)
+                    val res = assistant.callDisplayTool("navigateTo", args)
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", !res.isError)
+                            .put("destination", resolvedName)
+                            .put("latitude", lat)
+                            .put("longitude", lng)
+                            .put("travelMode", mode)
+                            .put("detail", res.text),
+                    )
+                }
+                "display_stop_navigation" -> {
+                    val res = assistant.callDisplayTool("stopNavigation")
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", !res.isError).put("detail", res.text))
+                }
+                "display_open_url" -> {
+                    val url = msg.optString("url").trim()
+                    val res = assistant.callDisplayTool("openUrl", JSONObject().put("url", url))
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", !res.isError).put("url", url).put("detail", res.text))
+                }
+                "display_open_map" -> {
+                    val query = msg.optString("query").trim()
+                    val res = assistant.callDisplayTool("openMap", JSONObject().put("query", query))
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", !res.isError).put("query", query).put("detail", res.text))
+                }
+                "display_start_app" -> {
+                    val pkg = msg.optString("packageName").trim()
+                    val res = assistant.callDisplayTool("startApp", JSONObject().put("packageName", pkg))
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", !res.isError).put("packageName", pkg).put("detail", res.text))
+                }
+                "display_mcp_list" -> {
+                    val tools = assistant.listDisplayTools()
+                    val arr = JSONArray()
+                    for ((name, desc) in tools) {
+                        arr.put(JSONObject().put("name", name).put("description", desc.help).put("schema", desc.schema))
+                    }
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("tools", arr))
+                }
+                "display_mcp_call" -> {
+                    val tool = msg.optString("tool").trim()
+                    val args = msg.optJSONObject("arguments") ?: JSONObject()
+                    val res = assistant.callDisplayTool(tool, args)
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", !res.isError).put("tool", tool).put("detail", res.text))
+                }
+                else -> sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", "UNKNOWN_GLASSES_ACTION: $action"))
+            }
+        } catch (e: Exception) {
+            sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", e.message ?: "GLASSES_CONTROL_ERROR"))
+        }
+    }
+
+    private suspend fun handlePhoneControl(ws: WebSocket, requestId: String, msg: JSONObject) {
+        val action = msg.optString("action", "status")
+        try {
+            when (action) {
+                "status" -> {
+                    val st = phoneLine.status()
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", !st.failed)
+                            .put("summary", st.text)
+                            .put("tailscaleIp", detectPhoneIp(tailscaleOnly = true) ?: JSONObject.NULL)
+                            .put("lanIp", detectPhoneIp(tailscaleOnly = false) ?: JSONObject.NULL),
+                    )
+                }
+                "location" -> {
+                    val locDone = phoneLine.location()
+                    val fix = phonePosition.fix() ?: runCatching { phonePosition.freshFix(5_000L) }.getOrNull()
+                    val out = JSONObject()
+                        .put("ok", !locDone.failed || fix != null)
+                        .put("summary", locDone.text)
+                    if (fix != null) {
+                        out.put("latitude", fix.latitude)
+                            .put("longitude", fix.longitude)
+                            .put("accuracyMeters", fix.accuracy.toDouble())
+                            .put("timestamp", fix.time)
+                    }
+                    sendRpcResult(ws, requestId, out)
+                }
+                "weather" -> {
+                    val place = msg.optString("place", "").trim()
+                    val days = msg.optInt("days", 3).coerceIn(1, 7)
+                    val res = phoneLine.weather(place, days)
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", !res.failed).put("summary", res.text))
+                }
+                "calendar" -> {
+                    val fromDays = msg.optInt("fromDays", 0).coerceIn(-7, 30)
+                    val days = msg.optInt("days", 1).coerceIn(1, 14)
+                    val res = phoneLine.calendar(fromDays, days)
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", !res.failed).put("summary", res.text))
+                }
+                "media_now_playing" -> {
+                    val np = phoneActions.nowPlaying()
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", np.unknown.isNullOrEmpty() || np.unknown == "nothing is playing")
+                            .put("app", np.app)
+                            .put("title", np.title)
+                            .put("artist", np.artist)
+                            .put("playing", np.playing)
+                            .put("note", np.unknown ?: ""),
+                    )
+                }
+                "media_control" -> {
+                    val raw = msg.optString("control", "pause").trim().uppercase(Locale.ROOT)
+                    val ctrl = MediaControl.entries.firstOrNull { it.name == raw } ?: when (raw) {
+                        "PLAY" -> MediaControl.RESUME
+                        "SKIP", "SKIP_NEXT" -> MediaControl.NEXT
+                        "PREV", "SKIP_PREVIOUS" -> MediaControl.PREVIOUS
+                        else -> null
+                    }
+                    if (ctrl == null) {
+                        sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", "UNKNOWN_MEDIA_CONTROL: $raw"))
+                        return
+                    }
+                    val done = phoneActions.control(ctrl)
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", done.failure == null)
+                            .put("app", done.app)
+                            .put("control", ctrl.name)
+                            .put("error", done.failure ?: JSONObject.NULL),
+                    )
+                }
+                "media_play" -> {
+                    val query = msg.optString("query", "").trim()
+                    val app = msg.optString("app", "").trim()
+                    val done = phoneActions.play(query, app)
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", done.failure == null)
+                            .put("app", done.app)
+                            .put("playing", done.playing)
+                            .put("opened", done.opened)
+                            .put("error", done.failure ?: JSONObject.NULL),
+                    )
+                }
+                "notifications_list" -> {
+                    val messenger = assistant.messaging
+                    if (messenger == null) {
+                        sendRpcResult(
+                            ws, requestId,
+                            JSONObject().put("ok", false)
+                                .put("error", "NOTIFICATION_LISTENER_OFF")
+                                .put("message", "手机通知读取服务未开启（请在系统通知使用权中允许 Visor）"),
+                        )
+                        return
+                    }
+                    val last = messenger.lastAnnounced()
+                    val arr = JSONArray()
+                    for (chat in messenger.chats()) {
+                        val linesArr = JSONArray()
+                        for (line in chat.lines) {
+                            linesArr.put(
+                                JSONObject()
+                                    .put("sender", line.sender)
+                                    .put("text", line.text)
+                                    .put("time", line.time),
+                            )
+                        }
+                        arr.put(
+                            JSONObject()
+                                .put("key", chat.conversation.key)
+                                .put("sender", chat.conversation.sender)
+                                .put("app", chat.conversation.app)
+                                .put("group", chat.group)
+                                .put("canReply", chat.canReply)
+                                .put("messages", linesArr),
+                        )
+                    }
+                    val lastJson = last?.let {
+                        JSONObject().put("key", it.key).put("sender", it.sender).put("app", it.app)
+                    } ?: JSONObject.NULL
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", true).put("chats", arr).put("lastAnnounced", lastJson),
+                    )
+                }
+                "notifications_reply" -> {
+                    val messenger = assistant.messaging
+                    if (messenger == null) {
+                        sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", "NOTIFICATION_LISTENER_OFF"))
+                        return
+                    }
+                    val target = msg.optString("target", "").trim()
+                    val text = msg.optString("text", "").trim()
+                    if (text.isEmpty()) {
+                        sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", "EMPTY_REPLY_TEXT"))
+                        return
+                    }
+                    val chats = messenger.chats()
+                    val chosen = when {
+                        target.isEmpty() -> messenger.lastAnnounced() ?: chats.firstOrNull { it.canReply }?.conversation
+                        else -> chats.firstOrNull {
+                            it.conversation.key == target ||
+                                it.conversation.sender.contains(target, ignoreCase = true) ||
+                                it.conversation.app.contains(target, ignoreCase = true)
+                        }?.conversation
+                    }
+                    if (chosen == null) {
+                        sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", "CONVERSATION_NOT_FOUND"))
+                        return
+                    }
+                    val err = messenger.reply(chosen, text)
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", err == null)
+                            .put("sender", chosen.sender)
+                            .put("app", chosen.app)
+                            .put("error", err ?: JSONObject.NULL),
+                    )
+                }
+                "calls_recent" -> {
+                    val count = msg.optInt("count", 10).coerceIn(1, 30)
+                    val missed = msg.optBoolean("missedOnly", false)
+                    val res = phoneLine.recentCalls(count, missed)
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", !res.failed).put("summary", res.text))
+                }
+                "call_place" -> {
+                    val who = msg.optString("who", "").trim()
+                    val kind = msg.optString("kind", "").trim()
+                    val whatsApp = msg.optBoolean("whatsApp", false)
+                    val res = phoneLine.call(who, kind, whatsApp)
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", !res.failed && !res.asked).put("asked", res.asked).put("summary", res.text))
+                }
+                "sms_send" -> {
+                    val who = msg.optString("who", "").trim()
+                    val kind = msg.optString("kind", "").trim()
+                    val text = msg.optString("message", "").trim()
+                    val res = phoneLine.text(who, kind, text)
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", !res.failed && !res.asked).put("asked", res.asked).put("summary", res.text))
+                }
+                "find_phone" -> {
+                    val stop = msg.optBoolean("stop", false)
+                    val res = phoneLine.findPhone(stop)
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", !res.failed).put("summary", res.text))
+                }
+                "directions" -> {
+                    val dest = msg.optString("destination", "").trim()
+                    val mode = msg.optString("mode", "walking").trim().lowercase(Locale.ROOT)
+                    val done = phoneActions.directions(dest, mode)
+                    sendRpcResult(
+                        ws, requestId,
+                        JSONObject().put("ok", done.failure == null)
+                            .put("app", done.app)
+                            .put("opened", done.opened)
+                            .put("error", done.failure ?: JSONObject.NULL),
+                    )
+                }
+                else -> sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", "UNKNOWN_PHONE_ACTION: $action"))
+            }
+        } catch (e: Exception) {
+            sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", e.message ?: "PHONE_CONTROL_ERROR"))
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun geocodePlace(query: String): Triple<Double, Double, String>? = withContext(Dispatchers.IO) {
+        if (Geocoder.isPresent()) {
+            val found = runCatching {
+                Geocoder(context, Locale.getDefault()).getFromLocationName(query, 1)?.firstOrNull()
+            }.getOrNull()
+            if (found != null) {
+                return@withContext Triple(found.latitude, found.longitude, found.featureName?.takeIf { it.isNotBlank() } ?: query)
+            }
+        }
+        val meteo = runCatching { OpenMeteo.place(query, Locale.getDefault().language) }.getOrNull()
+        if (meteo != null) Triple(meteo.latitude, meteo.longitude, meteo.name) else null
+    }
+
+    private fun detectPhoneIp(tailscaleOnly: Boolean): String? = runCatching {
+        val ifaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+        for (nif in ifaces) {
+            if (!nif.isUp || nif.isLoopback) continue
+            for (addr in nif.inetAddresses.toList()) {
+                if (addr !is Inet4Address || addr.isLoopbackAddress) continue
+                val ip = addr.hostAddress ?: continue
+                val b0 = addr.address[0].toInt() and 0xFF
+                val b1 = addr.address[1].toInt() and 0xFF
+                val isTailscale = b0 == 100 && b1 in 64..127
+                if (tailscaleOnly && isTailscale) return@runCatching ip
+                if (!tailscaleOnly && !isTailscale) return@runCatching ip
+            }
+        }
+        null
+    }.getOrNull()
 
     private fun imageBounds(jpeg: ByteArray): Pair<Int, Int> {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }

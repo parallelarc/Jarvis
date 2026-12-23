@@ -12,6 +12,7 @@ from jarvisd import (
     JarvisHubState,
     classify_fast_hardware_command,
     create_app,
+    needs_hd_photo_detail,
     needs_latest_photo_attach,
     needs_visual_precapture,
 )
@@ -272,6 +273,15 @@ class JarvisHubTests(unittest.TestCase):
         self.assertEqual(classify_fast_hardware_command("开始录视频"), "video_start")
         self.assertEqual(classify_fast_hardware_command("停止录像吧"), "video_stop")
         self.assertEqual(classify_fast_hardware_command("看看眼镜电量"), "battery")
+        self.assertEqual(classify_fast_hardware_command("帮我声音大一点"), "volume_up")
+        self.assertEqual(classify_fast_hardware_command("调小音量"), "volume_down")
+        self.assertEqual(classify_fast_hardware_command("开启勿扰模式"), "dnd_on")
+        self.assertEqual(classify_fast_hardware_command("暂停音乐"), "media_pause")
+        self.assertEqual(classify_fast_hardware_command("下一首"), "media_next")
+        self.assertEqual(classify_fast_hardware_command("关闭提词器"), "hud_close")
+        self.assertTrue(needs_hd_photo_detail("看看刚才拍的照片上面写的小字是什么"))
+        self.assertTrue(needs_hd_photo_detail("读一下屏幕上的报错代码"))
+        self.assertFalse(needs_hd_photo_detail("看看刚才拍的照片里有什么物体"))
         # Must NOT misclassify complex or visual-question utterances as pure shutter
         self.assertIsNone(classify_fast_hardware_command("帮我拍张照看看前面有什么"))
         self.assertIsNone(classify_fast_hardware_command("看看前端会话测试跑完没有"))
@@ -331,6 +341,79 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertTrue(res["ok"])
                 self.assertEqual(res["captureId"], "btn-cap-99")
                 self.assertEqual(res["captureMode"], "glasses_button_cached")
+
+    def test_glasses_band_and_phone_control_rpc_and_mcp_tools(self) -> None:
+        import asyncio
+        import threading
+        from unittest.mock import patch
+
+        import httpx
+        import mcp_glasses
+        import mcp_phone
+        import register_mcp
+
+        # Verify tool catalogs match actual MCPServer registered tools
+        glasses_registered = {t.name for t in asyncio.run(mcp_glasses.mcp.list_tools())}
+        phone_registered = {t.name for t in asyncio.run(mcp_phone.mcp.list_tools())}
+        self.assertEqual(set(register_mcp.GLASSES_TOOLS), glasses_registered)
+        self.assertEqual(set(register_mcp.PHONE_TOOLS), phone_registered)
+
+        state = JarvisHubState(
+            token="test-secret-token-1234567890",
+            speech=FakeSpeechEngine(),
+            codex=FakeCodexHub(),
+        )
+        app = create_app(state)
+        headers = {"Authorization": "Bearer test-secret-token-1234567890"}
+
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
+                ws.receive_json()
+
+                def responder() -> None:
+                    for _ in range(3):
+                        req = ws.receive_json()
+                        ws.send_json(
+                            {
+                                "type": "rpc.result",
+                                "requestId": req["requestId"],
+                                "ok": True,
+                                "echoType": req["type"],
+                                "echoAction": req.get("action"),
+                            }
+                        )
+
+                t = threading.Thread(target=responder, daemon=True)
+                t.start()
+                r1 = client.post("/internal/glasses/control", headers=headers, json={"action": "volume_set", "percent": 65}).json()
+                r2 = client.post("/internal/glasses/band", headers=headers, json={"action": "gesture", "gesture": "select"}).json()
+                r3 = client.post("/internal/phone/control", headers=headers, json={"action": "location"}).json()
+                t.join(timeout=3)
+                self.assertEqual((r1["ok"], r1["echoType"], r1["echoAction"]), (True, "glasses.control", "volume_set"))
+                self.assertEqual((r2["ok"], r2["echoType"], r2["echoAction"]), (True, "band.control", "gesture"))
+                self.assertEqual((r3["ok"], r3["echoType"], r3["echoAction"]), (True, "phone.control", "location"))
+
+        # Test mcp_phone tool execution over MockTransport
+        def mock_phone_handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(200, json={"ok": True, "action": body["action"], "latitude": 31.2304, "longitude": 121.4737})
+
+        transport = httpx.MockTransport(mock_phone_handler)
+        orig_client = httpx.AsyncClient
+
+        def fake_client(*args, **kwargs):
+            kwargs["transport"] = transport
+            return orig_client(*args, **kwargs)
+
+        async def call_phone_tool() -> None:
+            with patch("mcp_phone._headers", return_value={"Authorization": "Bearer test"}), patch(
+                "mcp_phone.httpx.AsyncClient", side_effect=fake_client
+            ):
+                loc = await mcp_phone.mcp.call_tool("phone_location", {})
+                blocks = loc.content if hasattr(loc, "content") else list(loc)
+                self.assertIn("31.2304", blocks[0].text)
+
+        asyncio.run(call_phone_tool())
 
 
 if __name__ == "__main__":

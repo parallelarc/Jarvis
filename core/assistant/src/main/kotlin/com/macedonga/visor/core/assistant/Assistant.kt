@@ -61,6 +61,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -569,6 +571,17 @@ class Assistant(
     @Volatile
     private var typed: Typed? = null
 
+    private val bridgeActive = MutableStateFlow(false)
+    private val silentMcpMutex = Mutex()
+
+    @Volatile
+    private var silentTurnWaiter: CompletableDeferred<Pair<Link, String>>? = null
+
+    /** Keep svc15 registered so JarvisBridge can use Display's on-device MCP (ev311) and Bluetooth capture (ev73). */
+    fun setBridgeActive(active: Boolean) {
+        bridgeActive.value = active
+    }
+
     init {
         // The assistant's photo comes over airship, in a namespace the media import refuses.
         airship.extras += object : ExtraFiles {
@@ -603,16 +616,17 @@ class Assistant(
             combine(
                 connection.state.map { it.link == LinkState.READY }.distinctUntilChanged(),
                 store.config.map { it.enabled }.distinctUntilChanged(),
-            ) { ready, enabled -> ready to enabled }.collectLatest { (ready, enabled) ->
+                bridgeActive,
+            ) { ready, enabled, bridge -> ready to (enabled || bridge) }.distinctUntilChanged().collectLatest { (ready, active) ->
                 dropLink()
                 // A pause is the Live view's move to Wi-Fi, which Live AI's own camera causes.
                 if (!ready && !connection.paused) liveAi.end("the glasses disconnected")
                 _phase.value = when {
-                    !enabled -> AssistantPhase.OFF
+                    !active -> AssistantPhase.OFF
                     !ready -> AssistantPhase.WAITING
                     else -> AssistantPhase.REGISTERING
                 }
-                if (ready && enabled) connection.submit { mux -> scope.launch { bringUp(mux) } }
+                if (ready && active) connection.submit { mux -> scope.launch { bringUp(mux) } }
             }
         }
         scope.launch { camera.frames.collect { if (it) liveAi.onFirstFrame() } }
@@ -1035,6 +1049,11 @@ class Assistant(
         val interaction = f[1].asText()
         val words = f[2].asText().trim()
         if (interaction.isEmpty() || words.isEmpty() || !l.claimed.add(interaction)) return
+        if (plain(words) == plain(JARVIS_SILENT_QUERY)) {
+            l.written.add(interaction)
+            silentTurnWaiter?.complete(l to interaction)
+            return
+        }
         val turn = claimTyped(l, interaction, words)
         if (turn == null) l.fresh.add(interaction)
         l.written.add(interaction)
@@ -2220,6 +2239,90 @@ class Assistant(
         return id
     }
 
+    /**
+     * Open a silent background text-query interaction on Meta Ray-Ban Display so we can run on-device MCP (`ev311`)
+     * or fast Bluetooth image capture (`ev73`) and close the turn without speaking or showing a card.
+     */
+    private suspend fun <T> withDisplayTurn(openWaitMs: Long = 3_500L, block: suspend (Link, String) -> T): T? =
+        silentMcpMutex.withLock {
+            val l = link ?: return@withLock null
+            if (!display() || l.m0 == null || l.s0 == null) return@withLock null
+            val waiter = CompletableDeferred<Pair<Link, String>>()
+            silentTurnWaiter = waiter
+            var opened: Pair<Link, String>? = null
+            try {
+                connection.submit { it.sendOnService(SVC_STATUS, SnApp.MT_SNINTENT, textQueryIntent(JARVIS_SILENT_QUERY)) }
+                opened = withTimeoutOrNull(openWaitMs) { waiter.await() } ?: return@withLock null
+                block(opened.first, opened.second)
+            } finally {
+                if (silentTurnWaiter === waiter) silentTurnWaiter = null
+                opened?.let { (tl, interaction) ->
+                    withContext(NonCancellable) {
+                        runCatching {
+                            speakOnGlasses(tl, interaction, JARVIS_SILENT_QUERY, "", listen = false)
+                            setPhase(tl, AssistantPhase.LISTENING)
+                        }
+                    }
+                }
+            }
+        }
+
+    /** List the Display's on-device MCP tools (`ev311 tools/list`), opening a silent turn only if direct `l.m0` needs one. */
+    suspend fun listDisplayTools(timeoutMs: Long = 4_500L): Map<String, ToolDescription> {
+        val l = link ?: return emptyMap()
+        if (!display() || l.m0 == null) return emptyMap()
+        val direct = mcp(l, "tools/list", JSONObject(), 1_200L)?.let(::toolDescriptions).orEmpty()
+        if (direct.isNotEmpty()) {
+            l.described.putAll(direct)
+            return l.described.toMap()
+        }
+        val viaTurn = withDisplayTurn { tl, _ ->
+            mcp(tl, "tools/list", JSONObject(), timeoutMs)?.let(::toolDescriptions).orEmpty()
+        }.orEmpty()
+        if (viaTurn.isNotEmpty()) l.described.putAll(viaTurn)
+        return l.described.toMap()
+    }
+
+    /**
+     * Call one of the Display's built-in on-device MCP tools (`setVolume`, `setDisplayBrightness`, `setDoNotDisturb`,
+     * `camera_capture`, `openUrl`, `openMap`, `navigateTo`, `stopNavigation`, `startApp`, etc.).
+     */
+    suspend fun callDisplayTool(methodOrFull: String, arguments: JSONObject = JSONObject(), timeoutMs: Long = 6_000L): ToolResult {
+        val l = link ?: return ToolResult("glasses assistant link not ready", true)
+        if (!display() || l.m0 == null) return ToolResult("not a connected Display", true)
+        fun resolveName(target: String): String {
+            if (l.described.containsKey(target)) return target
+            return l.described.keys.firstOrNull { it.substringAfterLast('.') == target } ?: target
+        }
+        val initialName = resolveName(methodOrFull)
+        val directJson = mcp(l, "tools/call", JSONObject().put("name", initialName).put("arguments", arguments), 1_200L)
+        if (directJson != null) return glassesResult(directJson)
+
+        val turnJson = withDisplayTurn { tl, _ ->
+            if (tl.described.isEmpty()) {
+                mcp(tl, "tools/list", JSONObject(), 2_000L)?.let(::toolDescriptions)?.let(tl.described::putAll)
+            }
+            val fullName = tl.described.keys.firstOrNull { it == methodOrFull || it.substringAfterLast('.') == methodOrFull } ?: methodOrFull
+            mcp(tl, "tools/call", JSONObject().put("name", fullName).put("arguments", arguments), timeoutMs)
+        }
+        return turnJson?.let(::glassesResult) ?: ToolResult("no MCP answer from Display", true)
+    }
+
+    /**
+     * Capture a photo over pure Bluetooth (`ev73 RemoteImageCaptureRequest` -> `svc53` / `airship`) without Wi-Fi Direct!
+     */
+    suspend fun capturePhotoOverBluetooth(timeoutMs: Long = 5_500L): ByteArray? {
+        val l = link ?: return null
+        if (l.m0 == null) return null
+        if (display()) {
+            return withDisplayTurn { tl, interaction ->
+                withTimeoutOrNull(timeoutMs) { photo(tl, interaction, Visual.NONE) }
+            }
+        }
+        val fakeId = UUID.randomUUID().toString()
+        return withTimeoutOrNull(timeoutMs) { photo(l, fakeId, Visual.NONE) }
+    }
+
     private fun liveAiNote(): String = LIVE_AI_NOTE + if (liveAiDetailed()) LIVE_AI_DETAILED else LIVE_AI_BRIEF
 
     /** [id]'s question again, with the model and settings as they are now; the new answer replaces the old one. */
@@ -2531,3 +2634,5 @@ private const val LIVE_AI_NOTE =
 private const val LIVE_AI_BRIEF = " Answer briefly and naturally; speak only about what matters to the question."
 
 private const val LIVE_AI_DETAILED = " The wearer asked for detailed answers: explain fully, with the details you can see, still in speech."
+
+private const val JARVIS_SILENT_QUERY = "jarvis internal control"

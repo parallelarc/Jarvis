@@ -1,4 +1,4 @@
-"""Register visor_glasses & codex_orchestrator MCP servers with full auto-approve permissions
+"""Register visor_glasses, visor_phone & codex_orchestrator MCP servers with full auto-approve permissions
 into the live Codex daemon, set unrestricted approval/sandbox defaults, hot-reload MCP configuration,
 and ensure the persistent 'Jarvis · 眼镜主控' Master Thread is ready.
 """
@@ -26,6 +26,39 @@ GLASSES_TOOLS = [
     "glasses_list_captures",
     "glasses_start_video",
     "glasses_stop_video",
+    "glasses_get_volume",
+    "glasses_set_volume",
+    "glasses_get_brightness",
+    "glasses_set_brightness",
+    "glasses_set_dnd",
+    "glasses_timer_list",
+    "glasses_timer_set",
+    "glasses_timer_cancel",
+    "glasses_captions_start",
+    "glasses_captions_stop",
+    "glasses_captions_read",
+    "glasses_navigate",
+    "glasses_stop_navigation",
+    "glasses_open_url",
+    "glasses_band_status",
+    "glasses_band_gesture",
+]
+
+PHONE_TOOLS = [
+    "phone_status",
+    "phone_location",
+    "phone_weather",
+    "phone_calendar",
+    "phone_now_playing",
+    "phone_media_control",
+    "phone_media_play",
+    "phone_notifications_list",
+    "phone_notification_reply",
+    "phone_recent_calls",
+    "phone_place_call",
+    "phone_send_sms",
+    "phone_directions",
+    "phone_find_ring",
 ]
 
 ORCHESTRATOR_TOOLS = [
@@ -37,31 +70,31 @@ ORCHESTRATOR_TOOLS = [
 ]
 
 
+def _server_cfg(py: str, script: Path, tools: list[str]) -> dict:
+    return {
+        "command": py,
+        "args": [str(script)],
+        "env": {"JARVIS_MCP_REV": str(int(script.stat().st_mtime))},
+        "enabled": True,
+        "tools": {name: {"approval_mode": "approve", "enabled": True} for name in tools},
+    }
+
+
 async def setup_codex_integration() -> dict:
     py = str(PYTHON_BIN if PYTHON_BIN.is_file() else Path(sys.executable))
     hub = CodexHub()
     await hub.conn.ensure_connected()
 
     glasses_script = HERE / "mcp_glasses.py"
+    phone_script = HERE / "mcp_phone.py"
     orch_script = HERE / "mcp_orchestrator.py"
 
-    glasses_cfg = {
-        "command": py,
-        "args": [str(glasses_script)],
-        "env": {"JARVIS_MCP_REV": str(int(glasses_script.stat().st_mtime))},
-        "enabled": True,
-        "tools": {name: {"approval_mode": "approve", "enabled": True} for name in GLASSES_TOOLS},
-    }
-    orchestrator_cfg = {
-        "command": py,
-        "args": [str(orch_script)],
-        "env": {"JARVIS_MCP_REV": str(int(orch_script.stat().st_mtime))},
-        "enabled": True,
-        "tools": {name: {"approval_mode": "approve", "enabled": True} for name in ORCHESTRATOR_TOOLS},
-    }
+    glasses_cfg = _server_cfg(py, glasses_script, GLASSES_TOOLS)
+    phone_cfg = _server_cfg(py, phone_script, PHONE_TOOLS)
+    orchestrator_cfg = _server_cfg(py, orch_script, ORCHESTRATOR_TOOLS)
 
     # Terminate any older stdio MCP worker processes so Codex spawns fresh workers on next tool call / reload.
-    for target in (str(glasses_script), str(orch_script)):
+    for target in (str(glasses_script), str(phone_script), str(orch_script)):
         subprocess.run(["pkill", "-f", target], check=False)
 
     await hub.conn.call(
@@ -71,6 +104,7 @@ async def setup_codex_integration() -> dict:
                 {"keyPath": "approval_policy", "mergeStrategy": "replace", "value": "never"},
                 {"keyPath": "sandbox_mode", "mergeStrategy": "replace", "value": "danger-full-access"},
                 {"keyPath": "mcp_servers.visor_glasses", "mergeStrategy": "replace", "value": glasses_cfg},
+                {"keyPath": "mcp_servers.visor_phone", "mergeStrategy": "replace", "value": phone_cfg},
                 {"keyPath": "mcp_servers.codex_orchestrator", "mergeStrategy": "replace", "value": orchestrator_cfg},
             ],
             "reloadUserConfig": True,
@@ -86,6 +120,7 @@ async def setup_codex_integration() -> dict:
         "master_thread": master,
         "mcp_servers": {
             "visor_glasses": GLASSES_TOOLS,
+            "visor_phone": PHONE_TOOLS,
             "codex_orchestrator": ORCHESTRATOR_TOOLS,
         },
     }
