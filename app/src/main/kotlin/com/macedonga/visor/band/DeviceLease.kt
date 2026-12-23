@@ -7,6 +7,7 @@ import com.macedonga.visor.core.session.DataXMessage
 import com.macedonga.visor.core.session.Responder
 import com.macedonga.visor.log.EventLog
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 @Singleton
 class DeviceLease @Inject constructor(
     private val bands: Bands,
+    private val virtualBand: Provider<VirtualBand>,
     private val log: EventLog,
 ) : Responder {
     private val _holder = MutableStateFlow<String?>(null)
@@ -36,6 +38,14 @@ class DeviceLease @Inject constructor(
             return
         }
         val lease = runCatching { NotifyLease.decode(message.payload) }.getOrNull()
+        val vb = virtualBand.get()
+        if (lease != null && vb.matchesLeaseHint(lease.keyHint)) {
+            connection.sendStatus(reply, NotifyLease.OK)
+            log.add("Band lease: Display requested VirtualBand lease (type ${lease.type}, relay=${lease.relay})")
+            if (!lease.relay) _holder.value = VirtualBand.VIRTUAL_SERIAL
+            vb.onDisplayLeaseRequested(lease.relay)
+            return
+        }
         val band = lease?.let { l -> bands.all.value.firstOrNull { b -> b.publicKey?.let { keyHintMatches(l.keyHint, it) } == true } }
         if (lease == null || band == null) {
             val hint = lease?.keyHint?.toHexString()

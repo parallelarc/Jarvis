@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -48,7 +49,7 @@ fun JarvisHomeCard(bridge: JarvisBridge, glassesReady: Boolean, modifier: Modifi
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
-    var showBandPad by remember { mutableStateOf(false) }
+    var showBandPad by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(bridge) { bridge.ensureStarted() }
 
@@ -125,49 +126,58 @@ fun JarvisHomeCard(bridge: JarvisBridge, glassesReady: Boolean, modifier: Modifi
             Footnote("Jarvis · ${st.lastAnswerSummary.replace('\n', ' ')}")
         }
 
-        if (glassesReady) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionPill(
-                    text = if (showBandPad) "收起虚拟手环" else if (vb.ready) "虚拟手环 · 已就绪" else "虚拟手环遥控",
-                    onClick = {
-                        haptics.tick(0.5f, touch = true)
-                        showBandPad = !showBandPad
-                        if (showBandPad && !vb.ready) {
-                            scope.launch { bridge.connectVirtualBand() }
-                        }
-                    },
-                    quiet = !vb.ready,
-                )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionPill(
+                text = when {
+                    showBandPad -> "收起虚拟手环"
+                    vb.ready -> "虚拟手环 · 已连接"
+                    else -> "虚拟手环遥控"
+                },
+                onClick = {
+                    haptics.tick(0.5f, touch = true)
+                    val nextOpen = !showBandPad
+                    showBandPad = nextOpen
+                    if (nextOpen && glassesReady && !vb.ready) {
+                        scope.launch { bridge.connectVirtualBand() }
+                    }
+                },
+                quiet = !vb.ready,
+            )
+        }
+        if (showBandPad) {
+            fun tapGesture(g: VirtualGesture) {
+                if (!glassesReady) return
+                haptics.tick(0.7f, touch = true)
+                scope.launch { bridge.triggerVirtualGesture(g) }
             }
-            if (showBandPad) {
-                fun tapGesture(g: VirtualGesture) {
-                    haptics.tick(0.7f, touch = true)
-                    scope.launch { bridge.triggerVirtualGesture(g) }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionPill("唤醒/休眠", { tapGesture(VirtualGesture.WAKE) }, enabled = glassesReady, quiet = true)
+                    ActionPill("▲ 上滑", { tapGesture(VirtualGesture.SCROLL_UP) }, enabled = glassesReady, quiet = true)
+                    ActionPill("应用抽屉", { tapGesture(VirtualGesture.APPS) }, enabled = glassesReady, quiet = true)
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ActionPill("唤醒/休眠", { tapGesture(VirtualGesture.WAKE) }, quiet = true)
-                        ActionPill("▲ 上滑", { tapGesture(VirtualGesture.SCROLL_UP) }, quiet = true)
-                        ActionPill("应用抽屉", { tapGesture(VirtualGesture.APPS) }, quiet = true)
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ActionPill("◀ 左滑", { tapGesture(VirtualGesture.SCROLL_LEFT) }, quiet = true)
-                        ActionPill("● 确认", { tapGesture(VirtualGesture.SELECT) }, quiet = false)
-                        ActionPill("右滑 ▶", { tapGesture(VirtualGesture.SCROLL_RIGHT) }, quiet = true)
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ActionPill("↩ 返回", { tapGesture(VirtualGesture.BACK) }, quiet = true)
-                        ActionPill("▼ 下滑", { tapGesture(VirtualGesture.SCROLL_DOWN) }, quiet = true)
-                        ActionPill(
-                            text = if (vb.ready) "已握手(${vb.ackCount})" else "重连手环",
-                            onClick = { scope.launch { bridge.connectVirtualBand() } },
-                            quiet = true,
-                        )
-                    }
-                    if (vb.lastNote.isNotBlank()) {
-                        Footnote("虚拟手环 · ${vb.lastNote}")
-                    }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionPill("◀ 左滑", { tapGesture(VirtualGesture.SCROLL_LEFT) }, enabled = glassesReady, quiet = true)
+                    ActionPill("● 确认", { tapGesture(VirtualGesture.SELECT) }, enabled = glassesReady, quiet = false)
+                    ActionPill("右滑 ▶", { tapGesture(VirtualGesture.SCROLL_RIGHT) }, enabled = glassesReady, quiet = true)
                 }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionPill("↩ 返回", { tapGesture(VirtualGesture.BACK) }, enabled = glassesReady, quiet = true)
+                    ActionPill("▼ 下滑", { tapGesture(VirtualGesture.SCROLL_DOWN) }, enabled = glassesReady, quiet = true)
+                    ActionPill(
+                        text = if (vb.ready) "已连接(${vb.ackCount})" else "连接手环",
+                        onClick = { if (glassesReady) scope.launch { bridge.connectVirtualBand() } },
+                        enabled = glassesReady,
+                        quiet = true,
+                    )
+                }
+                val bandTip = when {
+                    !glassesReady -> "等待眼镜蓝牙就绪…"
+                    vb.lastNote.isNotBlank() -> vb.lastNote
+                    vb.ready -> "虚拟手环在线，可点按操控镜片 HUD"
+                    else -> "戴上眼镜后点击「连接手环」激活 HUD 控制"
+                }
+                Footnote("虚拟手环 · $bandTip")
             }
         }
     }

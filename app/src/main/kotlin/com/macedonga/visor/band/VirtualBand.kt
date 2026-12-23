@@ -2,6 +2,7 @@ package com.macedonga.visor.band
 
 import android.content.Context
 import android.util.Base64
+import android.util.Log
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesLink
 import com.macedonga.visor.core.connection.isDisplayBuild
@@ -11,12 +12,17 @@ import com.macedonga.visor.core.identity.ConstellationTrustExchange
 import com.macedonga.visor.core.identity.IdentityStore
 import com.macedonga.visor.core.identity.KeystoreSealer
 import com.macedonga.visor.core.identity.keyHint
+import com.macedonga.visor.core.identity.keyHintMatches
 import com.macedonga.visor.core.protocol.Band
 import com.macedonga.visor.core.protocol.BtPeer
 import com.macedonga.visor.core.protocol.CamControl
 import com.macedonga.visor.core.protocol.Ecdh
 import com.macedonga.visor.core.protocol.FrameType
 import com.macedonga.visor.core.protocol.Framing
+import com.macedonga.visor.core.protocol.HandshakeBinding
+import com.macedonga.visor.core.protocol.IdentityMsgType
+import com.macedonga.visor.core.protocol.IdentityStatus
+import com.macedonga.visor.core.protocol.RESIGN_PROVISIONING_CAPABILITIES
 import com.macedonga.visor.core.protocol.ServiceId
 import com.macedonga.visor.core.protocol.StreamCommand
 import com.macedonga.visor.core.protocol.Wire
@@ -29,6 +35,8 @@ import com.macedonga.visor.core.session.ProtocolError
 import com.macedonga.visor.core.session.Responder
 import com.macedonga.visor.core.session.SecureLink
 import com.macedonga.visor.core.session.SessionCommand
+import com.macedonga.visor.core.session.TrustExchange
+import com.macedonga.visor.core.session.TrustResult
 import com.macedonga.visor.core.transport.Transport
 import com.macedonga.visor.core.transport.TransportClosedException
 import com.macedonga.visor.dat.ManifestSync
@@ -37,12 +45,16 @@ import com.macedonga.visor.dat.ToolkitPair
 import com.macedonga.visor.dat.ToolkitStore
 import com.macedonga.visor.log.EventLog
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.math.BigInteger
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.SecureRandom
+import java.security.Signature
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,7 +64,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -113,11 +127,12 @@ data class VirtualBandState(
 /**
  * Software Virtual Neural Band (`BAND_PRODUCT = 1537`) running in-memory over AirShield sub-stream 1.
  *
- * Replaces a broken or absent physical Neural Band on Meta Ray-Ban Display:
- * 1. Signs a virtual band ECDSA P-256 keypair into the Display's ConstellationManifest (`svc10`).
- * 2. Directs the Display's Context Awareness Manager (`svc151 SCOPE_RELAY`) to reach the band over sub-stream 1.
- * 3. Runs a full AirShield + ConstellationTrust (`svc79`) session and answers `svc52822` (`WIRELESS_INPUT`) RPCs.
- * 4. Injects `EmgImu$GestureEvent` packets (`WAKE`, `APPS`, `SELECT`, `BACK`, `SCROLL_*`, `ASSISTANT`) in <10 ms.
+ * Key stability guarantees:
+ * - Coordinates with [DeviceLease] (`svc150`) so Display receives `NotifyLease.OK` before sub-stream 1 opens.
+ * - Never enters an infinite `GlassesSession.supervise()` retry loop on a closed sub-stream (which previously caused
+ *   `"sub-stream closed"` flicker and disturbed the outer RFCOMM Bluetooth connection).
+ * - Uses [SmartBandTrustExchange] to answer whichever trust service (`svc36` device trust or `svc79` constellation trust)
+ *   the Display initiates on sub-stream 1.
  */
 @Singleton
 class VirtualBand @Inject constructor(
@@ -134,16 +149,36 @@ class VirtualBand @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
 
-    private val _state = MutableStateFlow(VirtualBandState(enabled = prefs.getBoolean("enabled", false)))
+    private val _state = MutableStateFlow(VirtualBandState(enabled = false))
     val state: StateFlow<VirtualBandState> = _state.asStateFlow()
 
     private val gestureSeq = AtomicInteger(1)
     @Volatile private var session: GlassesSession? = null
     @Volatile private var sessionJob: Job? = null
+    @Volatile private var activePair: ToolkitPair? = null
+    @Volatile private var leaseSignal: CompletableDeferred<Boolean>? = null
     @Volatile private var bandReplyChannel: Int? = null
     @Volatile private var rpcHighByte: Int = 0x0300
 
     private val keyPair: Pair<PrivateKey, ByteArray> by lazy { loadOrCreateKey() }
+
+    init {
+        // Cleanly tear down virtual band sub-stream whenever outer glasses Bluetooth link drops, never touching RFCOMM.
+        scope.launch {
+            connection.state.map { it.link == LinkState.READY }.distinctUntilChanged().collect { up ->
+                if (!up && session != null) {
+                    tearDownSession()
+                    _state.update {
+                        it.copy(
+                            linkState = LinkState.DISCONNECTED,
+                            gesturesSubscribed = false,
+                            lastNote = if (it.enabled) "眼镜蓝牙断开，等待重连" else "",
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     private fun loadOrCreateKey(): Pair<PrivateKey, ByteArray> {
         val privB64 = prefs.getString("priv_sealed", null)
@@ -161,10 +196,24 @@ class VirtualBand @Inject constructor(
         return fresh.privateKey to fresh.publicKey64
     }
 
-    /** Ensure the virtual band key is listed in the Display's ConstellationManifest and open sub-stream 1. */
+    /** Called by [DeviceLease] (`svc150`) to verify whether [hint] refers to our virtual Neural Band. */
+    fun matchesLeaseHint(hint: ByteArray): Boolean = keyHintMatches(hint, keyPair.second)
+
+    /** Called by [DeviceLease] right after answering `NotifyLease.OK` to the Display. */
+    fun onDisplayLeaseRequested(isRelay: Boolean) {
+        logBoth("Display 发起 svc150 手环租约请求 (relay=$isRelay)")
+        leaseSignal?.complete(isRelay)
+        val pair = activePair
+        if (isRelay && pair != null && !_state.value.ready && session == null) {
+            scope.launch { mutex.withLock { if (!_state.value.ready) openSingleAttempt(pair) } }
+        }
+    }
+
+    /** Ensure the virtual band key is listed in the Display's ConstellationManifest and perform one clean sub-stream handshake. */
     suspend fun connect(): Result<VirtualBandState> = mutex.withLock {
         val gs = connection.state.value
         if (gs.link != LinkState.READY) {
+            note("请先展开并戴上眼镜，等待蓝牙连接就绪")
             return@withLock Result.failure(IllegalStateException("眼镜蓝牙未连接"))
         }
         val build = gs.info?.build.orEmpty()
@@ -175,35 +224,127 @@ class VirtualBand @Inject constructor(
             return@withLock Result.success(_state.value)
         }
 
-        val serial = gs.info?.serial ?: connection.pair.value ?: return@withLock Result.failure(IllegalStateException("未读取到眼镜序列号"))
-        val address = (gs.target?.link as? GlassesLink.Bluetooth)?.address ?: return@withLock Result.failure(IllegalStateException("未读取到眼镜蓝牙地址"))
+        val serial = gs.info?.serial ?: connection.pair.value
+            ?: return@withLock Result.failure(IllegalStateException("未读取到眼镜序列号"))
+        val address = (gs.target?.link as? GlassesLink.Bluetooth)?.address
+            ?: return@withLock Result.failure(IllegalStateException("未读取到眼镜蓝牙地址"))
 
+        _state.update { it.copy(enabled = true, linkState = LinkState.CONNECTING, lastNote = "正在同步虚拟手环信任清单…") }
         val pair = ensureInManifest(serial, address, build).getOrElse { err ->
             note("清单签名失败: ${err.message}")
+            _state.update { it.copy(linkState = LinkState.DISCONNECTED) }
             return@withLock Result.failure(err)
         }
+        activePair = pair
+        _state.update { it.copy(manifestInstalled = true, lastNote = "正在请求眼镜接入虚拟手环…") }
 
-        prefs.edit().putBoolean("enabled", true).apply()
-        _state.update { it.copy(enabled = true, manifestInstalled = true, linkState = LinkState.CONNECTING, lastNote = "正在握手虚拟手环…") }
+        val leaseWaiter = CompletableDeferred<Boolean>().also { leaseSignal = it }
+        val (_, vPub) = keyPair
+        val hint = keyHint(vPub)
+        val virtualBleAddr = Wire.fieldVarint(1, 1L) +
+            Wire.fieldBytes(2, byteArrayOf(0x01, 0x00, 0x4D, 0xBA.toByte(), 0x5E, 0xFA.toByte()))
 
-        startSubstreamSession(pair)
-
-        val ready = withTimeoutOrNull(12_000L) {
-            _state.first { it.linkState == LinkState.READY }
+        // Ask Display's Context Awareness Manager (svc151) to request a RELAY lease for our virtual band
+        connection.submit { mux ->
+            mux.sendOnService(BtPeer.SERVICE, BtPeer.SET_PREFERRED_LINK, BtPeer.setPreferredLink(BtPeer.LINK_RELAY, virtualBleAddr, hint))
+            mux.sendOnService(CamControl.SERVICE, CamControl.OVERRIDE_RULE, CamControl.bandRule(hint, CamControl.SCOPE_RELAY, onBody = false))
+            mux.sendOnService(CamControl.SERVICE, CamControl.OVERRIDE_RULE, CamControl.bandRule(hint, CamControl.SCOPE_RELAY, onBody = true))
         }
-        return@withLock if (ready != null) {
-            note("虚拟手环已就绪")
+
+        // Give Display up to 2.5s to request svc150 NotifyLease first (as in Meta's relay flow)
+        val gotLease = withTimeoutOrNull(2_500L) { leaseWaiter.await() }
+        if (leaseSignal === leaseWaiter) leaseSignal = null
+        logBoth("svc150 lease wait ended: gotLease=$gotLease")
+
+        val ok = openSingleAttempt(pair)
+        return@withLock if (ok) {
+            note("虚拟手环已连接就绪")
             Result.success(_state.value)
         } else {
-            note("等待眼镜接入虚拟手环子流（请确认眼镜处于佩戴状态）")
+            val mount = connection.state.value.device?.mount
+            val tip = if (mount != "DON") "请将眼镜戴到头上（佩戴传感器激活后眼镜才会连接手环），再点重连" else "眼镜暂未响应子流握手（佩戴状态下点击重连即可）"
+            note(tip)
             Result.success(_state.value)
         }
     }
 
-    suspend fun disconnect() = mutex.withLock {
-        prefs.edit().putBoolean("enabled", false).apply()
+    /** Run at most ONE clean sub-stream 1 handshake attempt; on failure or close, tear down immediately (zero retry storm!). */
+    private suspend fun openSingleAttempt(pair: ToolkitPair): Boolean {
         tearDownSession()
-        _state.update { it.copy(enabled = false, linkState = LinkState.DISCONNECTED, gesturesSubscribed = false, lastNote = "虚拟手环已断开") }
+        val displayLink = connection.link ?: return false
+        val (vPriv, vPub) = keyPair
+
+        val transport = SubstreamOneTransport(displayLink) { msg -> logBoth(msg) }
+        val trust = SmartBandTrustExchange(vPriv, vPub, pair.version, pair.salt) { msg -> logBoth(msg) }
+        val opened = GlassesSession(transport = transport, trust = trust)
+
+        val manifestResponder = Responder { message, mux ->
+            if (message.info.messageType == ConstellationManifest.GET_VERSION) {
+                val reply = DataXConnection.mirror(message.info.channelId)
+                val body = Wire.fieldVarint(1, pair.version) + Wire.fieldBytes(2, pair.salt)
+                mux.send(reply, body, messageType = ConstellationManifest.VERSION_INFO)
+            }
+        }
+        opened.addResponder(ConstellationManifest.SERVICE, manifestResponder)
+        opened.addResponder(102, manifestResponder)
+        opened.addResponder(ServiceId.WIRELESS_INPUT.value) { message, mux ->
+            handleBandRpc(message, mux)
+        }
+
+        val outcome = CompletableDeferred<Boolean>()
+        session = opened
+        sessionJob = scope.launch {
+            opened.events.collect { ev ->
+                when (ev) {
+                    is LinkStateChanged -> {
+                        logBoth("state -> ${ev.state} ${ev.reason.orEmpty()}")
+                        when (ev.state) {
+                            LinkState.READY -> {
+                                _state.update { it.copy(linkState = LinkState.READY, lastNote = "虚拟手环已连接") }
+                                outcome.complete(true)
+                            }
+                            LinkState.LOST, LinkState.DISCONNECTED -> {
+                                val wasReady = _state.value.linkState == LinkState.READY
+                                _state.update {
+                                    it.copy(
+                                        linkState = LinkState.DISCONNECTED,
+                                        gesturesSubscribed = false,
+                                    )
+                                }
+                                outcome.complete(false)
+                                // CRITICAL: stop GlassesSession immediately so supervise() NEVER loops on outerLink!
+                                launch {
+                                    tearDownSession()
+                                    if (wasReady) note("虚拟手环连接已断开，点击可重新连接")
+                                }
+                            }
+                            else -> _state.update { it.copy(linkState = ev.state) }
+                        }
+                    }
+                    is ProtocolError -> logBoth("protocol: ${ev.detail}")
+                    else -> Unit
+                }
+            }
+        }
+        opened.start(scope)
+        val succeeded = withTimeoutOrNull(7_000L) { outcome.await() } == true
+        if (!succeeded) {
+            tearDownSession()
+            _state.update { it.copy(linkState = LinkState.DISCONNECTED, gesturesSubscribed = false) }
+        }
+        return succeeded
+    }
+
+    suspend fun disconnect() = mutex.withLock {
+        tearDownSession()
+        _state.update {
+            it.copy(
+                enabled = false,
+                linkState = LinkState.DISCONNECTED,
+                gesturesSubscribed = false,
+                lastNote = "虚拟手环已关闭",
+            )
+        }
     }
 
     /** Inject a single gesture (or sequence) into the Display over `svc52822`. */
@@ -214,7 +355,7 @@ class VirtualBand @Inject constructor(
         }
         val activeSession = session
         if (activeSession == null || !_state.value.ready) {
-            return Result.failure(IllegalStateException("虚拟手环尚未完成子流握手（请戴上眼镜使佩戴传感器激活手环连接后重试）"))
+            return Result.failure(IllegalStateException(_state.value.lastNote.ifBlank { "虚拟手环未就绪，请佩戴眼镜后点击重连" }))
         }
         val times = repeatCount.coerceIn(1, 10)
         repeat(times) { idx ->
@@ -230,8 +371,8 @@ class VirtualBand @Inject constructor(
                 val relSeq = gestureSeq.getAndIncrement()
                 val releasePayload = Wire.fieldVarint(1, relSeq.toLong()) +
                     Wire.fieldVarint(3, gesture.finger.toLong()) +
-                    Wire.fieldVarint(4, 2L) + // RELEASE
-                    Wire.fieldVarint(5, 4L)   // BUTTON_RELEASE
+                    Wire.fieldVarint(4, 2L) +
+                    Wire.fieldVarint(5, 4L)
                 dispatchBandEvent(activeSession, lowType = 13, payload = releasePayload)
             }
         }
@@ -239,7 +380,7 @@ class VirtualBand @Inject constructor(
             it.copy(
                 sentCount = it.sentCount + times,
                 lastGesture = gesture.wireName,
-                lastNote = "已发送 ${gesture.labelZh} ×$times",
+                lastNote = "已发送：${gesture.labelZh}" + if (times > 1) " ×$times" else "",
             )
         }
         return Result.success(
@@ -308,62 +449,8 @@ class VirtualBand @Inject constructor(
             manifest = manifestBytes,
         )
         toolkitStore.save(serial, saved)
-        log.add("VirtualBand: installed manifest v$nextVer with virtual Neural Band")
+        logBoth("installed manifest v$nextVer with virtual Neural Band")
         saved
-    }
-
-    private suspend fun startSubstreamSession(pair: ToolkitPair) {
-        tearDownSession()
-        val displayLink = connection.link ?: error("眼镜底层安全链路未就绪")
-        val (vPriv, vPub) = keyPair
-        val hint = keyHint(vPub)
-
-        // Tell Display's Context Awareness Manager (svc151) & BtPeer (svc41109) to reach this band via phone relay!
-        val virtualBleAddr = Wire.fieldVarint(1, 1L) + Wire.fieldBytes(2, byteArrayOf(0x01, 0x00, 0x4D, 0xBA.toByte(), 0x5E, 0xFA.toByte()))
-        connection.submit { mux ->
-            mux.sendOnService(CamControl.SERVICE, CamControl.OVERRIDE_RULE, CamControl.bandRule(hint, CamControl.SCOPE_RELAY, onBody = true))
-            mux.sendOnService(CamControl.SERVICE, CamControl.OVERRIDE_RULE, CamControl.bandRule(hint, CamControl.SCOPE_RELAY, onBody = false))
-            mux.sendOnService(BtPeer.SERVICE, BtPeer.SET_PREFERRED_LINK, BtPeer.setPreferredLink(BtPeer.LINK_RELAY, virtualBleAddr, hint))
-        }
-
-        val transport = SubstreamOneTransport(displayLink) { msg -> log.add("VirtualBand: $msg") }
-        val trust = ConstellationTrustExchange(vPriv, vPub, pair.version, pair.salt)
-        val opened = GlassesSession(transport = transport, trust = trust)
-
-        val manifestResponder = Responder { message, mux ->
-            if (message.info.messageType == ConstellationManifest.GET_VERSION) {
-                val reply = DataXConnection.mirror(message.info.channelId)
-                val body = Wire.fieldVarint(1, pair.version) + Wire.fieldBytes(2, pair.salt)
-                mux.send(reply, body, messageType = ConstellationManifest.VERSION_INFO)
-            }
-        }
-        opened.addResponder(ConstellationManifest.SERVICE, manifestResponder)
-        opened.addResponder(102, manifestResponder)
-        opened.addResponder(ServiceId.WIRELESS_INPUT.value) { message, mux ->
-            handleBandRpc(message, mux)
-        }
-
-        session = opened
-        sessionJob = scope.launch {
-            opened.events.collect { ev ->
-                when (ev) {
-                    is LinkStateChanged -> {
-                        _state.update {
-                            it.copy(
-                                linkState = ev.state,
-                                gesturesSubscribed = if (ev.state == LinkState.READY) it.gesturesSubscribed else false,
-                            )
-                        }
-                        log.add("VirtualBand: link state -> ${ev.state}")
-                    }
-                    is ProtocolError -> {
-                        note("协议提示: ${ev.detail}")
-                    }
-                    else -> Unit
-                }
-            }
-        }
-        opened.start(scope)
     }
 
     private suspend fun handleBandRpc(message: DataXMessage, mux: DataXConnection) {
@@ -372,42 +459,35 @@ class VirtualBand @Inject constructor(
         val high = message.info.messageType and 0xFF00
         if (high != 0) rpcHighByte = high
         val low = message.info.messageType and 0xFF
-        if (low != 0x14) return // Only answer REQUEST (0x14)
+        if (low != 0x14) return
 
         val f = runCatching { Wire.parse(message.payload) }.getOrNull() ?: return
         val reqSeq = f.varint(1)
         var extra = ByteArray(0)
 
         if (f.has(2)) {
-            // BatteryInfoReq -> BatteryInfoResp (field 3) {1: BatteryData {1: 100%, 2: not charging}}
             val batData = Wire.fieldVarint(1, 100L) + Wire.fieldVarint(2, 0L)
             extra += Wire.fieldBytes(3, Wire.fieldBytes(1, batData))
         }
         if (f.has(3)) {
-            // DeviceInfoReq -> DeviceInfoResp (field 4) {15: protocol 2}
             extra += Wire.fieldBytes(4, Wire.fieldVarint(15, 2L))
         }
         if (f.has(4)) {
-            // StreamControlReq -> Display subscribed to our gesture stream!
-            _state.update { it.copy(gesturesSubscribed = true, lastNote = "Display 已订阅虚拟手环手势流") }
-            log.add("VirtualBand: Display subscribed to gesture streams")
+            _state.update { it.copy(gesturesSubscribed = true, lastNote = "虚拟手环就绪 · 已激活 HUD 手势") }
+            logBoth("Display subscribed to gesture streams")
         }
         if (f.has(5)) {
-            // ConfigReq -> ConfigResp (field 6) {10: right wrist (0)}
             extra += Wire.fieldBytes(6, Wire.fieldVarint(10, 0L))
         }
         if (f.has(7)) {
-            // OtaReq -> OtaResp (field 8) {2: DeviceInfo {3: 1, 4: 0, 5: [{1: 0, 2: 7202}]}}
             val item = Wire.fieldVarint(1, 0L) + Wire.fieldVarint(2, 7202L)
             val info = Wire.fieldVarint(3, 1L) + Wire.fieldVarint(4, 0L) + Wire.fieldBytes(5, item)
             extra += Wire.fieldBytes(8, Wire.fieldBytes(2, info))
         }
         if (f.has(11)) {
-            // GestureAckReq -> Display acknowledged our gesture!
             _state.update { it.copy(ackCount = it.ackCount + 1) }
         }
         if (f.has(17)) {
-            // HapticsReq -> HapticsResp (field 18) {1: 1 (played)}
             extra += Wire.fieldBytes(18, Wire.fieldVarint(1, 1L))
         }
 
@@ -417,31 +497,160 @@ class VirtualBand @Inject constructor(
 
     private suspend fun tearDownSession() {
         bandReplyChannel = null
+        val job = sessionJob
+        sessionJob = null
+        job?.cancel()
         val old = session
         session = null
-        sessionJob?.cancel()
-        sessionJob = null
         old?.stop()
     }
 
-    private fun note(text: String) {
+    private fun logBoth(text: String) {
+        Log.i("VirtualBand", text)
         log.add("VirtualBand: $text")
+    }
+
+    private fun note(text: String) {
+        logBoth(text)
         _state.update { it.copy(lastNote = text) }
     }
 
-    private companion object {
-        const val BAND_PRODUCT = 1537
-        const val VIRTUAL_BLE_ADDR = "FA:5E:BA:4D:00:01"
+    companion object {
+        const val VIRTUAL_SERIAL = "VBAND0000001"
+        private const val BAND_PRODUCT = 1537
+        private const val VIRTUAL_BLE_ADDR = "FA:5E:BA:4D:00:01"
     }
 }
 
 /**
- * In-memory AirShield sub-stream 1 [Transport] piggybacking on the Display's outer [SecureLink].
- *
- * Framing follows `libairshield` / [com.macedonga.visor.core.transport.Sdu]:
- * - Pre-handshake link setup frames cross as sub-stream PLAINTEXT `[0x01][len - 1][bare DataX]`.
- * - Post-handshake encrypted frames cross as sub-stream DATA `[0x41][8B tag][1B blocks][ciphertext]`.
+ * Adaptive trust exchange for the Virtual Neural Band:
+ * observes whether the Display initiates `svc36` (`ServiceId.IDENTITY`, device-to-device trust) or `svc79`
+ * (`ConstellationTrustExchange`), answers `OK (0)` on that exact service, and sends our matching ECDSA P-256 signature.
  */
+private class SmartBandTrustExchange(
+    private val key: PrivateKey,
+    private val publicKey: ByteArray,
+    private val manifestVersion: Long,
+    private val keySalt: ByteArray,
+    private val log: (String) -> Unit,
+) : TrustExchange {
+    override suspend fun run(connection: DataXConnection, binding: HandshakeBinding): TrustResult {
+        val deferred = mutableListOf<DataXMessage>()
+        val firstMsg = withTimeoutOrNull(1_200L) {
+            while (true) {
+                val msg = connection.receive()
+                val info = msg.info
+                if (info.serviceId == ServiceId.IDENTITY.value || info.serviceId == SVC_CONSTELLATION_TRUST) {
+                    return@withTimeoutOrNull msg
+                }
+                deferred += msg
+            }
+            @Suppress("UNREACHABLE_CODE")
+            null
+        }
+
+        if (firstMsg != null && firstMsg.info.serviceId == SVC_CONSTELLATION_TRUST) {
+            log("Display initiated svc79 trust (type=${firstMsg.info.messageType})")
+            connection.pushback(listOf(firstMsg) + deferred)
+            return ConstellationTrustExchange(key, publicKey, manifestVersion, keySalt).run(connection, binding)
+        }
+
+        // Default / svc36 device trust path (used by Neural Band on PSM 129 / relay)
+        var rxOk = false
+        if (firstMsg != null && firstMsg.info.serviceId == ServiceId.IDENTITY.value) {
+            log("Display initiated svc36 trust (type=0x${firstMsg.info.messageType.toString(16)})")
+            connection.sendStatus(DataXConnection.mirror(firstMsg.info.channelId), IdentityStatus.SUCCESS.value)
+            rxOk = true
+        }
+
+        val ourChannel = connection.openChannel(ServiceId.IDENTITY.value)
+        val sig = signRawP256(key, binding.txChallenge())
+        val payload = Wire.fieldBytes(1, keyHint(publicKey)) +
+            Wire.fieldBytes(2, sig) +
+            Wire.fieldVarint(3, RESIGN_PROVISIONING_CAPABILITIES.toLong())
+        connection.send(
+            ourChannel,
+            payload,
+            messageType = IdentityMsgType.ENABLE_TRUST_EC.value,
+            serviceId = ServiceId.IDENTITY.value,
+        )
+        val ourStatusChannel = DataXConnection.mirror(ourChannel)
+        var txOk = false
+        var refusal: Int? = null
+
+        try {
+            withTimeoutOrNull(4_000L) {
+                while (!(txOk && rxOk) && refusal == null) {
+                    val message = connection.receive()
+                    val info = message.info
+                    when {
+                        info.flags.hasError && info.channelId == ourStatusChannel -> {
+                            if (info.errorId == IdentityStatus.SUCCESS.value) {
+                                txOk = true
+                            } else {
+                                log("Display refused svc36 ENABLE_TRUST_EC with 0x${info.errorId.toString(16)}")
+                                refusal = info.errorId
+                            }
+                        }
+                        DataXConnection.hasOriginatorBit(info.channelId) && info.serviceId == ServiceId.IDENTITY.value -> {
+                            connection.sendStatus(DataXConnection.mirror(info.channelId), IdentityStatus.SUCCESS.value)
+                            rxOk = true
+                        }
+                        DataXConnection.hasOriginatorBit(info.channelId) && info.serviceId == SVC_CONSTELLATION_TRUST -> {
+                            log("Display switched to svc79 trust")
+                            connection.pushback(listOf(message))
+                            return@withTimeoutOrNull
+                        }
+                        else -> deferred += message
+                    }
+                }
+            }
+        } finally {
+            connection.pushback(deferred)
+        }
+
+        if (!txOk && refusal != null) {
+            log("falling back to svc79 ConstellationTrustExchange")
+            return ConstellationTrustExchange(key, publicKey, manifestVersion, keySalt).run(connection, binding)
+        }
+        return TrustResult(txOk = txOk, rxOk = rxOk, refusal = refusal)
+    }
+
+    private fun signRawP256(privateKey: PrivateKey, challenge32: ByteArray): ByteArray {
+        val signer = Signature.getInstance("NONEwithECDSA")
+        signer.initSign(privateKey)
+        signer.update(challenge32)
+        val der = signer.sign()
+        var at = 2
+        if (der[1].toInt() and 0x80 != 0) at += (der[1].toInt() and 0x7F)
+        check(der[at].toInt() == 0x02) { "expected INTEGER r" }
+        val rLen = der[at + 1].toInt() and 0xFF
+        val r = BigInteger(1, der.copyOfRange(at + 2, at + 2 + rLen))
+        at += 2 + rLen
+        check(der[at].toInt() == 0x02) { "expected INTEGER s" }
+        val sLen = der[at + 1].toInt() and 0xFF
+        val rawS = BigInteger(1, der.copyOfRange(at + 2, at + 2 + sLen))
+        val s = if (rawS > HALF_P256_ORDER) P256_ORDER.subtract(rawS) else rawS
+        return toFixed32(r) + toFixed32(s)
+    }
+
+    private fun toFixed32(n: BigInteger): ByteArray {
+        val b = n.toByteArray()
+        return when {
+            b.size == 32 -> b
+            b.size == 33 && b[0] == 0.toByte() -> b.copyOfRange(1, 33)
+            b.size < 32 -> ByteArray(32 - b.size) + b
+            else -> b.copyOfRange(b.size - 32, b.size)
+        }
+    }
+
+    private companion object {
+        const val SVC_CONSTELLATION_TRUST = 79
+        val P256_ORDER = BigInteger("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", 16)
+        val HALF_P256_ORDER: BigInteger = P256_ORDER.shiftRight(1)
+    }
+}
+
 private class SubstreamOneTransport(
     private val outerLink: SecureLink,
     private val log: (String) -> Unit,
@@ -480,7 +689,14 @@ private class SubstreamOneTransport(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        if (outerLink.substreams != null) outerLink.substreams = null
+        if (outerLink.substreams != null) {
+            outerLink.substreams = null
+            runCatching {
+                kotlinx.coroutines.runBlocking {
+                    outerLink.sendRaw(byteArrayOf((FrameType.COMMAND.value or STREAM_ID).toByte(), StreamCommand.LOST.value.toByte()))
+                }
+            }
+        }
         rx.close()
     }
 
@@ -490,19 +706,22 @@ private class SubstreamOneTransport(
         if ((head and Framing.STREAM_MASK) != STREAM_ID) return
         when (head and Framing.TYPE_MASK) {
             0x00 -> {
-                // Sub-stream PLAINTEXT handshake frame: [0x01][len - 1][bare DataX]
+                log("rx plaintext handshake frame (${sdu.size}B)")
                 if (sdu.size >= 3) rx.trySend(sdu.copyOfRange(2, sdu.size))
             }
             FrameType.DATA.value -> {
-                // Sub-stream DATA frame: [0x41][tag+blocks+ct] -> rewrite stream 1 to stream 0 for inner SecureLink
                 val copy = sdu.copyOf()
                 copy[0] = FrameType.DATA.value.toByte()
                 rx.trySend(copy)
             }
             FrameType.COMMAND.value -> {
                 val code = if (sdu.size > 1) sdu[1].toInt() and 0xFF else -1
-                log("received sub-stream command 0x${code.toString(16)} (${sdu.size}B)")
-                if (code in CLOSING_COMMANDS) close()
+                log("rx sub-stream command 0x${code.toString(16)} (${sdu.size}B)")
+                if (code in CLOSING_COMMANDS) {
+                    closed.set(true)
+                    outerLink.substreams = null
+                    rx.close()
+                }
             }
         }
     }

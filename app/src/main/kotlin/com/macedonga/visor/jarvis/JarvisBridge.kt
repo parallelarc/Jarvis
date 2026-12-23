@@ -45,6 +45,7 @@ import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.settings.GlassesSettings
 import com.macedonga.visor.gallery.AutoImport
 import com.macedonga.visor.gallery.ImportChoice
+import com.macedonga.visor.log.EventLog
 import com.macedonga.visor.outside.ROBUSTA
 import com.macedonga.visor.phone.OpenMeteo
 import com.macedonga.visor.phone.PhoneActions
@@ -170,6 +171,7 @@ class JarvisBridge @Inject constructor(
     private val phoneActions: PhoneActions,
     private val phoneLine: PhoneLine,
     private val phonePosition: PhonePosition,
+    private val eventLog: EventLog,
 ) {
     private val prefs = context.getSharedPreferences("jarvis_bridge_v2", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -232,13 +234,11 @@ class JarvisBridge @Inject constructor(
             next.serverUrl.trim() != _config.value.serverUrl.trim() ||
             next.token.trim() != _config.value.token.trim()
         _config.value = next
-        assistant.setBridgeActive(next.enabled)
         if (!next.hudEnabled) teleprompter.close()
         if (reconnectNeeded) restartConnection()
     }
 
     fun ensureStarted() {
-        assistant.setBridgeActive(_config.value.enabled)
         if (connection.state.value.link != LinkState.READY) {
             runCatching { GlassesService.reconnect(context) }
         }
@@ -915,43 +915,16 @@ class JarvisBridge @Inject constructor(
         val info = connection.state.value.info
         val isDisplay = isDisplayBuild(info?.build) || info?.model.equals("greatwhite", ignoreCase = true)
 
-        // Display ('greatwhite') firmware stripped legacy action.robusta.capture: skip the wasted 3.5s wait,
-        // try fast pure-Bluetooth ev73 assistant capture first, then fall straight into Wi-Fi Direct LiveStream.
-        if (isDisplay) {
-            val btBytes = runCatching { assistant.capturePhotoOverBluetooth(timeoutMs = 3_200L) }.getOrNull()
-            if (btBytes != null && btBytes.isNotEmpty()) {
-                val now = System.currentTimeMillis()
-                val savedUri = runCatching { live.outputs.savePhoto(btBytes, now, heic = false) }.getOrNull()
-                val captureId = "bt-$now"
-                lastLiveCaptureId = captureId
-                lastLiveRawBytes = btBytes
-                lastLiveHeic = false
-                lastLiveTakenAt = now
-                lastLiveUri = savedUri?.toString().orEmpty()
-                val maxSide = if (highRes) 4032 else 2560
-                val quality = if (highRes) 95 else 92
-                val (jpeg, bounds) = decodeUprightJpeg(btBytes, maxSide = maxSide, quality = quality)
-                    ?: (btBytes to imageBounds(btBytes))
-                ws.send(
-                    JSONObject().put("type", "camera.result").put("requestId", requestId)
-                        .put("ok", true)
-                        .put("captureId", captureId)
-                        .put("captureMode", "display_assistant_bt")
-                        .put("isHd", bounds.first >= 2000 || bounds.second >= 2000)
-                        .put("savedToGallery", savedUri != null)
-                        .put("width", bounds.first)
-                        .put("height", bounds.second)
-                        .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
-                        .toString(),
-                )
-                return
-            }
-        }
-
+        // On Display ('greatwhite'): first test Display's SystemUI local "Take a photo" intent (2.5s budget) for native 12MP shutter;
+        // on non-Display: try Robusta hardware shutter if enabled. Otherwise go straight into Wi-Fi Direct LiveStream.
         val mcState = glassesConfig.state.value
-        val tryRobusta = !isDisplay && (mcState.reported[ROBUSTA] == true || mcState.values[ROBUSTA] == true)
-        val shutterTimeout = if (mcState.reported[ROBUSTA] == true) 3_500L else 1_500L
-        val shutterFired = if (tryRobusta) shutter.photo(timeoutMs = shutterTimeout) else false
+        val shutterFired = if (isDisplay) {
+            shutter.photoByDisplayQuery("Take a photo", timeoutMs = 2_500L)
+        } else {
+            val tryRobusta = mcState.reported[ROBUSTA] == true || mcState.values[ROBUSTA] == true
+            val shutterTimeout = if (mcState.reported[ROBUSTA] == true) 3_500L else 1_500L
+            if (tryRobusta) shutter.photo(timeoutMs = shutterTimeout) else false
+        }
 
         if (!shutterFired) {
             if (_config.value.hudEnabled) {
@@ -1515,10 +1488,17 @@ class JarvisBridge @Inject constructor(
                     sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("tools", arr))
                 }
                 "display_mcp_call" -> {
+                    assistant.setBridgeActive(true)
                     val tool = msg.optString("tool").trim()
                     val args = msg.optJSONObject("arguments") ?: JSONObject()
                     val res = assistant.callDisplayTool(tool, args)
                     sendRpcResult(ws, requestId, JSONObject().put("ok", !res.isError).put("tool", tool).put("detail", res.text))
+                }
+                "event_log" -> {
+                    val limit = msg.optInt("limit", 50).coerceIn(1, 200)
+                    val arr = JSONArray()
+                    for (line in eventLog.lines.value.takeLast(limit)) arr.put(line)
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("lines", arr))
                 }
                 else -> sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", "UNKNOWN_GLASSES_ACTION: $action"))
             }

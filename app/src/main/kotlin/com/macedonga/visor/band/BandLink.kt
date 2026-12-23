@@ -33,6 +33,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -115,6 +116,7 @@ class BandLink @Inject constructor(
     private val peers: BandPeers,
     private val nearby: NearbyGlasses,
     private val toolkit: ToolkitStore,
+    private val virtualBand: Provider<VirtualBand>,
     private val log: EventLog,
 ) {
     // The band the Display let go of for this phone, by its address as the Display names it and its key hint.
@@ -180,6 +182,7 @@ class BandLink @Inject constructor(
         // Not while it holds the band: a new rule makes it drop the band and link it again.
         scope.launch {
             connection.state.map { if (it.link == LinkState.READY) it.info?.serial else null }.distinctUntilChanged().collectLatest { serial ->
+                if (virtualBand.get().state.value.enabled) return@collectLatest
                 val band = serial?.let { s -> bands.all.value.firstOrNull { it.glasses == s } } ?: return@collectLatest
                 delay(RULE_CHECK_MS)
                 if (session != null) return@collectLatest
