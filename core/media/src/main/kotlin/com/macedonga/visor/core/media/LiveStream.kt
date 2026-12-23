@@ -419,6 +419,8 @@ class LiveStream(
     private var job: Job? = null
     private val restartLock = Mutex()
     private val snapLock = Mutex()
+    @Volatile private var startRejected = false
+    @Volatile private var preferredSnapTier = 0
     // Held by one overWifi at a time.
     private val lent = AtomicBoolean(false)
     private var lastConfig: VideoConfig? = null
@@ -438,6 +440,7 @@ class LiveStream(
         val wifiSsid: String = "",
         val wifiPassword: String = "",
         val wifiOpen: Boolean = false,
+        val muteAudio: Boolean = liveAi,
     )
 
     // What the user asked for, kept so the watchdog can start the same stream again.
@@ -508,6 +511,17 @@ class LiveStream(
         scope.launch {
             connection.warnings.collect { if ("service $SVC_MEDIA_STREAMING_CONTROL" in it || "service $SVC_STATUS " in it) say("Glasses: $it") }
         }
+        scope.launch {
+            connection.errors.collect { err ->
+                if (err.serviceId == SVC_MEDIA_STREAMING_CONTROL) {
+                    val code = err.errorId.toLong()
+                    say("DataX error on svc51350: 0x%04x".format(err.errorId))
+                    answers.forEach { (n, deferred) ->
+                        deferred.complete(StreamAnswer(n, code, "DataX 0x%04x".format(err.errorId)))
+                    }
+                }
+            }
+        }
     }
 
     /** The Live view's start: over Wi-Fi, automatic quality unless the settings fix one. */
@@ -555,13 +569,14 @@ class LiveStream(
         wifiSsid: String = "",
         wifiPassword: String = "",
         wifiOpen: Boolean = false,
+        muteAudio: Boolean = liveAi,
     ) {
         if (job?.isActive == true) return
         if (lent.get()) {
             _status.value = LiveStatus(LivePhase.FAILED, LiveProblem.WIFI_BUSY)
             return
         }
-        val p = Params(app, session, quality, bitrate, frameRate, overWifi, groupBand, auto, liveAi, wifi, wifiSsid, wifiPassword, wifiOpen)
+        val p = Params(app, session, quality, bitrate, frameRate, overWifi, groupBand, auto, liveAi, wifi, wifiSsid, wifiPassword, wifiOpen, muteAudio)
         params = p
         groupStalls = 0
         _suggestGlassesHost.value = false
@@ -585,6 +600,7 @@ class LiveStream(
 
     private suspend fun run(p: Params) {
         startedAt = System.currentTimeMillis()
+        startRejected = false
         val reuse = p.overWifi && wifi != null && !_wifiLost.value && activeWifi == p.wifi && when (p.wifi) {
             LiveWifi.DIRECT -> groupBand == p.groupBand
             LiveWifi.GLASSES -> true
@@ -648,14 +664,21 @@ class LiveStream(
             configured = configure(next)
             say("Configure video ${next.words}: ${configured.words()}")
         }
+        if (configured == null || configured.code != 0L) {
+            startRejected = true
+            return
+        }
 
         // The glasses' microphones, as the Meta app asks for them: 48 kHz stereo AAC-LC. Live AI hears on svc15 instead.
-        val audio = ask(StreamType.CONFIGURE_AUDIO_STREAM_REQUEST) { configureAudio(it, LIVE_AUDIO, enabled = !p.liveAi) }
-        say("Configure audio ${if (p.liveAi) "off" else "48 kHz stereo AAC"}: ${audio.words()}")
+        val audio = ask(StreamType.CONFIGURE_AUDIO_STREAM_REQUEST) { configureAudio(it, LIVE_AUDIO, enabled = !p.muteAudio) }
+        say("Configure audio ${if (p.muteAudio) "off" else "48 kHz stereo AAC"}: ${audio.words()}")
 
         val control = ask(StreamType.CONTROL_STREAM_REQUEST) { controlStream(it, StreamAction.START) }
         commandedAt = System.currentTimeMillis()
         say("Start: ${control.words()}")
+        if (control == null || control.code != 0L) {
+            startRejected = true
+        }
     }
 
     /**
@@ -736,9 +759,36 @@ class LiveStream(
     private val Rung.words: String get() = "${quality.label}, ${bitrate / 1000} kbit/s, $frameRate fps"
 
     private suspend fun configure(r: Rung, iFrameInterval: Int = 1): StreamAnswer? {
-        val config = VideoConfig(width = r.quality.width, height = r.quality.height, bitrate = r.bitrate, frameRate = r.frameRate, iFrameInterval = iFrameInterval)
-        lastConfig = config
-        return ask(StreamType.CONFIGURE_VIDEO_STREAM_REQUEST) { configureVideo(it, config) }
+        val display = isDisplayBuild(connection.state.value.info?.build) ||
+            connection.state.value.info?.model.equals("greatwhite", ignoreCase = true)
+        val primaryMime = if (display) "video/avc" else "video/hevc"
+        val fallbackMime = if (primaryMime == "video/avc") "video/hevc" else "video/avc"
+        val candidates = buildList {
+            add(primaryMime to iFrameInterval)
+            if (iFrameInterval != 1) add(primaryMime to 1)
+            add(fallbackMime to 1)
+        }
+        var last: StreamAnswer? = null
+        for ((idx, pair) in candidates.withIndex()) {
+            val (mime, iframe) = pair
+            val config = VideoConfig(
+                mime = mime,
+                width = r.quality.width,
+                height = r.quality.height,
+                bitrate = r.bitrate,
+                frameRate = r.frameRate,
+                iFrameInterval = iframe,
+            )
+            lastConfig = config
+            val ans = ask(StreamType.CONFIGURE_VIDEO_STREAM_REQUEST) { configureVideo(it, config) }
+            last = ans
+            if (ans != null && ans.code == 0L) return ans
+            if (ans == null || ans.code >= 0xc000L) return ans
+            if (idx < candidates.lastIndex) {
+                say("Configure $mime (iFrame=$iframe) refused (${ans.words()}); trying fallback")
+            }
+        }
+        return last
     }
 
     private fun fail(problem: LiveProblem) {
@@ -1183,50 +1233,109 @@ class LiveStream(
     }
 
     /**
-     * Captures a single camera image over Bluetooth (`svc51350`) without requiring MobileConfig `ROBUSTA`:
-     * reuses an active stream if one is already running, otherwise opens the lightweight `MMAI_LIVE` Bluetooth stream,
-     * requests a still HEIC capture (falling back to decoding the latest IDR keyframe as JPEG), and tears down cleanly.
+     * Captures a single camera image without requiring MobileConfig `ROBUSTA`:
+     * reuses an active stream if one is already running, otherwise tries:
+     *   0) Bluetooth `MMAI_LIVE` (H.264/HEVC auto-negotiated),
+     *   1) Bluetooth `LIVE_STREAMING` (`FAIR_DEMO`, 432x768, muted audio),
+     *   2) Wi-Fi Direct `LIVE_STREAMING` (`FAIR_DEMO`, 720x1280, muted audio, auto-resuming Bluetooth afterward),
+     * remembering whichever tier succeeded on this firmware for instant subsequent captures.
      */
     suspend fun snapOverBluetooth(photoWaitMs: Long = 2_800L): LiveSnap? = snapLock.withLock {
-        stopping?.takeIf { it.isActive }?.let { s -> withTimeoutOrNull(4_000L) { s.join() } }
-        val alreadyRunning = _running.value || job?.isActive == true
-        val snapStartedAt = System.currentTimeMillis()
-        if (!alreadyRunning) {
-            if (connection.state.value.link != LinkState.READY || inCase() || lent.get()) return@withLock null
-            startLiveAi()
+        stopping?.takeIf { it.isActive }?.let { s -> withTimeoutOrNull(5_000L) { s.join() } }
+        if (_running.value || job?.isActive == true) {
+            return@withLock grabFromActiveStream(startedSince = 0L, readyWaitMs = 6_000L, photoWaitMs = photoWaitMs)
         }
-        try {
-            val readyDeadline = System.currentTimeMillis() + 10_000L
-            while (System.currentTimeMillis() < readyDeadline) {
-                if (_status.value.phase == LivePhase.FAILED) return@withLock null
-                val readyFrame = if (alreadyRunning) receiver.lastFrameAt > 0L else receiver.lastFrameAt >= snapStartedAt
-                if (readyFrame && receiver.codecConfig.value != null) break
-                delay(80)
-            }
-            val hasStream = (if (alreadyRunning) receiver.lastFrameAt > 0L else receiver.lastFrameAt >= snapStartedAt) &&
-                receiver.codecConfig.value != null
-            if (!hasStream && _status.value.phase != LivePhase.RUNNING) return@withLock null
+        if (connection.state.value.link != LinkState.READY || inCase() || lent.get()) return@withLock null
 
-            capturePhoto(waitMs = photoWaitMs)?.takeIf { it.isNotEmpty() }?.let { heic ->
-                return@withLock LiveSnap(heic, heic = true)
+        val first = preferredSnapTier.coerceIn(0, 2)
+        val order = listOf(first) + (0..2).filter { it != first }
+        for (tier in order) {
+            stopping?.takeIf { it.isActive }?.let { s -> withTimeoutOrNull(5_000L) { s.join() } }
+            if (connection.state.value.link != LinkState.READY && wifi == null) {
+                withTimeoutOrNull(6_000L) { connection.state.first { it.link == LinkState.READY } } ?: continue
             }
+            if (inCase() || lent.get()) return@withLock null
 
-            val frameDeadline = System.currentTimeMillis() + 2_200L
-            while (System.currentTimeMillis() < frameDeadline) {
-                frameNow()?.takeIf { it.isNotEmpty() }?.let { jpeg ->
-                    return@withLock LiveSnap(jpeg, heic = false)
+            val attemptAt = System.currentTimeMillis()
+            val readyBudgetMs = when (tier) {
+                0 -> {
+                    say("Snap tier 0: Bluetooth MMAI_LIVE")
+                    startLiveAi()
+                    4_000L
                 }
-                delay(120)
+                1 -> {
+                    say("Snap tier 1: Bluetooth LIVE_STREAMING")
+                    start(
+                        app = GlassesApp.LIVE_STREAMING,
+                        session = SessionApp.FAIR_DEMO,
+                        quality = StreamQuality.LOW,
+                        bitrate = 350_000,
+                        frameRate = 12,
+                        overWifi = false,
+                        liveAi = false,
+                        muteAudio = true,
+                    )
+                    4_800L
+                }
+                else -> {
+                    say("Snap tier 2: Wi-Fi Direct LIVE_STREAMING")
+                    start(
+                        app = GlassesApp.LIVE_STREAMING,
+                        session = SessionApp.FAIR_DEMO,
+                        quality = StreamQuality.HIGH,
+                        bitrate = 2_000_000,
+                        frameRate = 24,
+                        overWifi = true,
+                        groupBand = BAND_2GHZ,
+                        liveAi = false,
+                        muteAudio = true,
+                    )
+                    42_000L
+                }
             }
-            null
-        } finally {
-            if (!alreadyRunning) {
+
+            val snap = try {
+                grabFromActiveStream(startedSince = attemptAt, readyWaitMs = readyBudgetMs, photoWaitMs = photoWaitMs)
+            } finally {
                 withContext(NonCancellable) {
                     stop()
-                    stopping?.let { s -> withTimeoutOrNull(4_000L) { s.join() } }
+                    stopping?.let { s -> withTimeoutOrNull(8_000L) { s.join() } }
                 }
             }
+            if (snap != null) {
+                preferredSnapTier = tier
+                say("Snap succeeded on tier $tier (heic=${snap.heic}, ${snap.bytes.size / 1000} KB)")
+                return@withLock snap
+            }
+            say("Snap tier $tier produced no image; advancing")
         }
+        null
+    }
+
+    private suspend fun grabFromActiveStream(startedSince: Long, readyWaitMs: Long, photoWaitMs: Long): LiveSnap? {
+        val readyDeadline = System.currentTimeMillis() + readyWaitMs
+        while (System.currentTimeMillis() < readyDeadline) {
+            if (_status.value.phase == LivePhase.FAILED || startRejected) return null
+            val readyFrame = if (startedSince == 0L) receiver.lastFrameAt > 0L else receiver.lastFrameAt >= startedSince
+            if (readyFrame && receiver.codecConfig.value != null) break
+            delay(80)
+        }
+        val hasStream = (if (startedSince == 0L) receiver.lastFrameAt > 0L else receiver.lastFrameAt >= startedSince) &&
+            receiver.codecConfig.value != null
+        if (!hasStream && _status.value.phase != LivePhase.RUNNING) return null
+
+        capturePhoto(waitMs = photoWaitMs)?.takeIf { it.isNotEmpty() }?.let { heic ->
+            return LiveSnap(heic, heic = true)
+        }
+
+        val frameDeadline = System.currentTimeMillis() + 2_500L
+        while (System.currentTimeMillis() < frameDeadline) {
+            frameNow()?.takeIf { it.isNotEmpty() }?.let { jpeg ->
+                return LiveSnap(jpeg, heic = false)
+            }
+            delay(120)
+        }
+        return null
     }
 
     /**
@@ -1307,6 +1416,7 @@ class LiveStream(
     }
 
     private fun say(text: String) {
+        Log.i("VisorLive", text)
         _notes.tryEmit(text)
     }
 }

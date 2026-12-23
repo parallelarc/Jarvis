@@ -78,8 +78,8 @@ async def glasses_speak(text: str) -> str:
 
 @mcp.tool()
 async def glasses_take_photo(high_res: bool = False) -> list[TextContent | ImageContent]:
-    """触发眼镜拍照（优先使用实体快门，若固件未开启 Robusta 则自动走蓝牙实时抓拍并存入手机相册），直接返回当前视角图像与 captureId；若需读取极小文字可设 high_res=True 或随后调用 glasses_get_hd_photo。"""
-    async with httpx.AsyncClient(timeout=95.0 if high_res else 40.0) as client:
+    """触发眼镜拍照（优先使用实体快门，若固件未开启 Robusta 则自动走实时相机抓拍并存入手机相册），直接返回当前视角图像与 captureId；若需读取极小文字可设 high_res=True 或随后调用 glasses_get_hd_photo。"""
+    async with httpx.AsyncClient(timeout=95.0 if high_res else 80.0) as client:
         r = await client.post(
             f"{_base_url()}/internal/glasses/camera",
             headers=_headers(),

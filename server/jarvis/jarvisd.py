@@ -525,7 +525,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             else:
                 res = await state.call_bridge_rpc(
                     "camera.snap",
-                    timeout=85.0 if body.get("highRes") else 35.0,
+                    timeout=90.0 if body.get("highRes") else 75.0,
                     highRes=bool(body.get("highRes", False)),
                 )
             if res.get("jpegBase64"):
