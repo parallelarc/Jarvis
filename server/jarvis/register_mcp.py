@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 from codex_hub import CodexHub
@@ -40,18 +41,27 @@ async def setup_codex_integration() -> dict:
     hub = CodexHub()
     await hub.conn.ensure_connected()
 
+    glasses_script = HERE / "mcp_glasses.py"
+    orch_script = HERE / "mcp_orchestrator.py"
+
     glasses_cfg = {
         "command": py,
-        "args": [str(HERE / "mcp_glasses.py")],
+        "args": [str(glasses_script)],
+        "env": {"JARVIS_MCP_REV": str(int(glasses_script.stat().st_mtime))},
         "enabled": True,
         "tools": {name: {"approval_mode": "approve", "enabled": True} for name in GLASSES_TOOLS},
     }
     orchestrator_cfg = {
         "command": py,
-        "args": [str(HERE / "mcp_orchestrator.py")],
+        "args": [str(orch_script)],
+        "env": {"JARVIS_MCP_REV": str(int(orch_script.stat().st_mtime))},
         "enabled": True,
         "tools": {name: {"approval_mode": "approve", "enabled": True} for name in ORCHESTRATOR_TOOLS},
     }
+
+    # Terminate any older stdio MCP worker processes so Codex spawns fresh workers on next tool call / reload.
+    for target in (str(glasses_script), str(orch_script)):
+        subprocess.run(["pkill", "-f", target], check=False)
 
     await hub.conn.call(
         "config/batchWrite",

@@ -623,16 +623,13 @@ class JarvisBridge @Inject constructor(
             return
         }
         val beforeHandles = media.captures.value.map { it.handle }.toSet()
-        val cfgState = glassesConfig.state.value
-        val robustaKnown = ROBUSTA in cfgState.params
-        val robustaOn = cfgState.values[ROBUSTA] == true
-        val shutterFired = when {
-            robustaOn -> shutter.photo(timeoutMs = 5_000L)
-            !robustaKnown -> shutter.photo(timeoutMs = 1_200L)
-            else -> false
-        }
+        val robustaOn = glassesConfig.state.value.values[ROBUSTA] == true
+        val shutterFired = if (robustaOn) shutter.photo(timeoutMs = 4_000L) else false
 
         if (!shutterFired) {
+            if (_config.value.hudEnabled) {
+                teleprompter.show("◎ 正在对焦拍照\n请保持视线稳定…", PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
+            }
             val snap = live.snapOverBluetooth()
             if (snap == null) {
                 val foldedInCase = connection.state.value.device?.let { it.battery?.charging == true && it.hinge != "OPEN" } == true
@@ -648,8 +645,8 @@ class JarvisBridge @Inject constructor(
             lastLiveTakenAt = now
             lastLiveUri = savedUri?.toString().orEmpty()
 
-            val maxSide = if (highRes) 4032 else 1600
-            val quality = if (highRes) 92 else 86
+            val maxSide = if (highRes) 4032 else 2560
+            val quality = if (highRes) 95 else 92
             val (jpeg, bounds) = decodeUprightJpeg(snap.bytes, maxSide = maxSide, quality = quality)
                 ?: (snap.bytes to imageBounds(snap.bytes))
             ws.send(

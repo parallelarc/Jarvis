@@ -578,6 +578,7 @@ class LiveStream(
         }
         val p = Params(app, session, quality, bitrate, frameRate, overWifi, groupBand, auto, liveAi, wifi, wifiSsid, wifiPassword, wifiOpen, muteAudio)
         params = p
+        startRejected = false
         groupStalls = 0
         _suggestGlassesHost.value = false
         _auto.value = auto
@@ -656,13 +657,26 @@ class LiveStream(
         val r = _rung.value ?: Rung(p.quality, p.bitrate, p.frameRate)
         var configured = configure(r, if (p.liveAi) 0 else 1)
         say("Configure video ${r.words}: ${configured.words()}")
-        // Too much for these glasses: the pilot walks down until they take one.
-        while (p.auto && configured != null && configured.code != 0L) {
-            val next = pilot.refused(System.currentTimeMillis()) ?: break
-            _rung.value = next
-            requested = next.quality
-            configured = configure(next)
-            say("Configure video ${next.words}: ${configured.words()}")
+        // Too much for these glasses: walk down to the highest accepted resolution.
+        if (p.auto) {
+            while (configured != null && configured.code != 0L) {
+                val next = pilot.refused(System.currentTimeMillis()) ?: break
+                _rung.value = next
+                requested = next.quality
+                configured = configure(next)
+                say("Configure video ${next.words}: ${configured.words()}")
+            }
+        } else if (!p.liveAi && configured != null && configured.code in 2L..3L) {
+            val fallbacks = listOf(StreamQuality.HIGH, StreamQuality.MEDIUM, StreamQuality.LOW, StreamQuality.VERY_LOW)
+                .filter { it.height < r.quality.height }
+            for (q in fallbacks) {
+                val candidate = Rung(q, r.bitrate, r.frameRate)
+                _rung.value = candidate
+                requested = q
+                configured = configure(candidate, 1)
+                say("Configure fallback ${candidate.words}: ${configured.words()}")
+                if (configured == null || configured.code == 0L || configured.code >= 0xc000L) break
+            }
         }
         if (configured == null || configured.code != 0L) {
             startRejected = true
@@ -1235,20 +1249,19 @@ class LiveStream(
     /**
      * Captures a single camera image without requiring MobileConfig `ROBUSTA`:
      * reuses an active stream if one is already running, otherwise tries:
-     *   0) Bluetooth `MMAI_LIVE` (H.264/HEVC auto-negotiated),
-     *   1) Bluetooth `LIVE_STREAMING` (`FAIR_DEMO`, 432x768, muted audio),
-     *   2) Wi-Fi Direct `LIVE_STREAMING` (`FAIR_DEMO`, 720x1280, muted audio, auto-resuming Bluetooth afterward),
+     *   0) Bluetooth `LIVE_STREAMING` (`FAIR_DEMO`, starting at 1080p @ 6 fps / 450 kbps for unbinned ISP sharpness, muted audio, ~2.4s),
+     *   1) Wi-Fi Direct `LIVE_STREAMING` (`FAIR_DEMO`, 1080p @ 24 fps, muted audio, auto-resuming Bluetooth afterward),
      * remembering whichever tier succeeded on this firmware for instant subsequent captures.
      */
     suspend fun snapOverBluetooth(photoWaitMs: Long = 2_800L): LiveSnap? = snapLock.withLock {
         stopping?.takeIf { it.isActive }?.let { s -> withTimeoutOrNull(5_000L) { s.join() } }
         if (_running.value || job?.isActive == true) {
-            return@withLock grabFromActiveStream(startedSince = 0L, readyWaitMs = 6_000L, photoWaitMs = photoWaitMs)
+            return@withLock grabFromActiveStream(startedSince = 0L, readyWaitMs = 6_000L, photoWaitMs = photoWaitMs, settleMs = 0L)
         }
         if (connection.state.value.link != LinkState.READY || inCase() || lent.get()) return@withLock null
 
-        val first = preferredSnapTier.coerceIn(0, 2)
-        val order = listOf(first) + (0..2).filter { it != first }
+        val first = preferredSnapTier.coerceIn(0, 1)
+        val order = listOf(first) + (0..1).filter { it != first }
         for (tier in order) {
             stopping?.takeIf { it.isActive }?.let { s -> withTimeoutOrNull(5_000L) { s.join() } }
             if (connection.state.value.link != LinkState.READY && wifi == null) {
@@ -1259,31 +1272,26 @@ class LiveStream(
             val attemptAt = System.currentTimeMillis()
             val readyBudgetMs = when (tier) {
                 0 -> {
-                    say("Snap tier 0: Bluetooth MMAI_LIVE")
-                    startLiveAi()
-                    4_000L
-                }
-                1 -> {
-                    say("Snap tier 1: Bluetooth LIVE_STREAMING")
+                    say("Snap tier 0: Bluetooth LIVE_STREAMING (1080p still ISP)")
                     start(
                         app = GlassesApp.LIVE_STREAMING,
                         session = SessionApp.FAIR_DEMO,
-                        quality = StreamQuality.LOW,
-                        bitrate = 350_000,
-                        frameRate = 12,
+                        quality = StreamQuality.FULL_HD,
+                        bitrate = 450_000,
+                        frameRate = 6,
                         overWifi = false,
                         liveAi = false,
                         muteAudio = true,
                     )
-                    4_800L
+                    5_000L
                 }
                 else -> {
-                    say("Snap tier 2: Wi-Fi Direct LIVE_STREAMING")
+                    say("Snap tier 1: Wi-Fi Direct LIVE_STREAMING (1080p)")
                     start(
                         app = GlassesApp.LIVE_STREAMING,
                         session = SessionApp.FAIR_DEMO,
-                        quality = StreamQuality.HIGH,
-                        bitrate = 2_000_000,
+                        quality = StreamQuality.FULL_HD,
+                        bitrate = 3_500_000,
                         frameRate = 24,
                         overWifi = true,
                         groupBand = BAND_2GHZ,
@@ -1295,7 +1303,7 @@ class LiveStream(
             }
 
             val snap = try {
-                grabFromActiveStream(startedSince = attemptAt, readyWaitMs = readyBudgetMs, photoWaitMs = photoWaitMs)
+                grabFromActiveStream(startedSince = attemptAt, readyWaitMs = readyBudgetMs, photoWaitMs = photoWaitMs, settleMs = 450L)
             } finally {
                 withContext(NonCancellable) {
                     stop()
@@ -1307,22 +1315,31 @@ class LiveStream(
                 say("Snap succeeded on tier $tier (heic=${snap.heic}, ${snap.bytes.size / 1000} KB)")
                 return@withLock snap
             }
+            delay(250)
             say("Snap tier $tier produced no image; advancing")
         }
         null
     }
 
-    private suspend fun grabFromActiveStream(startedSince: Long, readyWaitMs: Long, photoWaitMs: Long): LiveSnap? {
+    private suspend fun grabFromActiveStream(
+        startedSince: Long,
+        readyWaitMs: Long,
+        photoWaitMs: Long,
+        settleMs: Long,
+    ): LiveSnap? {
         val readyDeadline = System.currentTimeMillis() + readyWaitMs
         while (System.currentTimeMillis() < readyDeadline) {
             if (_status.value.phase == LivePhase.FAILED || startRejected) return null
             val readyFrame = if (startedSince == 0L) receiver.lastFrameAt > 0L else receiver.lastFrameAt >= startedSince
             if (readyFrame && receiver.codecConfig.value != null) break
-            delay(80)
+            delay(60)
         }
         val hasStream = (if (startedSince == 0L) receiver.lastFrameAt > 0L else receiver.lastFrameAt >= startedSince) &&
             receiver.codecConfig.value != null
         if (!hasStream && _status.value.phase != LivePhase.RUNNING) return null
+
+        // Let camera 3A (auto-exposure / white-balance / electronic stabilization) settle after cold sensor power-on.
+        if (settleMs > 0L) delay(settleMs)
 
         capturePhoto(waitMs = photoWaitMs)?.takeIf { it.isNotEmpty() }?.let { heic ->
             return LiveSnap(heic, heic = true)
@@ -1333,7 +1350,7 @@ class LiveStream(
             frameNow()?.takeIf { it.isNotEmpty() }?.let { jpeg ->
                 return LiveSnap(jpeg, heic = false)
             }
-            delay(120)
+            delay(100)
         }
         return null
     }
