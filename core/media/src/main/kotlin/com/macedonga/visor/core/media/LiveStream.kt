@@ -516,6 +516,7 @@ class LiveStream(
                 if (err.serviceId == SVC_MEDIA_STREAMING_CONTROL) {
                     val code = err.errorId.toLong()
                     say("DataX error on svc51350: 0x%04x".format(err.errorId))
+                    if (receiver.lastFrameAt <= startedAt) startRejected = true
                     answers.forEach { (n, deferred) ->
                         deferred.complete(StreamAnswer(n, code, "DataX 0x%04x".format(err.errorId)))
                     }

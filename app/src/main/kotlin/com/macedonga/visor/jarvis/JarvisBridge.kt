@@ -13,10 +13,14 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.ExifInterface
 import android.media.MediaRecorder
+import android.content.ContentUris
 import android.net.Uri
 import android.os.SystemClock
+import android.provider.MediaStore
 import com.macedonga.visor.BuildConfig
+import com.macedonga.visor.connection.GlassesService
 import com.macedonga.visor.core.assistant.Assistant
+import com.macedonga.visor.core.connection.CAMERA_PHOTO_STARTED
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesLink
 import com.macedonga.visor.core.connection.PrompterLook
@@ -28,6 +32,8 @@ import com.macedonga.visor.core.media.GlassesConfig
 import com.macedonga.visor.core.media.LiveStream
 import com.macedonga.visor.core.media.MediaImport
 import com.macedonga.visor.core.session.LinkState
+import com.macedonga.visor.gallery.AutoImport
+import com.macedonga.visor.gallery.ImportChoice
 import com.macedonga.visor.outside.ROBUSTA
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.ByteArrayInputStream
@@ -51,6 +57,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -136,6 +143,7 @@ class JarvisBridge @Inject constructor(
     private val media: MediaImport,
     private val live: LiveStream,
     private val glassesConfig: GlassesConfig,
+    private val importChoice: ImportChoice,
 ) {
     private val prefs = context.getSharedPreferences("jarvis_bridge_v2", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -162,6 +170,8 @@ class JarvisBridge @Inject constructor(
     @Volatile private var lastLiveHeic: Boolean = false
     @Volatile private var lastLiveTakenAt: Long = 0L
     @Volatile private var lastLiveUri: String = ""
+    @Volatile private var lastPushedPreviewHandle: String = ""
+    @Volatile private var bgSyncJob: Job? = null
     private var watchingDevice = false
 
     val configState = glassesConfig.state
@@ -196,6 +206,15 @@ class JarvisBridge @Inject constructor(
     }
 
     fun ensureStarted() {
+        if (connection.state.value.link != LinkState.READY) {
+            runCatching { GlassesService.reconnect(context) }
+        }
+        if (!prefs.getBoolean("auto_import_primed", false)) {
+            prefs.edit().putBoolean("auto_import_primed", true).apply()
+            if (importChoice.mode.value == AutoImport.CHARGING) {
+                importChoice.set(AutoImport.ALWAYS)
+            }
+        }
         if (!watchingDevice) {
             watchingDevice = true
             scope.launch {
@@ -212,8 +231,73 @@ class JarvisBridge @Inject constructor(
                     .distinctUntilChanged()
                     .collect { pushDeviceState() }
             }
+            // Watch physical shutter presses on the glasses: refresh capture list over Bluetooth (~1s preview)
+            // and schedule non-blocking background 12MP gallery sync once voice conversation is idle.
+            scope.launch {
+                connection.state
+                    .map { it.device?.camera }
+                    .distinctUntilChanged()
+                    .collect { cam ->
+                        if (cam == CAMERA_PHOTO_STARTED) {
+                            delay(650)
+                            media.refresh()
+                            scheduleIdleGallerySync()
+                        }
+                    }
+            }
+            // As soon as any new photo's ~1s Bluetooth preview JPEG arrives on the phone, proactively push it to Mac jarvisd!
+            scope.launch {
+                var seeded = false
+                combine(media.captures, media.previews) { list, prevs ->
+                    val newest = list.firstOrNull { !it.isVideo } ?: return@combine null
+                    val file = newest.preview?.id?.let { prevs[it] }?.takeIf { it.exists() } ?: return@combine null
+                    newest to file
+                }.collect { pair ->
+                    if (pair == null) return@collect
+                    val (capture, previewFile) = pair
+                    if (!seeded) {
+                        seeded = true
+                        lastPushedPreviewHandle = capture.handle
+                        return@collect
+                    }
+                    if (capture.handle == lastPushedPreviewHandle) return@collect
+                    lastPushedPreviewHandle = capture.handle
+                    val ws = socket ?: return@collect
+                    val raw = runCatching { previewFile.readBytes() }.getOrNull() ?: return@collect
+                    val (jpeg, bounds) = decodeUprightJpeg(raw, maxSide = 2048, quality = 90) ?: (raw to imageBounds(raw))
+                    ws.send(
+                        JSONObject()
+                            .put("type", "camera.preview_pushed")
+                            .put("captureId", capture.handle)
+                            .put("takenAt", capture.takenAtMillis ?: System.currentTimeMillis())
+                            .put("width", bounds.first)
+                            .put("height", bounds.second)
+                            .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
+                            .toString(),
+                    )
+                    scheduleIdleGallerySync()
+                }
+            }
         }
         if (loopJob?.isActive != true) restartConnection()
+    }
+
+    /** Brings 12MP originals over Wi-Fi Direct in the background ONLY while no voice turn is active. */
+    private fun scheduleIdleGallerySync(delayMs: Long = 5_000L) {
+        bgSyncJob?.cancel()
+        bgSyncJob = scope.launch {
+            delay(delayMs)
+            while (_state.value.active) delay(2_000L)
+            delay(1_500L)
+            if (!_state.value.active &&
+                connection.state.value.link == LinkState.READY &&
+                media.fresh.value.isNotEmpty() &&
+                !media.importing.value &&
+                !live.usingWifi
+            ) {
+                media.importAllNew()
+            }
+        }
     }
 
     @Synchronized
@@ -389,6 +473,15 @@ class JarvisBridge @Inject constructor(
                 val highRes = msg.optBoolean("highRes", false)
                 scope.launch { handleCameraSnap(ws, reqId, highRes) }
             }
+            "camera.latest_phone" -> {
+                val reqId = msg.optString("requestId")
+                val highRes = msg.optBoolean("highRes", false)
+                scope.launch { handleCameraLatestPhone(ws, reqId, highRes) }
+            }
+            "camera.enable_robusta" -> {
+                val reqId = msg.optString("requestId")
+                scope.launch { handleEnableRobusta(ws, reqId) }
+            }
             "camera.fetch_hd" -> {
                 val reqId = msg.optString("requestId")
                 val captureId = msg.optString("captureId", "latest")
@@ -461,7 +554,13 @@ class JarvisBridge @Inject constructor(
                         onPcm16k = { bytes -> ws.send(bytes.toByteString()) },
                     )
                 } else {
-                    check(connection.state.value.link == LinkState.READY) { "GLASSES_OFFLINE" }
+                        check(
+                            connection.state.value.link == LinkState.READY ||
+                                run {
+                                    runCatching { GlassesService.reconnect(context) }
+                                    withTimeoutOrNull(10_000L) { connection.state.first { it.link == LinkState.READY } } != null
+                                },
+                        ) { "GLASSES_OFFLINE" }
                     assistant.wakeWord.streamContinuous(
                         onStarted = {
                             _state.update {
@@ -597,27 +696,157 @@ class JarvisBridge @Inject constructor(
     }
 
     /**
-     * Explicitly reads MobileConfig (even on AirShield 16 full-report firmware) and enables `wearables_robusta.demo_enabled`
-     * for users who want physical shutter sound & on-glasses storage in addition to Bluetooth Live capture.
+     * Explicitly reads MobileConfig over Wi-Fi Direct (~15s even on AirShield 16 full-report firmware, with Bluetooth fallback)
+     * and writes `wearables_robusta.demo_enabled = true` so remote `SHORT_BUTTON` hardware shutter works natively in ~0.3s.
      */
     suspend fun enableRobustaShutter(): String? = withContext(Dispatchers.IO) {
-        if (connection.state.value.link != LinkState.READY) return@withContext "眼镜未连接"
+        if (connection.state.value.link != LinkState.READY) {
+            runCatching { GlassesService.reconnect(context) }
+            withTimeoutOrNull(20_000L) { connection.state.first { it.link == LinkState.READY } }
+        }
+        if (connection.state.value.link != LinkState.READY) return@withContext "眼镜未连接（请确认镜腿已展开）"
         if (glassesConfig.state.value.params.isEmpty()) {
-            glassesConfig.read(asked = true)
-            val loaded = withTimeoutOrNull(6 * 60_000L) {
-                glassesConfig.state.first { it.busy == null && (it.params.isNotEmpty() || it.note != null) }
-            }
-            if (loaded == null || glassesConfig.state.value.params.isEmpty()) {
-                return@withContext "未能读取眼镜固件配置，请保持眼镜在身边重试"
+            val loaded = glassesConfig.readOverWifi(live)
+            if (!loaded || glassesConfig.state.value.params.isEmpty()) {
+                return@withContext "未能读取眼镜固件配置，请保持眼镜展开并在身边重试"
             }
         }
         if (ROBUSTA !in glassesConfig.state.value.params) return@withContext "当前固件未包含 Robusta 快门参数"
+        withTimeoutOrNull(15_000L) { connection.state.first { it.link == LinkState.READY } }
         glassesConfig.send(mapOf(ROBUSTA to true))
     }
+
+    private suspend fun handleEnableRobusta(ws: WebSocket, requestId: String) {
+        if (glassesConfig.state.value.values[ROBUSTA] == true) {
+            ws.send(
+                JSONObject().put("type", "camera.result").put("requestId", requestId)
+                    .put("ok", true).put("status", "already_enabled").toString(),
+            )
+            return
+        }
+        val err = enableRobustaShutter()
+        if (err == null) {
+            ws.send(
+                JSONObject().put("type", "camera.result").put("requestId", requestId)
+                    .put("ok", true).put("status", "written_restart_glasses_once").toString(),
+            )
+        } else {
+            sendCameraError(ws, requestId, err)
+        }
+    }
+
+    /**
+     * Reads the newest photo available right now with 0ms camera shutter wait:
+     * compares the newest photo in the phone's system MediaStore gallery (imported 12MP glasses photos, phone camera shots,
+     * screenshots) against any freshly pressed glasses physical-shutter capture whose ~1s Bluetooth preview is already here.
+     */
+    private suspend fun handleCameraLatestPhone(ws: WebSocket, requestId: String, highRes: Boolean) {
+        if (connection.state.value.link == LinkState.READY) {
+            media.refresh()
+            delay(250)
+        }
+        val galleryLatest = queryLatestGalleryImage()
+        val newestGlasses = media.captures.value.firstOrNull { !it.isVideo }
+        val glassesAt = newestGlasses?.takenAtMillis ?: 0L
+        val galleryAt = galleryLatest?.second ?: 0L
+
+        // If a physical-button shot was taken on the glasses more recently than anything in MediaStore:
+        if (newestGlasses != null && glassesAt > galleryAt + 1_500L && newestGlasses.handle !in media.index.entries.value) {
+            if (highRes) {
+                handleCameraFetchHd(ws, requestId, newestGlasses.handle)
+                return
+            }
+            val previewId = newestGlasses.preview?.id
+            val previewFile = if (previewId != null) {
+                media.previews.value[previewId]?.takeIf { it.exists() } ?: withTimeoutOrNull(3_000L) {
+                    media.previews.map { it[previewId] }.first { it != null && it.exists() }
+                }
+            } else null
+            if (previewFile != null) {
+                val raw = previewFile.readBytes()
+                val (jpeg, bounds) = decodeUprightJpeg(raw, maxSide = 2560, quality = 90) ?: (raw to imageBounds(raw))
+                scheduleIdleGallerySync()
+                ws.send(
+                    JSONObject().put("type", "camera.result").put("requestId", requestId)
+                        .put("ok", true)
+                        .put("captureId", newestGlasses.handle)
+                        .put("captureMode", "glasses_bluetooth_preview")
+                        .put("takenAt", glassesAt)
+                        .put("isHd", false)
+                        .put("width", bounds.first)
+                        .put("height", bounds.second)
+                        .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
+                        .toString(),
+                )
+                return
+            }
+        }
+
+        if (galleryLatest != null) {
+            val (uri, takenAt, displayName) = galleryLatest
+            val rawBytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            if (rawBytes != null && rawBytes.isNotEmpty()) {
+                val maxSide = if (highRes) 4032 else 2560
+                val quality = if (highRes) 94 else 90
+                val (jpeg, bounds) = decodeUprightJpeg(rawBytes, maxSide = maxSide, quality = quality)
+                    ?: (rawBytes to imageBounds(rawBytes))
+                ws.send(
+                    JSONObject().put("type", "camera.result").put("requestId", requestId)
+                        .put("ok", true)
+                        .put("captureId", displayName.ifBlank { "gallery-$takenAt" })
+                        .put("captureMode", "phone_gallery_latest")
+                        .put("takenAt", takenAt)
+                        .put("isHd", bounds.first >= 2000 || bounds.second >= 2000)
+                        .put("width", bounds.first)
+                        .put("height", bounds.second)
+                        .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
+                        .toString(),
+                )
+                return
+            }
+        }
+
+        // Fallback if MediaStore is empty or unreadable: pull newest glasses capture
+        if (newestGlasses != null) {
+            handleCameraFetchHd(ws, requestId, newestGlasses.handle)
+        } else {
+            sendCameraError(ws, requestId, "NO_RECENT_PHOTO")
+        }
+    }
+
+    private fun queryLatestGalleryImage(): Triple<Uri, Long, String>? = runCatching {
+        val projection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.DATE_ADDED,
+            MediaStore.Images.Media.DISPLAY_NAME,
+        )
+        context.contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            projection,
+            "${MediaStore.Images.Media.IS_PENDING} = 0",
+            null,
+            "${MediaStore.Images.Media.DATE_ADDED} DESC",
+        )?.use { cursor ->
+            if (!cursor.moveToFirst()) return@runCatching null
+            val id = cursor.getLong(0)
+            val dateTaken = cursor.getLong(1)
+            val dateAddedSec = cursor.getLong(2)
+            val name = cursor.getString(3).orEmpty()
+            val ts = if (dateTaken > 1_000_000_000_000L) dateTaken else dateAddedSec * 1000L
+            Triple(ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id), ts, name)
+        }
+    }.getOrNull()
 
     // ---------------- Camera Preview & Full-Resolution HD Airship Pull ----------------
 
     private suspend fun handleCameraSnap(ws: WebSocket, requestId: String, highRes: Boolean) {
+        if (connection.state.value.link != LinkState.READY) {
+            runCatching { GlassesService.reconnect(context) }
+            withTimeoutOrNull(12_000L) { connection.state.first { it.link == LinkState.READY } }
+        }
         if (connection.state.value.link != LinkState.READY) {
             sendCameraError(ws, requestId, "GLASSES_OFFLINE")
             return
@@ -689,10 +918,11 @@ class JarvisBridge @Inject constructor(
         }
         val previewAssetId = created.preview?.id
         val previewFile = if (previewAssetId != null) {
-            withTimeoutOrNull(10_000) {
+            withTimeoutOrNull(6_000) {
                 media.previews.map { it[previewAssetId] }.first { it != null && it.exists() }
             }
         } else null
+        scheduleIdleGallerySync()
 
         if (previewFile == null) {
             ws.send(

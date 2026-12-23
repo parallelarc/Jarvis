@@ -102,6 +102,26 @@ async def glasses_take_photo(high_res: bool = False) -> list[TextContent | Image
 
 
 @mcp.tool()
+async def glasses_get_latest_photo(high_res: bool = False) -> list[TextContent | ImageContent]:
+    """零快门等待读取最近一张照片（自动取刚按眼镜实体快门经蓝牙秒传过来的最新照片、或手机相册里最新一张照片/截屏）。若需阅读极小字可设 high_res=True 拉取 1200 万像素原图。"""
+    async with httpx.AsyncClient(timeout=95.0 if high_res else 20.0) as client:
+        r = await client.post(
+            f"{_base_url()}/internal/glasses/camera",
+            headers=_headers(),
+            json={"action": "latest_phone", "highRes": high_res},
+        )
+        data = r.json()
+        b64 = data.pop("jpegBase64", None)
+        summary = json.dumps(data, ensure_ascii=False)
+        if b64:
+            return [
+                TextContent(type="text", text=summary),
+                Image(data=base64.b64decode(b64), format="jpeg").to_image_content(),
+            ]
+        return [TextContent(type="text", text=summary)]
+
+
+@mcp.tool()
 async def glasses_get_hd_photo(capture_id: str = "latest") -> list[TextContent | ImageContent]:
     """按 capture_id（或传 'latest' 获取最新一张）拉取全分辨率高清图像（支持蓝牙抓拍原图与 Airship 机内原图），适合阅读屏幕报错、小字标签或电路细节。"""
     async with httpx.AsyncClient(timeout=95.0) as client:

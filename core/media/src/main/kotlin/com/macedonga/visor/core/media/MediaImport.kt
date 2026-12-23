@@ -14,6 +14,7 @@ import com.macedonga.visor.core.connection.productId
 import com.macedonga.visor.core.identity.IdentityBundle
 import com.macedonga.visor.core.identity.IdentityStore
 import com.macedonga.visor.core.protocol.Wire
+import com.macedonga.visor.core.session.DataXConnection
 import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.session.LinkStateChanged
 import com.macedonga.visor.core.session.ProtocolError
@@ -614,14 +615,24 @@ class MediaImport(
      * [mode] is BugReportParams.mode (field 6.1), null for the glasses' default.
      */
     fun requestBugReport(mode: Int? = null) {
+        val request = buildBugReportRequest(mode)
+        connection.submit { it.sendOnService(SVC_BUG_REPORTER, MT_REQUEST_BUG_REPORT, request) }
+        say("Asked the glasses for a bug report. It comes over airship: minutes over Bluetooth, seconds over Wi-Fi.")
+    }
+
+    /** Asks for a bug report directly over an active DataX session (such as a Wi-Fi Direct session, taking seconds for 5 MB). */
+    suspend fun requestBugReportOn(mux: DataXConnection, mode: Int? = null) {
+        mux.sendOnService(SVC_BUG_REPORTER, MT_REQUEST_BUG_REPORT, buildBugReportRequest(mode))
+        say("Asked the glasses for a bug report over active Wi-Fi session.")
+    }
+
+    private fun buildBugReportRequest(mode: Int?): ByteArray {
         val id = UUID.randomUUID().toString()
         fun text(field: Int, value: String) = Wire.fieldString(field, value)
         fun entry(key: String, value: String) = Wire.fieldBytes(5, text(1, key) + text(2, value))
-        val request = text(1, "Meta AI") + Wire.fieldVarintNonZero(2, 1) + text(3, "") + text(4, id) +
+        return text(1, "Meta AI") + Wire.fieldVarintNonZero(2, 1) + text(3, "") + text(4, id) +
             entry("bug_category_label", "visor") + entry("is_constellation", "false") + entry("bug_report_id", id) +
             (mode?.let { Wire.fieldBytes(6, Wire.fieldVarintNonZero(1, it.toLong())) } ?: ByteArray(0))
-        connection.submit { it.sendOnService(SVC_BUG_REPORTER, MT_REQUEST_BUG_REPORT, request) }
-        say("Asked the glasses for a bug report. It comes over airship: minutes over Bluetooth, seconds over Wi-Fi.")
     }
 
     private fun onBugReporter(data: ServiceData) {

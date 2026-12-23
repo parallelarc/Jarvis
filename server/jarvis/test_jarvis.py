@@ -8,7 +8,13 @@ import unittest
 import numpy as np
 from starlette.testclient import TestClient
 
-from jarvisd import JarvisHubState, classify_fast_hardware_command, create_app, needs_visual_precapture
+from jarvisd import (
+    JarvisHubState,
+    classify_fast_hardware_command,
+    create_app,
+    needs_latest_photo_attach,
+    needs_visual_precapture,
+)
 from speech_engine import SpeechEngine, phrase_boundary, summarize_for_hud
 
 
@@ -277,6 +283,54 @@ class JarvisHubTests(unittest.TestCase):
         self.assertFalse(needs_visual_precapture("帮我拍张照吧"))
         self.assertFalse(needs_visual_precapture("看看前端会话测试跑完没有"))
         self.assertFalse(needs_visual_precapture("我刚才已经拍了一张你去看看那张照片里有什么"))
+
+        # Latest-photo 0ms attach triggers on button/gallery references
+        self.assertTrue(needs_latest_photo_attach("我刚才已经拍了一张你去看看那张照片里有什么"))
+        self.assertTrue(needs_latest_photo_attach("看看我刚拍的照片"))
+        self.assertTrue(needs_latest_photo_attach("读一下手机里最近那张图"))
+        self.assertFalse(needs_latest_photo_attach("帮我拍张照吧"))
+        self.assertFalse(needs_latest_photo_attach("看看前端会话测试跑完没有"))
+
+    def test_bluetooth_preview_push_and_zero_wait_latest_photo(self) -> None:
+        state = JarvisHubState(
+            token="test-secret-token-1234567890",
+            speech=FakeSpeechEngine(),
+            codex=FakeCodexHub(),
+        )
+        app = create_app(state)
+        headers = {"Authorization": "Bearer test-secret-token-1234567890"}
+        fake_jpeg = b"\xff\xd8\xff\xe0BUTTON_PREVIEW\xff\xd9"
+
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
+                ws.receive_json()
+                ws.send_json(
+                    {
+                        "type": "camera.preview_pushed",
+                        "captureId": "btn-cap-99",
+                        "takenAt": 1798033999000,
+                        "width": 1080,
+                        "height": 1440,
+                        "jpegBase64": base64.b64encode(fake_jpeg).decode("ascii"),
+                    }
+                )
+                # Poll briefly until ws loop ingests camera.preview_pushed
+                import time
+
+                for _ in range(20):
+                    if state.latest_pushed_photo is not None:
+                        break
+                    time.sleep(0.02)
+                self.assertIsNotNone(state.latest_pushed_photo)
+
+                res = client.post(
+                    "/internal/glasses/camera",
+                    headers=headers,
+                    json={"action": "latest_phone", "highRes": False},
+                ).json()
+                self.assertTrue(res["ok"])
+                self.assertEqual(res["captureId"], "btn-cap-99")
+                self.assertEqual(res["captureMode"], "glasses_button_cached")
 
 
 if __name__ == "__main__":

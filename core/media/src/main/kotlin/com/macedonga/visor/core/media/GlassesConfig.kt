@@ -133,6 +133,34 @@ class GlassesConfig(
     /** [read], waited for: true once the report came in. A second ask joins the read on its way. */
     suspend fun readNow(): Boolean = readAsync().await()
 
+    /**
+     * Reads the glasses' MobileConfig over Wi-Fi Direct (~10-20s even for 5 MB AirShield 16 full reports),
+     * falling back to Bluetooth if Wi-Fi Direct cannot be opened.
+     */
+    suspend fun readOverWifi(live: LiveStream): Boolean {
+        if (_state.value.params.isNotEmpty()) return true
+        reading?.takeIf { it.isActive }?.let { return it.await() }
+        val done = CompletableDeferred<Boolean>().also { waiting = it }
+        _state.update { it.copy(busy = ConfigBusy.READING_FULL, note = null) }
+        return try {
+            val wifiErr = live.overWifi { mux ->
+                media.requestBugReportOn(mux, mode = null)
+                val ok = withTimeoutOrNull(90_000L) { done.await() } == true
+                if (ok) null else "bug_report_timeout"
+            }
+            if (wifiErr == null && _state.value.params.isNotEmpty()) {
+                true
+            } else {
+                media.requestBugReport(null)
+                withTimeoutOrNull(READ_TIMEOUT_MS) { done.await() } == true
+            }
+        } finally {
+            waiting = null
+            val ok = _state.value.params.isNotEmpty()
+            _state.update { it.copy(busy = null, note = if (ok) it.note else ConfigNote(ConfigNote.Kind.NOT_READ)) }
+        }
+    }
+
     /** The configuration, read once if it never was, after any photos still to come over; [onRead] hears the read start. True once there is one. */
     suspend fun readOnce(timeoutMs: Long, onRead: () -> Unit): Boolean {
         if (_state.value.params.isNotEmpty()) return true

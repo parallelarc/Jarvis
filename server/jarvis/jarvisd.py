@@ -55,7 +55,10 @@ _PURE_VIDEO_STOP_CMDS = {
 _PURE_BATTERY_CMDS = {
     "眼镜电量", "眼镜还有多少电", "看看眼镜电量", "查下眼镜电量", "查看眼镜电量", "眼镜多少电", "还有多少电",
 }
-_PAST_PHOTO_RE = re.compile(r"(?:刚才|刚刚|上一张|前一张|最新一张|相册里|已经拍)")
+_PAST_PHOTO_RE = re.compile(
+    r"(?:刚才|刚刚|刚拍|上一张|前一张|最新一张|最新那张|最近那张|最后一张|手机里那张|相册里|已经拍|拍的那张|这张照片|那张照片|这张图)"
+)
+_EXPLICIT_RESNAP_RE = re.compile(r"(?:再拍|重拍|重新拍|拍张照|拍一张|拍个照|拍张照片)")
 _TAKE_PHOTO_INTENT_RE = re.compile(r"(?:拍张照|拍一张|拍个照|拍张照片|拍照)")
 _LOOK_AT_VIEW_RE = re.compile(
     r"(?:(?:看看|看下|看一看|瞧瞧|读一下|读下|认一下|识别|翻译).{0,8}(?:前面|面前|眼前|手里|手上|桌上|屏幕上|纸上|黑板上|这个|这张)"
@@ -83,8 +86,16 @@ def classify_fast_hardware_command(transcript: str) -> str | None:
     return None
 
 
+def needs_latest_photo_attach(transcript: str) -> bool:
+    """True when the user refers to a photo they just took on the glasses or the newest image in their phone gallery."""
+    clean = transcript.strip()
+    if not clean or classify_fast_hardware_command(clean) is not None:
+        return False
+    return bool(_PAST_PHOTO_RE.search(clean))
+
+
 def needs_visual_precapture(transcript: str) -> bool:
-    """True when the utterance asks about the live camera view so jarvisd can snap upfront (~2.1s) before Turn 1."""
+    """True when the utterance asks about the live camera view so jarvisd can snap upfront before Turn 1."""
     clean = transcript.strip()
     if not clean or classify_fast_hardware_command(clean) is not None:
         return False
@@ -151,6 +162,7 @@ class JarvisHubState:
         self.tts_cancel = Event()
         self.active_turn_task: asyncio.Task | None = None
         self.pending_rpc: dict[str, asyncio.Future] = {}
+        self.latest_pushed_photo: dict[str, Any] | None = None
         PHOTO_CACHE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def check_auth(self, header_val: str, query_tok: str = "") -> bool:
@@ -370,12 +382,23 @@ class JarvisHubState:
             timeout=90.0 if high_res else 75.0,
             highRes=high_res,
         )
+        return self._persist_photo_result(res, default_suffix="hd" if res.get("isHd") else "preview")
+
+    async def _fetch_latest_phone_photo(self, high_res: bool = False) -> dict[str, Any]:
+        res = await self.call_bridge_rpc(
+            "camera.latest_phone",
+            timeout=90.0 if high_res else 15.0,
+            highRes=high_res,
+        )
+        return self._persist_photo_result(res, default_suffix="latest")
+
+    def _persist_photo_result(self, res: dict[str, Any], default_suffix: str = "preview") -> dict[str, Any]:
         if res.get("jpegBase64"):
             PHOTO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
             raw = base64.b64decode(res["jpegBase64"])
-            cid = res.get("captureId") or secrets.token_hex(4)
-            suffix = "hd" if res.get("isHd") else "preview"
-            saved = PHOTO_CACHE_DIR / f"{cid[:16]}_{suffix}.jpg"
+            cid = str(res.get("captureId") or secrets.token_hex(4))
+            safe_cid = re.sub(r"[^A-Za-z0-9_.-]+", "_", cid)[:24]
+            saved = PHOTO_CACHE_DIR / f"{safe_cid}_{default_suffix}.jpg"
             saved.write_bytes(raw)
             res["savedPath"] = str(saved)
         return res
@@ -456,21 +479,60 @@ class JarvisHubState:
         local_image_path: str | None = None
         prompt_for_codex = transcript
 
-        # Upfront ~2.1s Bluetooth visual pre-capture: skips 6s LLM Turn-1 tool decision & attaches native localImage!
-        if self.bridge_ws is not None and needs_visual_precapture(transcript):
+        # 0ms Instant Attach: if user refers to the photo they just took / phone latest image, OR pressed physical shutter <45s ago!
+        pushed = self.latest_pushed_photo
+        fresh_button_shot = (
+            pushed is not None
+            and (time.time() - float(pushed.get("receivedAt", 0.0))) <= 45.0
+            and Path(str(pushed.get("savedPath", ""))).is_file()
+        )
+        if self.bridge_ws is not None and needs_latest_photo_attach(transcript):
             t_snap = time.monotonic()
-            with contextlib.suppress(Exception):
-                snap = await self._snap_and_cache_photo(high_res=False)
-                precapture_ms = int((time.monotonic() - t_snap) * 1000)
-                if snap.get("ok") and snap.get("savedPath"):
-                    local_image_path = str(snap["savedPath"])
-                    cid = snap.get("captureId", "")
-                    await self.push_hud("◐ 已抓拍画面\nJarvis 正在看图…")
-                    prompt_for_codex = (
-                        f"{transcript}\n\n"
-                        f"[系统自动抓拍已完成：当前视角高清照片已直接附在本消息中（captureId={cid}，且已保存到手机相册）。"
-                        "请直接根据所附图片回答用户，不要再次调用 glasses_take_photo。]"
-                    )
+            if fresh_button_shot and pushed is not None:
+                local_image_path = str(pushed["savedPath"])
+                cid = pushed.get("captureId", "")
+                precapture_ms = 0
+                prompt_for_codex = (
+                    f"{transcript}\n\n"
+                    f"[系统已秒级命中你刚按眼镜实体快门同步过来的最新照片并附在本消息中（captureId={cid}）。"
+                    "请直接根据附图回答；仅当图中极小文字看不清需要 1200 万像素原图时，才调用 glasses_get_hd_photo。]"
+                )
+            else:
+                with contextlib.suppress(Exception):
+                    latest = await self._fetch_latest_phone_photo(high_res=False)
+                    precapture_ms = int((time.monotonic() - t_snap) * 1000)
+                    if latest.get("ok") and latest.get("savedPath"):
+                        local_image_path = str(latest["savedPath"])
+                        cid = latest.get("captureId", "")
+                        src_mode = latest.get("captureMode", "phone_gallery_latest")
+                        prompt_for_codex = (
+                            f"{transcript}\n\n"
+                            f"[系统已自动读取手机/眼镜最近一张照片并附在本消息中（source={src_mode}, captureId={cid}）。"
+                            "请直接基于附图回答；仅当需要更高分辨率辨认极小字时再调用 glasses_get_latest_photo(high_res=True) 或 glasses_get_hd_photo。]"
+                        )
+        elif self.bridge_ws is not None and needs_visual_precapture(transcript):
+            if fresh_button_shot and pushed is not None and not _EXPLICIT_RESNAP_RE.search(transcript):
+                local_image_path = str(pushed["savedPath"])
+                cid = pushed.get("captureId", "")
+                precapture_ms = 0
+                prompt_for_codex = (
+                    f"{transcript}\n\n"
+                    f"[检测到用户刚刚按下了眼镜实体拍照键，最新照片已直接附在本消息中（captureId={cid}）。请直接根据附图回答。]"
+                )
+            else:
+                t_snap = time.monotonic()
+                with contextlib.suppress(Exception):
+                    snap = await self._snap_and_cache_photo(high_res=False)
+                    precapture_ms = int((time.monotonic() - t_snap) * 1000)
+                    if snap.get("ok") and snap.get("savedPath"):
+                        local_image_path = str(snap["savedPath"])
+                        cid = snap.get("captureId", "")
+                        await self.push_hud("◐ 已抓拍画面\nJarvis 正在看图…")
+                        prompt_for_codex = (
+                            f"{transcript}\n\n"
+                            f"[系统自动抓拍已完成：当前视角照片已直接附在本消息中（captureId={cid}）。"
+                            "请直接根据所附图片回答用户，不要再次调用 glasses_take_photo。]"
+                        )
 
         t_codex = time.monotonic()
 
@@ -736,19 +798,41 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             if action == "video_stop":
                 res = await state.call_bridge_rpc("camera.video_stop", timeout=12.0)
                 return JSONResponse(res)
+            if action == "enable_robusta":
+                res = await state.call_bridge_rpc("camera.enable_robusta", timeout=360.0)
+                return JSONResponse(res)
+            if action == "latest_phone":
+                high_res = bool(body.get("highRes", False))
+                pushed = state.latest_pushed_photo
+                if (
+                    not high_res
+                    and pushed is not None
+                    and (time.time() - float(pushed.get("receivedAt", 0.0))) <= 60.0
+                    and Path(str(pushed.get("savedPath", ""))).is_file()
+                ):
+                    raw = Path(str(pushed["savedPath"])).read_bytes()
+                    return JSONResponse(
+                        {
+                            "ok": True,
+                            "captureId": pushed.get("captureId", ""),
+                            "captureMode": "glasses_button_cached",
+                            "takenAt": pushed.get("takenAt", 0),
+                            "isHd": False,
+                            "width": pushed.get("width", 0),
+                            "height": pushed.get("height", 0),
+                            "savedPath": pushed["savedPath"],
+                            "jpegBase64": base64.b64encode(raw).decode("ascii"),
+                        }
+                    )
+                res = await state._fetch_latest_phone_photo(high_res=high_res)
+                return JSONResponse(res)
             if action == "fetch_hd":
                 res = await state.call_bridge_rpc(
                     "camera.fetch_hd",
                     timeout=90.0,
                     captureId=str(body.get("captureId", "latest")),
                 )
-                if res.get("jpegBase64"):
-                    PHOTO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-                    raw = base64.b64decode(res["jpegBase64"])
-                    cid = res.get("captureId") or secrets.token_hex(4)
-                    saved = PHOTO_CACHE_DIR / f"{cid[:16]}_hd.jpg"
-                    saved.write_bytes(raw)
-                    res["savedPath"] = str(saved)
+                res = state._persist_photo_result(res, default_suffix="hd")
             else:
                 res = await state._snap_and_cache_photo(high_res=bool(body.get("highRes", False)))
             return JSONResponse(res)
@@ -825,6 +909,21 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                         await state.send_json("state.sync", state=res)
 
                     asyncio.create_task(_do_cancel())
+                elif kind == "camera.preview_pushed":
+                    if ev.get("jpegBase64"):
+                        saved_ev = state._persist_photo_result(dict(ev), default_suffix="button")
+                        state.latest_pushed_photo = {
+                            "captureId": saved_ev.get("captureId", ""),
+                            "takenAt": saved_ev.get("takenAt", 0),
+                            "width": saved_ev.get("width", 0),
+                            "height": saved_ev.get("height", 0),
+                            "savedPath": saved_ev.get("savedPath", ""),
+                            "receivedAt": time.time(),
+                        }
+                        print(
+                            f"[camera] Cached instant Bluetooth button preview: {saved_ev.get('captureId')} ({saved_ev.get('width')}x{saved_ev.get('height')})",
+                            flush=True,
+                        )
                 elif kind == "camera.result":
                     req_id = ev.get("requestId", "")
                     fut = state.pending_rpc.get(req_id)
