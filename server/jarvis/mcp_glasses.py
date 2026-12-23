@@ -16,18 +16,23 @@ import httpx
 from mcp.server.mcpserver import Image, MCPServer
 from mcp.types import ImageContent, TextContent
 
-from jarvisd import PORT, TOKEN_FILE, load_or_create_token
+REPO_ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_TOKEN_FILE = REPO_ROOT / "secrets" / "jarvis.token"
+DEFAULT_PORT = 18768
 
 mcp = MCPServer("visor_glasses")
 
 
 def _headers() -> dict[str, str]:
-    tok = load_or_create_token(Path(os.getenv("JARVIS_TOKEN_FILE", TOKEN_FILE)))
+    tok = os.getenv("JARVIS_TOKEN", "").strip()
+    if not tok:
+        p = Path(os.getenv("JARVIS_TOKEN_FILE", str(DEFAULT_TOKEN_FILE)))
+        tok = p.read_text().strip() if p.is_file() else ""
     return {"Authorization": f"Bearer {tok}"}
 
 
 def _base_url() -> str:
-    port = int(os.getenv("JARVIS_PORT", str(PORT)))
+    port = int(os.getenv("JARVIS_PORT", str(DEFAULT_PORT)))
     return f"http://127.0.0.1:{port}"
 
 

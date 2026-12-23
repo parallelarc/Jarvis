@@ -1248,10 +1248,9 @@ class LiveStream(
 
     /**
      * Captures a single camera image without requiring MobileConfig `ROBUSTA`:
-     * reuses an active stream if one is already running, otherwise tries:
-     *   0) Bluetooth `LIVE_STREAMING` (`FAIR_DEMO`, starting at 1080p @ 6 fps / 450 kbps for unbinned ISP sharpness, muted audio, ~2.4s),
-     *   1) Wi-Fi Direct `LIVE_STREAMING` (`FAIR_DEMO`, 1080p @ 24 fps, muted audio, auto-resuming Bluetooth afterward),
-     * remembering whichever tier succeeded on this firmware for instant subsequent captures.
+     * reuses an active stream if one is already running, otherwise always tries Bluetooth `LIVE_STREAMING` first
+     * (`FAIR_DEMO`, 432p @ 300 kbps / 10 fps — empirically ~2.1s over Bluetooth while still returning a 1080x1440
+     * HEIC still photo via `PHOTO_CAST_BUFFER`), falling back to Wi-Fi Direct only if Bluetooth fails.
      */
     suspend fun snapOverBluetooth(photoWaitMs: Long = 2_800L): LiveSnap? = snapLock.withLock {
         stopping?.takeIf { it.isActive }?.let { s -> withTimeoutOrNull(5_000L) { s.join() } }
@@ -1260,9 +1259,8 @@ class LiveStream(
         }
         if (connection.state.value.link != LinkState.READY || inCase() || lent.get()) return@withLock null
 
-        val first = preferredSnapTier.coerceIn(0, 1)
-        val order = listOf(first) + (0..1).filter { it != first }
-        for (tier in order) {
+        // Always try 2s Bluetooth first; never sticky-pin to 12s Wi-Fi Direct.
+        for (tier in listOf(0, 1)) {
             stopping?.takeIf { it.isActive }?.let { s -> withTimeoutOrNull(5_000L) { s.join() } }
             if (connection.state.value.link != LinkState.READY && wifi == null) {
                 withTimeoutOrNull(6_000L) { connection.state.first { it.link == LinkState.READY } } ?: continue
@@ -1272,21 +1270,21 @@ class LiveStream(
             val attemptAt = System.currentTimeMillis()
             val readyBudgetMs = when (tier) {
                 0 -> {
-                    say("Snap tier 0: Bluetooth LIVE_STREAMING (1080p still ISP)")
+                    say("Snap tier 0: Bluetooth LIVE_STREAMING (432p stream -> 1080x1440 HEIC still)")
                     start(
                         app = GlassesApp.LIVE_STREAMING,
                         session = SessionApp.FAIR_DEMO,
-                        quality = StreamQuality.FULL_HD,
-                        bitrate = 450_000,
-                        frameRate = 6,
+                        quality = StreamQuality.LOW,
+                        bitrate = 300_000,
+                        frameRate = 10,
                         overWifi = false,
                         liveAi = false,
                         muteAudio = true,
                     )
-                    5_000L
+                    4_500L
                 }
                 else -> {
-                    say("Snap tier 1: Wi-Fi Direct LIVE_STREAMING (1080p)")
+                    say("Snap tier 1: Wi-Fi Direct LIVE_STREAMING (1080p fallback)")
                     start(
                         app = GlassesApp.LIVE_STREAMING,
                         session = SessionApp.FAIR_DEMO,
@@ -1303,7 +1301,7 @@ class LiveStream(
             }
 
             val snap = try {
-                grabFromActiveStream(startedSince = attemptAt, readyWaitMs = readyBudgetMs, photoWaitMs = photoWaitMs, settleMs = 450L)
+                grabFromActiveStream(startedSince = attemptAt, readyWaitMs = readyBudgetMs, photoWaitMs = photoWaitMs, settleMs = 300L)
             } finally {
                 withContext(NonCancellable) {
                     stop()
@@ -1311,11 +1309,10 @@ class LiveStream(
                 }
             }
             if (snap != null) {
-                preferredSnapTier = tier
                 say("Snap succeeded on tier $tier (heic=${snap.heic}, ${snap.bytes.size / 1000} KB)")
                 return@withLock snap
             }
-            delay(250)
+            delay(200)
             say("Snap tier $tier produced no image; advancing")
         }
         null

@@ -16,6 +16,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import tempfile
 from threading import Event
@@ -37,6 +38,59 @@ SECRETS_DIR = Path(os.getenv("JARVIS_SECRETS_DIR", REPO_ROOT / "secrets"))
 TOKEN_FILE = SECRETS_DIR / "jarvis.token"
 PHOTO_CACHE_DIR = Path(tempfile.gettempdir()) / "jarvis-photos"
 PORT = int(os.getenv("JARVIS_PORT", "18768"))
+
+_FAST_PREFIX_RE = re.compile(r"^(?:嗨|喂|你好|哈喽|贾维斯|jarvis|请|麻烦|帮我|给我|替我|现在|马上|立刻)+", re.IGNORECASE)
+_FAST_SUFFIX_RE = re.compile(r"(?:吧|呢|啊|呀|呗|哈|哦|喔|好吗|可以吗|行吗)+$")
+_PUNCT_RE = re.compile(r"[\s，。！？,.!?、；;：:“”\"'（）()]+")
+
+_PURE_PHOTO_CMDS = {
+    "拍照", "拍张照", "拍一张照", "拍张照片", "拍一张照片", "拍个照", "拍个照片", "咔嚓一张", "来张照片",
+}
+_PURE_VIDEO_START_CMDS = {
+    "开始录像", "开始录视频", "开始拍视频", "录段视频", "录一段视频", "录个视频", "拍段视频", "拍一段视频", "拍个视频", "录像",
+}
+_PURE_VIDEO_STOP_CMDS = {
+    "停止录像", "停止录视频", "停止拍视频", "结束录像", "结束录视频", "别录了", "停下录像", "关闭录像",
+}
+_PURE_BATTERY_CMDS = {
+    "眼镜电量", "眼镜还有多少电", "看看眼镜电量", "查下眼镜电量", "查看眼镜电量", "眼镜多少电", "还有多少电",
+}
+_PAST_PHOTO_RE = re.compile(r"(?:刚才|刚刚|上一张|前一张|最新一张|相册里|已经拍)")
+_TAKE_PHOTO_INTENT_RE = re.compile(r"(?:拍张照|拍一张|拍个照|拍张照片|拍照)")
+_LOOK_AT_VIEW_RE = re.compile(
+    r"(?:(?:看看|看下|看一看|瞧瞧|读一下|读下|认一下|识别|翻译).{0,8}(?:前面|面前|眼前|手里|手上|桌上|屏幕上|纸上|黑板上|这个|这张)"
+    r"|(?:前面|面前|眼前|我手里|我手上)有什么)"
+)
+
+
+def classify_fast_hardware_command(transcript: str) -> str | None:
+    """Return 'photo', 'video_start', 'video_stop', or 'battery' for unambiguous 1-step hardware commands."""
+    core = _PUNCT_RE.sub("", transcript.strip())
+    for _ in range(3):
+        nxt = _FAST_PREFIX_RE.sub("", core)
+        nxt = _FAST_SUFFIX_RE.sub("", nxt)
+        if nxt == core:
+            break
+        core = nxt
+    if core in _PURE_PHOTO_CMDS:
+        return "photo"
+    if core in _PURE_VIDEO_START_CMDS:
+        return "video_start"
+    if core in _PURE_VIDEO_STOP_CMDS:
+        return "video_stop"
+    if core in _PURE_BATTERY_CMDS:
+        return "battery"
+    return None
+
+
+def needs_visual_precapture(transcript: str) -> bool:
+    """True when the utterance asks about the live camera view so jarvisd can snap upfront (~2.1s) before Turn 1."""
+    clean = transcript.strip()
+    if not clean or classify_fast_hardware_command(clean) is not None:
+        return False
+    if _PAST_PHOTO_RE.search(clean):
+        return False
+    return bool(_TAKE_PHOTO_INTENT_RE.search(clean) or _LOOK_AT_VIEW_RE.search(clean))
 
 
 def load_or_create_token(path: Path = TOKEN_FILE) -> str:
@@ -215,10 +269,12 @@ class JarvisHubState:
         turn_session = self.speech_turn
         self.speech_turn = None
         self.phase = "thinking"
+        t_stop = time.monotonic()
         await self.send_json("mic.stop", turnId=tid)
         await self.push_hud("◐ 正在整理语音…")
 
         transcript = await asyncio.to_thread(turn_session.finalize)
+        asr_ms = int((time.monotonic() - t_stop) * 1000)
         self.last_transcript = transcript
         if not transcript.strip():
             self.phase = "idle"
@@ -226,9 +282,14 @@ class JarvisHubState:
             await self.push_hud("○ 未检测到清晰语音")
             return {**self.snapshot(), "ok": False, "error": "NO_SPEECH", "message": "未识别到语音内容"}
 
+        fast_cmd = classify_fast_hardware_command(transcript)
+        if fast_cmd is not None:
+            self.active_turn_task = asyncio.create_task(self._run_fast_hardware_turn(tid, transcript, fast_cmd, t_stop, asr_ms))
+            return self.snapshot()
+
         preview_q = transcript if len(transcript) <= 28 else ("…" + transcript[-27:])
         await self.push_hud(f"◐ Jarvis 思考中\n「{preview_q}」")
-        self.active_turn_task = asyncio.create_task(self._run_codex_and_speak(tid, transcript))
+        self.active_turn_task = asyncio.create_task(self._run_codex_and_speak(tid, transcript, t_stop=t_stop, asr_ms=asr_ms))
         return self.snapshot()
 
     async def cancel_recording(self) -> dict[str, Any]:
@@ -264,18 +325,164 @@ class JarvisHubState:
             return await self.start_recording(source=source)
         return await self.start_recording(source=source)
 
-    async def _run_codex_and_speak(self, turn_id: str, transcript: str) -> None:
+    async def _speak_direct(self, turn_id: str, sentence: str) -> int:
+        """Synthesize and stream a single short reply immediately, returning time-to-first-audio in ms."""
+        self.tts_cancel = Event()
+        t0 = time.monotonic()
+        first_audio_ms = -1
+        started_audio = False
+        loop = asyncio.get_running_loop()
+        chunk_q: asyncio.Queue[bytes | None] = asyncio.Queue()
+
+        def emit(pcm: bytes) -> None:
+            loop.call_soon_threadsafe(chunk_q.put_nowait, pcm)
+
+        def synth() -> None:
+            try:
+                self.speech.synthesize_stream(sentence, emit, self.tts_cancel)
+            finally:
+                loop.call_soon_threadsafe(chunk_q.put_nowait, None)
+
+        fut = loop.run_in_executor(None, synth)
+        try:
+            while True:
+                pcm = await chunk_q.get()
+                if pcm is None:
+                    break
+                if self.tts_cancel.is_set():
+                    break
+                if not started_audio:
+                    started_audio = True
+                    first_audio_ms = int((time.monotonic() - t0) * 1000)
+                    if self.turn_id == turn_id:
+                        self.phase = "speaking"
+                    await self.send_json("tts.start", turnId=turn_id, sampleRate=24000)
+                await self.send_bytes(pcm)
+            await fut
+        finally:
+            if started_audio and not self.tts_cancel.is_set():
+                await self.send_json("tts.end", turnId=turn_id)
+        return first_audio_ms
+
+    async def _snap_and_cache_photo(self, high_res: bool = False) -> dict[str, Any]:
+        res = await self.call_bridge_rpc(
+            "camera.snap",
+            timeout=90.0 if high_res else 75.0,
+            highRes=high_res,
+        )
+        if res.get("jpegBase64"):
+            PHOTO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            raw = base64.b64decode(res["jpegBase64"])
+            cid = res.get("captureId") or secrets.token_hex(4)
+            suffix = "hd" if res.get("isHd") else "preview"
+            saved = PHOTO_CACHE_DIR / f"{cid[:16]}_{suffix}.jpg"
+            saved.write_bytes(raw)
+            res["savedPath"] = str(saved)
+        return res
+
+    async def _run_fast_hardware_turn(self, turn_id: str, transcript: str, cmd: str, t_stop: float, asr_ms: int) -> None:
+        """Zero-LLM ~1-2.5s fast path for unambiguous shutter, video, and battery commands."""
+        t_act = time.monotonic()
+        try:
+            if cmd == "photo":
+                res = await self._snap_and_cache_photo(high_res=False)
+                act_ms = int((time.monotonic() - t_act) * 1000)
+                if res.get("ok"):
+                    answer = "拍好了，已保存到相册。"
+                    hud = "✓ 拍照完成\n已保存到手机相册"
+                else:
+                    err = res.get("error", "未知错误")
+                    answer = "抱歉，刚才相机没有响应，请检查眼镜是否展开佩戴。"
+                    hud = f"! 拍照未成功\n{err}"
+            elif cmd == "video_start":
+                res = await self.call_bridge_rpc("camera.video_start", timeout=10.0, hyperlapse=False)
+                act_ms = int((time.monotonic() - t_act) * 1000)
+                answer = "开始录像了。" if res.get("ok") else "抱歉，录像没有启动成功。"
+                hud = "● 正在录像" if res.get("ok") else "! 录像启动失败"
+            elif cmd == "video_stop":
+                res = await self.call_bridge_rpc("camera.video_stop", timeout=10.0)
+                act_ms = int((time.monotonic() - t_act) * 1000)
+                answer = "录像已停止。" if res.get("ok") else "当前没有正在进行的录像。"
+                hud = "■ 录像已停止" if res.get("ok") else "○ 未在录像"
+            else:  # battery
+                act_ms = 0
+                bat = self.device.get("battery")
+                connected = self.device.get("glassesConnected")
+                if connected and bat is not None:
+                    answer = f"眼镜当前电量百分之{bat}，连接正常。"
+                    hud = f"眼镜电量 {bat}%\n蓝牙连接正常"
+                elif connected:
+                    answer = "眼镜已连接，暂未读到电量数值。"
+                    hud = "眼镜已连接"
+                else:
+                    answer = "眼镜当前未连接。"
+                    hud = "! 眼镜未连接"
+
+            self.last_answer = answer
+            await self.push_hud(hud)
+            await self.send_json("turn.summary", turnId=turn_id, transcript=transcript, answer=answer, hud=hud)
+            tts_ms = await self._speak_direct(turn_id, answer)
+            total_ms = int((time.monotonic() - t_stop) * 1000)
+            print(
+                f"[timing] turn={turn_id} mode=fast:{cmd} asr={asr_ms}ms hw={act_ms}ms tts_first={tts_ms}ms total={total_ms}ms",
+                flush=True,
+            )
+        except asyncio.CancelledError:
+            self.tts_cancel.set()
+            raise
+        except Exception as exc:
+            self.last_error = f"FAST_ERROR: {exc}"
+            await self.push_hud(f"! 执行出错\n{str(exc)[:24]}")
+        finally:
+            if self.turn_id == turn_id and self.phase in ("thinking", "speaking"):
+                self.phase = "idle"
+                await self.send_json("state.sync", state=self.snapshot())
+
+    async def _run_codex_and_speak(
+        self,
+        turn_id: str,
+        transcript: str,
+        *,
+        t_stop: float | None = None,
+        asr_ms: int = 0,
+    ) -> None:
+        t0 = t_stop or time.monotonic()
         self.tts_cancel = Event()
         phrase_queue: asyncio.Queue[str | None] = asyncio.Queue()
         pending_buf = ""
+        precapture_ms = 0
+        first_delta_ms = -1
+        first_tts_ms = -1
+        local_image_path: str | None = None
+        prompt_for_codex = transcript
+
+        # Upfront ~2.1s Bluetooth visual pre-capture: skips 6s LLM Turn-1 tool decision & attaches native localImage!
+        if self.bridge_ws is not None and needs_visual_precapture(transcript):
+            t_snap = time.monotonic()
+            with contextlib.suppress(Exception):
+                snap = await self._snap_and_cache_photo(high_res=False)
+                precapture_ms = int((time.monotonic() - t_snap) * 1000)
+                if snap.get("ok") and snap.get("savedPath"):
+                    local_image_path = str(snap["savedPath"])
+                    cid = snap.get("captureId", "")
+                    await self.push_hud("◐ 已抓拍画面\nJarvis 正在看图…")
+                    prompt_for_codex = (
+                        f"{transcript}\n\n"
+                        f"[系统自动抓拍已完成：当前视角高清照片已直接附在本消息中（captureId={cid}，且已保存到手机相册）。"
+                        "请直接根据所附图片回答用户，不要再次调用 glasses_take_photo。]"
+                    )
+
+        t_codex = time.monotonic()
 
         async def tts_worker() -> None:
+            nonlocal first_tts_ms
             started_audio = False
             try:
                 while not self.tts_cancel.is_set():
                     sentence = await phrase_queue.get()
                     if sentence is None:
                         break
+                    t_tts = time.monotonic()
                     if not started_audio:
                         started_audio = True
                         if self.turn_id == turn_id:
@@ -299,6 +506,8 @@ class JarvisHubState:
                         pcm = await chunk_q.get()
                         if pcm is None:
                             break
+                        if first_tts_ms < 0:
+                            first_tts_ms = int((time.monotonic() - t_tts) * 1000)
                         if not self.tts_cancel.is_set():
                             await self.send_bytes(pcm)
                     await fut
@@ -309,7 +518,9 @@ class JarvisHubState:
         speaker_task = asyncio.create_task(tts_worker())
         try:
             async def on_delta(delta: str) -> None:
-                nonlocal pending_buf
+                nonlocal pending_buf, first_delta_ms
+                if first_delta_ms < 0:
+                    first_delta_ms = int((time.monotonic() - t_codex) * 1000)
                 pending_buf += delta
                 while pending_buf:
                     cut = phrase_boundary(pending_buf)
@@ -324,10 +535,12 @@ class JarvisHubState:
                     await self.push_hud(f"◐ Jarvis {label}…")
 
             answer = await self.codex.ask_master(
-                transcript,
+                prompt_for_codex,
+                local_image_path=local_image_path,
                 on_delta=on_delta,
                 on_activity=on_activity,
             )
+            codex_ms = int((time.monotonic() - t_codex) * 1000)
             if pending_buf.strip():
                 await phrase_queue.put(pending_buf.strip())
             await phrase_queue.put(None)
@@ -337,6 +550,13 @@ class JarvisHubState:
             await self.push_hud(hud_card)
             await self.send_json("turn.summary", turnId=turn_id, transcript=transcript, answer=answer, hud=hud_card)
             await speaker_task
+            total_ms = int((time.monotonic() - t0) * 1000)
+            print(
+                f"[timing] turn={turn_id} mode={'vision_precapture' if local_image_path else 'codex'} "
+                f"asr={asr_ms}ms precapture={precapture_ms}ms codex_ttft={first_delta_ms}ms "
+                f"codex_total={codex_ms}ms tts_first={first_tts_ms}ms total={total_ms}ms",
+                flush=True,
+            )
         except asyncio.CancelledError:
             self.tts_cancel.set()
             with contextlib.suppress(Exception):
@@ -522,19 +742,15 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                     timeout=90.0,
                     captureId=str(body.get("captureId", "latest")),
                 )
+                if res.get("jpegBase64"):
+                    PHOTO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                    raw = base64.b64decode(res["jpegBase64"])
+                    cid = res.get("captureId") or secrets.token_hex(4)
+                    saved = PHOTO_CACHE_DIR / f"{cid[:16]}_hd.jpg"
+                    saved.write_bytes(raw)
+                    res["savedPath"] = str(saved)
             else:
-                res = await state.call_bridge_rpc(
-                    "camera.snap",
-                    timeout=90.0 if body.get("highRes") else 75.0,
-                    highRes=bool(body.get("highRes", False)),
-                )
-            if res.get("jpegBase64"):
-                raw = base64.b64decode(res["jpegBase64"])
-                cid = res.get("captureId") or secrets.token_hex(4)
-                suffix = "hd" if res.get("isHd") else "preview"
-                saved = PHOTO_CACHE_DIR / f"{cid[:16]}_{suffix}.jpg"
-                saved.write_bytes(raw)
-                res["savedPath"] = str(saved)
+                res = await state._snap_and_cache_photo(high_res=bool(body.get("highRes", False)))
             return JSONResponse(res)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)

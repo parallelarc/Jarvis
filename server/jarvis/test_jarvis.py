@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 from starlette.testclient import TestClient
 
-from jarvisd import JarvisHubState, create_app
+from jarvisd import JarvisHubState, classify_fast_hardware_command, create_app, needs_visual_precapture
 from speech_engine import SpeechEngine, phrase_boundary, summarize_for_hud
 
 
@@ -259,6 +259,24 @@ class JarvisHubTests(unittest.TestCase):
                         self.assertEqual(wire["content"][1]["mimeType"], "image/jpeg")
 
         asyncio.run(run_calls())
+
+    def test_fast_hardware_command_and_visual_precapture_routing(self) -> None:
+        self.assertEqual(classify_fast_hardware_command("帮我拍张照吧！"), "photo")
+        self.assertEqual(classify_fast_hardware_command("贾维斯，拍一张照片"), "photo")
+        self.assertEqual(classify_fast_hardware_command("开始录视频"), "video_start")
+        self.assertEqual(classify_fast_hardware_command("停止录像吧"), "video_stop")
+        self.assertEqual(classify_fast_hardware_command("看看眼镜电量"), "battery")
+        # Must NOT misclassify complex or visual-question utterances as pure shutter
+        self.assertIsNone(classify_fast_hardware_command("帮我拍张照看看前面有什么"))
+        self.assertIsNone(classify_fast_hardware_command("看看前端会话测试跑完没有"))
+
+        # Visual pre-capture triggers on live camera questions, NOT on past photos or coding sessions
+        self.assertTrue(needs_visual_precapture("帮我拍张照看看前面有什么"))
+        self.assertTrue(needs_visual_precapture("看看我面前有什么东西"))
+        self.assertTrue(needs_visual_precapture("帮我读一下屏幕上的报错"))
+        self.assertFalse(needs_visual_precapture("帮我拍张照吧"))
+        self.assertFalse(needs_visual_precapture("看看前端会话测试跑完没有"))
+        self.assertFalse(needs_visual_precapture("我刚才已经拍了一张你去看看那张照片里有什么"))
 
 
 if __name__ == "__main__":
