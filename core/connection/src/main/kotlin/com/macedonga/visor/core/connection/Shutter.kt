@@ -38,7 +38,7 @@ class Shutter(private val connection: GlassesConnection) {
     val recording: Flow<Boolean> = connection.state.map { it.device?.camera == CAMERA_VIDEO_STARTED }.distinctUntilChanged()
 
     /** Take a photo. True once the glasses say the capture started. */
-    suspend fun photo(): Boolean = ask("photo", { it == CAMERA_PHOTO_STARTED }) {
+    suspend fun photo(timeoutMs: Long = ANSWER_MS): Boolean = ask("photo", { it == CAMERA_PHOTO_STARTED }, timeoutMs) {
         SnApp.intent(
             ROBUSTA_CAPTURE,
             listOf(SnApp.data(LAUNCH_TYPE, "CAPTURE_EXTRA_LAUNCH_TYPE_PHOTO"), SnApp.data(REFERRER, "SHORT_BUTTON"), SnApp.data(IS_MODAL, true)),
@@ -60,7 +60,7 @@ class Shutter(private val connection: GlassesConnection) {
     suspend fun toggle(kind: VideoKind = VideoKind.VIDEO): Boolean =
         if (connection.state.value.device?.camera == CAMERA_VIDEO_STARTED) stop() else video(kind)
 
-    private suspend fun ask(what: String, done: (String?) -> Boolean, intent: () -> ByteArray): Boolean {
+    private suspend fun ask(what: String, done: (String?) -> Boolean, timeoutMs: Long = ANSWER_MS, intent: () -> ByteArray): Boolean {
         if (connection.state.value.link != LinkState.READY) {
             _notes.tryEmit("$what: not connected")
             return false
@@ -68,7 +68,7 @@ class Shutter(private val connection: GlassesConnection) {
         val answered = coroutineScope {
             // Watching before sending, so a quick answer is not missed; the state at hand is not one.
             val seen = async(start = CoroutineStart.UNDISPATCHED) {
-                withTimeoutOrNull(ANSWER_MS) {
+                withTimeoutOrNull(timeoutMs) {
                     connection.state.map { it.device?.camera }.distinctUntilChanged().drop(1).first(done)
                 }
             }

@@ -40,10 +40,15 @@ class AssistantCamera @Inject constructor(
 
     suspend fun act(action: CameraAction): Boolean = when (action) {
         CameraAction.TAKE_PHOTO -> {
-            // The switch as the wearer left it, and the glasses told so: a value from before it went off does not count.
+            // The switch as the wearer left it, and the glasses told so: when Robusta is not yet active (e.g. AirShield 16),
+            // capture directly over the Bluetooth Live AI camera stream and save to the phone's Visor album.
             check(config.config.value.voicePhotos) { VOICE_PHOTOS_OFF }
-            check(glassesConfig.state.value.values[ROBUSTA] == true) { "the glasses are not set up for voice photos yet; try again in a minute" }
-            shutter.photo()
+            if (glassesConfig.state.value.values[ROBUSTA] == true && shutter.photo()) {
+                true
+            } else {
+                val snap = live.snapOverBluetooth() ?: error("the glasses did not send a photo")
+                live.outputs.savePhoto(snap.bytes, System.currentTimeMillis(), heic = snap.heic) != null
+            }
         }
         CameraAction.RECORD_VIDEO, CameraAction.RECORD_HYPERLAPSE -> {
             check(!shutter.recording.first()) { "a video is already recording; stop it before starting another" }

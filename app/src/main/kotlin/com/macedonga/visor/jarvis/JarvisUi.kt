@@ -24,6 +24,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.macedonga.visor.connection.GlassesService
+import com.macedonga.visor.core.media.ConfigBusy
+import com.macedonga.visor.outside.ROBUSTA
 import com.macedonga.visor.settings.ActionPill
 import com.macedonga.visor.settings.Footnote
 import com.macedonga.visor.settings.Rows
@@ -123,6 +125,7 @@ fun JarvisHomeCard(bridge: JarvisBridge, glassesReady: Boolean, modifier: Modifi
 fun JarvisSettingsSection(bridge: JarvisBridge) {
     val cfg by bridge.config.collectAsStateWithLifecycle()
     val st by bridge.state.collectAsStateWithLifecycle()
+    val mc by bridge.configState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -131,6 +134,9 @@ fun JarvisSettingsSection(bridge: JarvisBridge) {
     var probing by remember { mutableStateOf(false) }
     var probeInfo by remember { mutableStateOf<String?>(null) }
     var probeProblem by remember { mutableStateOf<String?>(null) }
+    var armingRobusta by remember { mutableStateOf(false) }
+    var robustaNote by remember { mutableStateOf<String?>(null) }
+    var robustaProblem by remember { mutableStateOf<String?>(null) }
 
     Column {
         SectionLabel("Jarvis · Mac 主控连接")
@@ -197,6 +203,44 @@ fun JarvisSettingsSection(bridge: JarvisBridge) {
                     on = cfg.preferPhoneMic,
                     onChange = { on -> bridge.updateConfig { it.copy(preferPhoneMic = on) } },
                     sub = "默认关闭（优先使用眼镜麦克风并支持跨 60 秒自动续流）",
+                )
+            }) else null,
+            if (cfg.enabled) ({
+                val robustaOn = mc.values[ROBUSTA] == true
+                val busy = armingRobusta || mc.busy != null
+                val valueLabel = when {
+                    mc.busy == ConfigBusy.READING || mc.busy == ConfigBusy.READING_FULL -> "读取固件中…"
+                    mc.busy == ConfigBusy.SENDING -> "写入中…"
+                    robustaNote != null -> robustaNote!!
+                    robustaOn -> "实体快门已开启"
+                    else -> "蓝牙实时抓拍"
+                }
+                ValueRow(
+                    title = "远程拍照模式",
+                    value = valueLabel,
+                    problem = robustaProblem,
+                    busy = busy,
+                    sub = if (robustaOn) {
+                        "已启用原生 Robusta 实体快门（拍照落盘眼镜相册，失败时自动回退蓝牙抓拍）"
+                    } else {
+                        "无需重启即可通过蓝牙实时抓拍并存入手机相册；点击可一键写入实体快门开关（蓝牙读取约 2~3 分钟，完成后重启一次眼镜生效）"
+                    },
+                    onClick = {
+                        if (!busy && !robustaOn) scope.launch {
+                            armingRobusta = true
+                            robustaProblem = null
+                            try {
+                                val err = bridge.enableRobustaShutter()
+                                if (err == null) {
+                                    robustaNote = "已写入，请重启眼镜"
+                                } else {
+                                    robustaProblem = err
+                                }
+                            } finally {
+                                armingRobusta = false
+                            }
+                        }
+                    },
                 )
             }) else null,
         )

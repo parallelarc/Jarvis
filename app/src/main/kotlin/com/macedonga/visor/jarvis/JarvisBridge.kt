@@ -2,13 +2,16 @@ package com.macedonga.visor.jarvis
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
+import android.media.ExifInterface
 import android.media.MediaRecorder
 import android.net.Uri
 import android.os.SystemClock
@@ -20,9 +23,15 @@ import com.macedonga.visor.core.connection.PrompterLook
 import com.macedonga.visor.core.connection.Shutter
 import com.macedonga.visor.core.connection.Teleprompter
 import com.macedonga.visor.core.connection.VideoKind
+import com.macedonga.visor.core.media.ConfigBusy
+import com.macedonga.visor.core.media.GlassesConfig
+import com.macedonga.visor.core.media.LiveStream
 import com.macedonga.visor.core.media.MediaImport
 import com.macedonga.visor.core.session.LinkState
+import com.macedonga.visor.outside.ROBUSTA
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.net.Proxy
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -125,6 +134,8 @@ class JarvisBridge @Inject constructor(
     private val teleprompter: Teleprompter,
     private val shutter: Shutter,
     private val media: MediaImport,
+    private val live: LiveStream,
+    private val glassesConfig: GlassesConfig,
 ) {
     private val prefs = context.getSharedPreferences("jarvis_bridge_v2", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -146,7 +157,14 @@ class JarvisBridge @Inject constructor(
     @Volatile private var micJob: Job? = null
     @Volatile private var speakerJob: Job? = null
     @Volatile private var speakerQueue: Channel<ByteArray>? = null
+    @Volatile private var lastLiveCaptureId: String = ""
+    @Volatile private var lastLiveRawBytes: ByteArray? = null
+    @Volatile private var lastLiveHeic: Boolean = false
+    @Volatile private var lastLiveTakenAt: Long = 0L
+    @Volatile private var lastLiveUri: String = ""
     private var watchingDevice = false
+
+    val configState = glassesConfig.state
 
     private fun loadConfig(): JarvisConfig {
         val savedUrl = prefs.getString("server_url", null)
@@ -578,6 +596,25 @@ class JarvisBridge @Inject constructor(
         speakerJob = null
     }
 
+    /**
+     * Explicitly reads MobileConfig (even on AirShield 16 full-report firmware) and enables `wearables_robusta.demo_enabled`
+     * for users who want physical shutter sound & on-glasses storage in addition to Bluetooth Live capture.
+     */
+    suspend fun enableRobustaShutter(): String? = withContext(Dispatchers.IO) {
+        if (connection.state.value.link != LinkState.READY) return@withContext "眼镜未连接"
+        if (glassesConfig.state.value.params.isEmpty()) {
+            glassesConfig.read(asked = true)
+            val loaded = withTimeoutOrNull(6 * 60_000L) {
+                glassesConfig.state.first { it.busy == null && (it.params.isNotEmpty() || it.note != null) }
+            }
+            if (loaded == null || glassesConfig.state.value.params.isEmpty()) {
+                return@withContext "未能读取眼镜固件配置，请保持眼镜在身边重试"
+            }
+        }
+        if (ROBUSTA !in glassesConfig.state.value.params) return@withContext "当前固件未包含 Robusta 快门参数"
+        glassesConfig.send(mapOf(ROBUSTA to true))
+    }
+
     // ---------------- Camera Preview & Full-Resolution HD Airship Pull ----------------
 
     private suspend fun handleCameraSnap(ws: WebSocket, requestId: String, highRes: Boolean) {
@@ -586,11 +623,50 @@ class JarvisBridge @Inject constructor(
             return
         }
         val beforeHandles = media.captures.value.map { it.handle }.toSet()
-        val ok = shutter.photo()
-        if (!ok) {
-            sendCameraError(ws, requestId, "SHUTTER_NO_ACK")
+        val cfgState = glassesConfig.state.value
+        val robustaKnown = ROBUSTA in cfgState.params
+        val robustaOn = cfgState.values[ROBUSTA] == true
+        val shutterFired = when {
+            robustaOn -> shutter.photo(timeoutMs = 5_000L)
+            !robustaKnown -> shutter.photo(timeoutMs = 1_200L)
+            else -> false
+        }
+
+        if (!shutterFired) {
+            val snap = live.snapOverBluetooth()
+            if (snap == null) {
+                val foldedInCase = connection.state.value.device?.let { it.battery?.charging == true && it.hinge != "OPEN" } == true
+                sendCameraError(ws, requestId, if (foldedInCase) "GLASSES_IN_CASE" else "CAMERA_SNAP_FAILED")
+                return
+            }
+            val now = System.currentTimeMillis()
+            val savedUri = runCatching { live.outputs.savePhoto(snap.bytes, now, heic = snap.heic) }.getOrNull()
+            val captureId = "live-$now"
+            lastLiveCaptureId = captureId
+            lastLiveRawBytes = snap.bytes
+            lastLiveHeic = snap.heic
+            lastLiveTakenAt = now
+            lastLiveUri = savedUri?.toString().orEmpty()
+
+            val maxSide = if (highRes) 4032 else 1600
+            val quality = if (highRes) 92 else 86
+            val (jpeg, bounds) = decodeUprightJpeg(snap.bytes, maxSide = maxSide, quality = quality)
+                ?: (snap.bytes to imageBounds(snap.bytes))
+            ws.send(
+                JSONObject().put("type", "camera.result").put("requestId", requestId)
+                    .put("ok", true)
+                    .put("captureId", captureId)
+                    .put("captureMode", if (snap.heic) "bluetooth_live_heic" else "bluetooth_live_frame")
+                    .put("isHd", highRes || !snap.heic)
+                    .put("savedToGallery", savedUri != null)
+                    .put("width", bounds.first)
+                    .put("height", bounds.second)
+                    .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
+                    .toString(),
+            )
             return
         }
+
         delay(600)
         media.refresh()
         val created = withTimeoutOrNull(12_000) {
@@ -606,7 +682,7 @@ class JarvisBridge @Inject constructor(
         if (created == null) {
             ws.send(
                 JSONObject().put("type", "camera.result").put("requestId", requestId)
-                    .put("ok", true).put("status", "shutter_only").toString(),
+                    .put("ok", true).put("captureMode", "robusta_shutter").put("status", "shutter_only").toString(),
             )
             return
         }
@@ -624,27 +700,54 @@ class JarvisBridge @Inject constructor(
         if (previewFile == null) {
             ws.send(
                 JSONObject().put("type", "camera.result").put("requestId", requestId)
-                    .put("ok", true).put("captureId", created.handle).put("isHd", false)
-                    .put("status", "captured_no_preview").toString(),
+                    .put("ok", true).put("captureId", created.handle).put("captureMode", "robusta_shutter")
+                    .put("isHd", false).put("status", "captured_no_preview").toString(),
             )
             return
         }
-        val bytes = previewFile.readBytes()
-        val (w, h) = imageBounds(bytes)
+        val rawPreview = previewFile.readBytes()
+        val (jpeg, bounds) = decodeUprightJpeg(rawPreview, maxSide = 1600, quality = 86)
+            ?: (rawPreview to imageBounds(rawPreview))
         ws.send(
             JSONObject().put("type", "camera.result").put("requestId", requestId)
-                .put("ok", true).put("captureId", created.handle).put("isHd", false)
-                .put("width", w).put("height", h)
-                .put("jpegBase64", Base64.getEncoder().encodeToString(bytes)).toString(),
+                .put("ok", true).put("captureId", created.handle).put("captureMode", "robusta_shutter")
+                .put("isHd", false)
+                .put("width", bounds.first).put("height", bounds.second)
+                .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg)).toString(),
         )
     }
 
     private suspend fun handleCameraFetchHd(ws: WebSocket, requestId: String, captureId: String) {
         media.refresh()
         delay(400)
+        val newestGlassesPhoto = media.captures.value.firstOrNull { !it.isVideo }
+        val newestKeptPhoto = media.index.entries.value.values.filter { it.type.name != "VIDEO" }.maxByOrNull { it.takenAt }
+        val newestGlassesAt = maxOf(newestGlassesPhoto?.takenAtMillis ?: 0L, newestKeptPhoto?.takenAt ?: 0L)
+
+        val liveBytes = lastLiveRawBytes
+        val wantsLive = liveBytes != null && (
+            captureId == lastLiveCaptureId ||
+                ((captureId == "latest" || captureId.isBlank()) && lastLiveTakenAt > newestGlassesAt)
+            )
+        if (wantsLive) {
+            val (jpeg, bounds) = decodeUprightJpeg(liveBytes, maxSide = 4032, quality = 93)
+                ?: (liveBytes to imageBounds(liveBytes))
+            ws.send(
+                JSONObject().put("type", "camera.result").put("requestId", requestId)
+                    .put("ok", true)
+                    .put("captureId", lastLiveCaptureId)
+                    .put("captureMode", if (lastLiveHeic) "bluetooth_live_heic" else "bluetooth_live_frame")
+                    .put("isHd", true)
+                    .put("width", bounds.first)
+                    .put("height", bounds.second)
+                    .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
+                    .toString(),
+            )
+            return
+        }
+
         val targetHandle = if (captureId == "latest" || captureId.isBlank()) {
-            media.captures.value.firstOrNull { !it.isVideo }?.handle
-                ?: media.index.entries.value.values.filter { it.type.name != "VIDEO" }.maxByOrNull { it.takenAt }?.handle
+            newestGlassesPhoto?.handle ?: newestKeptPhoto?.handle
         } else {
             captureId
         }
@@ -690,12 +793,14 @@ class JarvisBridge @Inject constructor(
             sendCameraError(ws, requestId, "HD_READ_FAILED")
             return
         }
-        val (w, h) = imageBounds(rawBytes)
+        val (jpeg, bounds) = decodeUprightJpeg(rawBytes, maxSide = 4032, quality = 93)
+            ?: (rawBytes to imageBounds(rawBytes))
         ws.send(
             JSONObject().put("type", "camera.result").put("requestId", requestId)
-                .put("ok", true).put("captureId", targetHandle).put("isHd", true)
-                .put("width", w).put("height", h)
-                .put("jpegBase64", Base64.getEncoder().encodeToString(rawBytes)).toString(),
+                .put("ok", true).put("captureId", targetHandle).put("captureMode", "airship_hd")
+                .put("isHd", true)
+                .put("width", bounds.first).put("height", bounds.second)
+                .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg)).toString(),
         )
     }
 
@@ -705,6 +810,17 @@ class JarvisBridge @Inject constructor(
         val keptMap = media.index.entries.value
         val previewsMap = media.previews.value
         val arr = JSONArray()
+        if (lastLiveCaptureId.isNotBlank() && lastLiveRawBytes != null) {
+            arr.put(
+                JSONObject()
+                    .put("captureId", lastLiveCaptureId)
+                    .put("type", "PHOTO")
+                    .put("captureMode", if (lastLiveHeic) "bluetooth_live_heic" else "bluetooth_live_frame")
+                    .put("takenAt", lastLiveTakenAt)
+                    .put("hasPreview", true)
+                    .put("hasHdOnPhone", true),
+            )
+        }
         for (c in media.captures.value.filter { it.isMedia }.take(limit.coerceIn(1, 20))) {
             arr.put(
                 JSONObject()
@@ -769,5 +885,68 @@ class JarvisBridge @Inject constructor(
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, opts)
         return opts.outWidth.coerceAtLeast(0) to opts.outHeight.coerceAtLeast(0)
+    }
+
+    /**
+     * Decodes a bare or wrapped JPEG/HEIC from the glasses, rotates according to EXIF orientation
+     * (glasses photos are landscape with EXIF orientation 6), scales down only when exceeding [maxSide],
+     * and returns JPEG bytes along with `(width, height)`.
+     */
+    private fun decodeUprightJpeg(bytes: ByteArray, maxSide: Int, quality: Int): Pair<ByteArray, Pair<Int, Int>>? {
+        val (decoded, offset) = decodeBitmapAt(bytes, 0, maxSide)?.let { it to 0 }
+            ?: findBytes(bytes, byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()))?.let { i ->
+                decodeBitmapAt(bytes, i, maxSide)?.let { it to i }
+            }
+            ?: findBytes(bytes, "ftyp".toByteArray())?.takeIf { it >= 4 }?.let { i ->
+                decodeBitmapAt(bytes, i - 4, maxSide)?.let { it to i - 4 }
+            }
+            ?: return null
+        val upright = rotateExif(decoded, bytes, offset)
+        val scale = maxSide.toFloat() / maxOf(upright.width, upright.height)
+        val sized = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                upright,
+                (upright.width * scale).toInt().coerceAtLeast(1),
+                (upright.height * scale).toInt().coerceAtLeast(1),
+                true,
+            )
+        } else {
+            upright
+        }
+        val out = ByteArrayOutputStream()
+        sized.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        return out.toByteArray() to (sized.width to sized.height)
+    }
+
+    private fun decodeBitmapAt(bytes: ByteArray, offset: Int, maxSide: Int): Bitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, offset, bytes.size - offset, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxSide) sample *= 2
+        BitmapFactory.decodeByteArray(bytes, offset, bytes.size - offset, BitmapFactory.Options().apply { inSampleSize = sample })
+    }.getOrNull()
+
+    private fun rotateExif(bitmap: Bitmap, bytes: ByteArray, offset: Int): Bitmap {
+        val orientation = runCatching {
+            ExifInterface(ByteArrayInputStream(bytes, offset, bytes.size - offset))
+                .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        val deg = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> return bitmap
+        }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(deg) }, true)
+    }
+
+    private fun findBytes(haystack: ByteArray, needle: ByteArray): Int? {
+        if (haystack.size < needle.size) return null
+        outer@ for (i in 0..haystack.size - needle.size) {
+            for (j in needle.indices) if (haystack[i + j] != needle[j]) continue@outer
+            return i
+        }
+        return null
     }
 }

@@ -129,6 +129,9 @@ enum class LiveProblem { NOT_CONNECTED, IN_CASE, WIFI_OFF, WIFI_DIRECT_DENIED, L
 
 data class LiveStatus(val phase: LivePhase = LivePhase.IDLE, val problem: LiveProblem? = null)
 
+/** One-shot camera capture returned by [LiveStream.snapOverBluetooth]: [bytes] is HEIC when [heic] is true, else JPEG. */
+class LiveSnap(val bytes: ByteArray, val heic: Boolean)
+
 /**
  * The svc51350 responder. A frame comes as VIDEO_CAST_BUFFER chunks closed by VIDEO_CAST_BUFFER_END,
  * which carries data too; codec parameter sets come on CODEC_CONFIGURATION_UPDATE_REQUEST. Audio comes the
@@ -415,6 +418,7 @@ class LiveStream(
     private val nonce = AtomicInteger(1)
     private var job: Job? = null
     private val restartLock = Mutex()
+    private val snapLock = Mutex()
     // Held by one overWifi at a time.
     private val lent = AtomicBoolean(false)
     private var lastConfig: VideoConfig? = null
@@ -1165,15 +1169,62 @@ class LiveStream(
      * A photo from the camera while it streams, as the glasses encode it: a HEIC at their frame-capture size.
      * Asked for with a UserEventNotification; null if none came in a few seconds.
      */
-    suspend fun capturePhoto(): ByteArray? {
+    suspend fun capturePhoto(waitMs: Long = PHOTO_WAIT_MS): ByteArray? {
         if (!_running.value || noSession) return null
         return coroutineScope {
             val photo = async(start = CoroutineStart.UNDISPATCHED) { receiver.photos.first() }
             send { it.sendOnService(SVC_MEDIA_STREAMING_CONTROL, StreamType.USER_EVENT_NOTIFICATION, requestPhotoCapture()) }
             say("Asked the glasses for a photo")
-            withTimeoutOrNull(PHOTO_WAIT_MS) { photo.await() }.also {
+            withTimeoutOrNull(waitMs) { photo.await() }.also {
                 photo.cancel()
-                say(if (it == null) "No photo came in ${PHOTO_WAIT_MS / 1000} s" else "A photo came, ${it.size / 1000} KB")
+                say(if (it == null) "No photo came in ${waitMs / 1000} s" else "A photo came, ${it.size / 1000} KB")
+            }
+        }
+    }
+
+    /**
+     * Captures a single camera image over Bluetooth (`svc51350`) without requiring MobileConfig `ROBUSTA`:
+     * reuses an active stream if one is already running, otherwise opens the lightweight `MMAI_LIVE` Bluetooth stream,
+     * requests a still HEIC capture (falling back to decoding the latest IDR keyframe as JPEG), and tears down cleanly.
+     */
+    suspend fun snapOverBluetooth(photoWaitMs: Long = 2_800L): LiveSnap? = snapLock.withLock {
+        stopping?.takeIf { it.isActive }?.let { s -> withTimeoutOrNull(4_000L) { s.join() } }
+        val alreadyRunning = _running.value || job?.isActive == true
+        val snapStartedAt = System.currentTimeMillis()
+        if (!alreadyRunning) {
+            if (connection.state.value.link != LinkState.READY || inCase() || lent.get()) return@withLock null
+            startLiveAi()
+        }
+        try {
+            val readyDeadline = System.currentTimeMillis() + 10_000L
+            while (System.currentTimeMillis() < readyDeadline) {
+                if (_status.value.phase == LivePhase.FAILED) return@withLock null
+                val readyFrame = if (alreadyRunning) receiver.lastFrameAt > 0L else receiver.lastFrameAt >= snapStartedAt
+                if (readyFrame && receiver.codecConfig.value != null) break
+                delay(80)
+            }
+            val hasStream = (if (alreadyRunning) receiver.lastFrameAt > 0L else receiver.lastFrameAt >= snapStartedAt) &&
+                receiver.codecConfig.value != null
+            if (!hasStream && _status.value.phase != LivePhase.RUNNING) return@withLock null
+
+            capturePhoto(waitMs = photoWaitMs)?.takeIf { it.isNotEmpty() }?.let { heic ->
+                return@withLock LiveSnap(heic, heic = true)
+            }
+
+            val frameDeadline = System.currentTimeMillis() + 2_200L
+            while (System.currentTimeMillis() < frameDeadline) {
+                frameNow()?.takeIf { it.isNotEmpty() }?.let { jpeg ->
+                    return@withLock LiveSnap(jpeg, heic = false)
+                }
+                delay(120)
+            }
+            null
+        } finally {
+            if (!alreadyRunning) {
+                withContext(NonCancellable) {
+                    stop()
+                    stopping?.let { s -> withTimeoutOrNull(4_000L) { s.join() } }
+                }
             }
         }
     }

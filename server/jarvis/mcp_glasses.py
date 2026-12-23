@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 from mcp.server.mcpserver import Image, MCPServer
+from mcp.types import ImageContent, TextContent
 
 from jarvisd import PORT, TOKEN_FILE, load_or_create_token
 
@@ -76,8 +77,8 @@ async def glasses_speak(text: str) -> str:
 
 
 @mcp.tool()
-async def glasses_take_photo(high_res: bool = False) -> list[Any]:
-    """触发眼镜快门拍一张当前视角照片。默认快速返回蓝牙预览图与 captureId；若需直接读极小文字可设 high_res=True 或随后调用 glasses_get_hd_photo。"""
+async def glasses_take_photo(high_res: bool = False) -> list[TextContent | ImageContent]:
+    """触发眼镜拍照（优先使用实体快门，若固件未开启 Robusta 则自动走蓝牙实时抓拍并存入手机相册），直接返回当前视角图像与 captureId；若需读取极小文字可设 high_res=True 或随后调用 glasses_get_hd_photo。"""
     async with httpx.AsyncClient(timeout=95.0 if high_res else 40.0) as client:
         r = await client.post(
             f"{_base_url()}/internal/glasses/camera",
@@ -88,13 +89,16 @@ async def glasses_take_photo(high_res: bool = False) -> list[Any]:
         b64 = data.pop("jpegBase64", None)
         summary = json.dumps(data, ensure_ascii=False)
         if b64:
-            return [summary, Image(data=base64.b64decode(b64), format="jpeg")]
-        return [summary]
+            return [
+                TextContent(type="text", text=summary),
+                Image(data=base64.b64decode(b64), format="jpeg").to_image_content(),
+            ]
+        return [TextContent(type="text", text=summary)]
 
 
 @mcp.tool()
-async def glasses_get_hd_photo(capture_id: str = "latest") -> list[Any]:
-    """按 capture_id（或传 'latest' 获取最新一张）通过 Airship 拉取眼镜上的全分辨率高清原图，适合阅读屏幕报错、小字标签或电路细节。"""
+async def glasses_get_hd_photo(capture_id: str = "latest") -> list[TextContent | ImageContent]:
+    """按 capture_id（或传 'latest' 获取最新一张）拉取全分辨率高清图像（支持蓝牙抓拍原图与 Airship 机内原图），适合阅读屏幕报错、小字标签或电路细节。"""
     async with httpx.AsyncClient(timeout=95.0) as client:
         r = await client.post(
             f"{_base_url()}/internal/glasses/camera",
@@ -105,8 +109,11 @@ async def glasses_get_hd_photo(capture_id: str = "latest") -> list[Any]:
         b64 = data.pop("jpegBase64", None)
         summary = json.dumps(data, ensure_ascii=False)
         if b64:
-            return [summary, Image(data=base64.b64decode(b64), format="jpeg")]
-        return [summary]
+            return [
+                TextContent(type="text", text=summary),
+                Image(data=base64.b64decode(b64), format="jpeg").to_image_content(),
+            ]
+        return [TextContent(type="text", text=summary)]
 
 
 @mcp.tool()

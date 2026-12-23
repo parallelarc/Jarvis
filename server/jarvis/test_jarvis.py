@@ -205,6 +205,61 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertEqual(res["width"], 3024)
                 self.assertIn("savedPath", res)
 
+    def test_mcp_photo_tools_serialize_text_and_image_content(self) -> None:
+        import asyncio
+        from unittest.mock import patch
+
+        import httpx
+        import mcp_glasses
+
+        fake_jpeg = b"\xff\xd8\xff\xe0FAKEJPEG\xff\xd9"
+        fake_b64 = base64.b64encode(fake_jpeg).decode("ascii")
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            payload = json.loads(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "captureId": "live-1798000000",
+                    "captureMode": "bluetooth_live_heic",
+                    "isHd": payload.get("action") == "fetch_hd" or bool(payload.get("highRes")),
+                    "width": 1200,
+                    "height": 1600,
+                    "jpegBase64": fake_b64,
+                },
+            )
+
+        transport = httpx.MockTransport(handler)
+        orig_async_client = httpx.AsyncClient
+
+        def fake_client(*args, **kwargs):
+            kwargs["transport"] = transport
+            return orig_async_client(*args, **kwargs)
+
+        async def run_calls() -> None:
+            with patch("mcp_glasses._headers", return_value={"Authorization": "Bearer test"}), patch(
+                "mcp_glasses.httpx.AsyncClient", side_effect=fake_client
+            ):
+                snap_res = await mcp_glasses.mcp.call_tool("glasses_take_photo", {"high_res": False})
+                hd_res = await mcp_glasses.mcp.call_tool("glasses_get_hd_photo", {"capture_id": "latest"})
+                for result in (snap_res, hd_res):
+                    # mcp 2.x call_tool returns list[ContentBlock] or CallToolResult depending on structured output
+                    blocks = result.content if hasattr(result, "content") else list(result)
+                    if hasattr(result, "isError"):
+                        self.assertFalse(result.isError)
+                    self.assertEqual(len(blocks), 2)
+                    self.assertEqual(blocks[0].type, "text")
+                    self.assertIn("bluetooth_live_heic", blocks[0].text)
+                    self.assertEqual(blocks[1].type, "image")
+                    self.assertEqual(blocks[1].mime_type, "image/jpeg")
+                    self.assertEqual(blocks[1].data, fake_b64)
+                    if hasattr(result, "model_dump"):
+                        wire = result.model_dump(by_alias=True)
+                        self.assertEqual(wire["content"][1]["mimeType"], "image/jpeg")
+
+        asyncio.run(run_calls())
+
 
 if __name__ == "__main__":
     unittest.main()
