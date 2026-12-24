@@ -266,6 +266,12 @@ class JarvisBridge @Inject constructor(
                     .distinctUntilChanged()
                     .collect { pushDeviceState() }
             }
+            scope.launch {
+                virtualBand.state
+                    .map { it.ready }
+                    .distinctUntilChanged()
+                    .collect { pushDeviceState() }
+            }
             // Watch physical shutter presses on the glasses: refresh capture list over Bluetooth (~1s preview)
             // and schedule non-blocking background 12MP gallery sync once voice conversation is idle.
             scope.launch {
@@ -386,16 +392,30 @@ class JarvisBridge @Inject constructor(
 
     private suspend fun maintainWebSocket() {
         var backoffMs = 1_000L
+        var candidateIndex = 0
         while (scope.isActive) {
             val cfg = _config.value
             if (!cfg.enabled || !cfg.configured) {
                 _state.update { it.copy(connected = false) }
                 return
             }
+            val candidates = buildList {
+                add(cfg.serverUrl.trim())
+                // Automatic USB adb-reverse loopback & remembered Tailscale/LAN fallback when Wi-Fi IP changes
+                add("http://127.0.0.1:18768")
+                prefs.getString("last_tailscale_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                prefs.getString("last_lan_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+            }.distinct()
+            val chosenBase = candidates[candidateIndex % candidates.size]
             val closed = kotlinx.coroutines.CompletableDeferred<Unit>()
-            val wsUrl = runCatching { normalizeBridgeWsUrl(cfg.serverUrl) }.getOrElse {
-                _state.update { s -> s.copy(connected = false, lastError = "地址格式无效") }
-                return
+            var opened = false
+            val wsUrl = runCatching { normalizeBridgeWsUrl(chosenBase) }.getOrElse {
+                candidateIndex++
+                if (candidateIndex >= candidates.size) {
+                    _state.update { s -> s.copy(connected = false, lastError = "地址格式无效") }
+                    return
+                }
+                continue
             }
             val req = Request.Builder()
                 .url(wsUrl)
@@ -403,6 +423,7 @@ class JarvisBridge @Inject constructor(
                 .build()
             val ws = http.newWebSocket(req, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                    opened = true
                     socket = webSocket
                     backoffMs = 1_000L
                     _state.update { it.copy(connected = true, lastError = "") }
@@ -441,8 +462,15 @@ class JarvisBridge @Inject constructor(
                 _state.update { it.copy(connected = false, phase = JarvisPhase.IDLE) }
                 ws.cancel()
             }
-            delay(backoffMs)
-            backoffMs = minOf(backoffMs * 2, 6_000L)
+            if (!opened) {
+                candidateIndex++
+                delay(if (candidateIndex % candidates.size != 0) 250L else backoffMs)
+                if (candidateIndex % candidates.size == 0) {
+                    backoffMs = minOf(backoffMs * 2, 6_000L)
+                }
+            } else {
+                delay(1_000L)
+            }
         }
     }
 
@@ -569,6 +597,12 @@ class JarvisBridge @Inject constructor(
         val endpoints = remote.optJSONObject("endpoints")
         val lanUrl = endpoints?.optString("lanUrl").orEmpty()
         val tsUrl = endpoints?.optString("tailscaleUrl").takeIf { !it.isNullOrBlank() && it != "null" }.orEmpty()
+        if (lanUrl.isNotBlank() || tsUrl.isNotBlank()) {
+            prefs.edit().apply {
+                if (lanUrl.isNotBlank()) putString("last_lan_url", lanUrl)
+                if (tsUrl.isNotBlank()) putString("last_tailscale_url", tsUrl)
+            }.apply()
+        }
         val err = remote.optString("lastError")
         val transcript = remote.optString("transcript")
         val summary = remote.optString("lastAnswerSummary")

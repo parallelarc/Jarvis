@@ -43,7 +43,7 @@ class DeviceLease @Inject constructor(
             connection.sendStatus(reply, NotifyLease.OK)
             log.add("Band lease: Display requested VirtualBand lease (type ${lease.type}, relay=${lease.relay})")
             if (!lease.relay) _holder.value = VirtualBand.VIRTUAL_SERIAL
-            vb.onDisplayLeaseRequested(lease.relay)
+            vb.onDisplayLeaseRequested(lease.type, lease.relay)
             return
         }
         val band = lease?.let { l -> bands.all.value.firstOrNull { b -> b.publicKey?.let { keyHintMatches(l.keyHint, it) } == true } }
