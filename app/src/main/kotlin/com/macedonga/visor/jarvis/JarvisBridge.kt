@@ -25,6 +25,7 @@ import com.macedonga.visor.band.VirtualGesture
 import com.macedonga.visor.connection.GlassesService
 import com.macedonga.visor.connection.PhonePosition
 import com.macedonga.visor.core.assistant.Assistant
+import com.macedonga.visor.core.assistant.JarvisWakeInterceptor
 import com.macedonga.visor.core.assistant.MediaControl
 import com.macedonga.visor.core.assistant.Timers
 import com.macedonga.visor.core.connection.CAMERA_PHOTO_STARTED
@@ -120,6 +121,7 @@ data class JarvisConfig(
     val token: String = "",
     val hudEnabled: Boolean = true,
     val preferPhoneMic: Boolean = false,
+    val handsFreeWake: Boolean = true,
 ) {
     val configured: Boolean get() = serverUrl.isNotBlank() && token.isNotBlank()
 }
@@ -145,6 +147,8 @@ data class JarvisState(
     val ttsMode: String = "auto",
     val activeBackend: String = "neural+mlx-8bit",
     val availableVoices: List<JarvisVoiceOption> = DEFAULT_JARVIS_VOICES,
+    val customWakePhrase: String = "",
+    val customWakeEnabled: Boolean = false,
 ) {
     val active: Boolean get() = phase != JarvisPhase.IDLE
 }
@@ -228,6 +232,7 @@ class JarvisBridge @Inject constructor(
     @Volatile private var lastPushedPreviewHandle: String = ""
     @Volatile private var asyncVideoBeforeHandles: Set<String> = emptySet()
     @Volatile private var bgSyncJob: Job? = null
+    @Volatile private var activeWakeInteractionId: String = ""
     private var watchingDevice = false
 
     val configState = glassesConfig.state
@@ -331,6 +336,7 @@ class JarvisBridge @Inject constructor(
             token = (savedTok ?: BuildConfig.JARVIS_SEED_TOKEN).trim(),
             hudEnabled = prefs.getBoolean("hud_enabled", true),
             preferPhoneMic = prefs.getBoolean("prefer_phone_mic", false),
+            handsFreeWake = prefs.getBoolean("hands_free_wake", true),
         )
     }
 
@@ -342,13 +348,36 @@ class JarvisBridge @Inject constructor(
             .putString("token", next.token.trim())
             .putBoolean("hud_enabled", next.hudEnabled)
             .putBoolean("prefer_phone_mic", next.preferPhoneMic)
+            .putBoolean("hands_free_wake", next.handsFreeWake)
             .apply()
         val reconnectNeeded = next.enabled != _config.value.enabled ||
             next.serverUrl.trim() != _config.value.serverUrl.trim() ||
             next.token.trim() != _config.value.token.trim()
         _config.value = next
+        if (next.enabled && next.handsFreeWake) ensureGlassesWakeArmed()
         if (!next.hudEnabled) teleprompter.close()
         if (reconnectNeeded) restartConnection()
+    }
+
+    private fun ensureGlassesWakeArmed() {
+        if (connection.state.value.link != LinkState.READY) return
+        if (glassesSettings.value("assistant_enabled") == "false") {
+            glassesSettings.writeQuietly("assistant_enabled", "true")
+        }
+        if (glassesSettings.value("wakeword_enabled") == "false") {
+            glassesSettings.writeQuietly("wakeword_enabled", "true")
+        }
+    }
+
+    private fun syncLocalWakeState() {
+        val phrase = assistant.customWakePhrase?.trim().orEmpty()
+        val cwwOn = glassesSettings.value("custom_wake_word_enabled") == "true"
+        _state.update {
+            it.copy(
+                customWakePhrase = phrase,
+                customWakeEnabled = cwwOn && phrase.isNotBlank(),
+            )
+        }
     }
 
     fun ensureStarted() {
@@ -365,6 +394,34 @@ class JarvisBridge @Inject constructor(
         }
         if (!watchingDevice) {
             watchingDevice = true
+            assistant.setBridgeActive(true)
+            assistant.jarvisWakeInterceptor = object : JarvisWakeInterceptor {
+                override val active: Boolean
+                    get() = _config.value.enabled && _config.value.handsFreeWake && _state.value.connected
+
+                override fun onWakeStreamStart(interactionId: String, customWakePhrase: String?) {
+                    handleHardwareWakeStart(interactionId, customWakePhrase)
+                }
+
+                override fun onWakePcm16k(interactionId: String, pcmBytes: ByteArray) {
+                    handleHardwareWakePcm(interactionId, pcmBytes)
+                }
+
+                override fun onWakeStreamEnd(
+                    interactionId: String,
+                    glassesTranscript: String,
+                    wakeWord: String,
+                    wakeWordOnly: Boolean,
+                ) {
+                    handleHardwareWakeEnd(interactionId, glassesTranscript, wakeWord, wakeWordOnly)
+                }
+            }
+            scope.launch {
+                glassesSettings.state.collect {
+                    syncLocalWakeState()
+                    if (_config.value.enabled && _config.value.handsFreeWake) ensureGlassesWakeArmed()
+                }
+            }
             scope.launch {
                 connection.state
                     .map { s ->
@@ -377,7 +434,11 @@ class JarvisBridge @Inject constructor(
                         )
                     }
                     .distinctUntilChanged()
-                    .collect { pushDeviceState() }
+                    .collect {
+                        syncLocalWakeState()
+                        if (_config.value.enabled && _config.value.handsFreeWake) ensureGlassesWakeArmed()
+                        pushDeviceState()
+                    }
             }
             scope.launch {
                 virtualBand.state
@@ -624,6 +685,7 @@ class JarvisBridge @Inject constructor(
             .put("hinge", s.device?.hinge ?: JSONObject.NULL)
             .put("mount", s.device?.mount ?: JSONObject.NULL)
             .put("virtualBandReady", virtualBand.state.value.ready)
+            .put("customWakePhrase", assistant.customWakePhrase?.trim().orEmpty())
             .put("phoneTailscaleIp", detectPhoneIp(tailscaleOnly = true) ?: JSONObject.NULL)
             .put("model", s.info?.model.orEmpty())
             .put("firmware", s.info?.wearablesRelease?.ifBlank { s.info?.build }.orEmpty())
@@ -638,7 +700,17 @@ class JarvisBridge @Inject constructor(
             "mic.start" -> {
                 val turnId = msg.optString("turnId")
                 val source = msg.optString("source", "glasses")
-                startLocalMic(ws, turnId, source)
+                val earcon = msg.optString("earcon")
+                scope.launch {
+                    if (earcon.isNotBlank()) {
+                        playEarconSync(earcon)
+                    }
+                    startLocalMic(ws, turnId, source)
+                }
+            }
+            "earcon.play" -> {
+                val kind = msg.optString("kind", "submit")
+                scope.launch { playEarconSync(kind) }
             }
             "mic.stop", "mic.cancel" -> {
                 val turnId = msg.optString("turnId")
@@ -851,8 +923,124 @@ class JarvisBridge @Inject constructor(
     }
 
     private fun stopLocalMic() {
+        activeWakeInteractionId = ""
         micJob?.cancel()
         micJob = null
+    }
+
+    private fun handleHardwareWakeStart(interactionId: String, customWakePhrase: String?) {
+        val ws = socket ?: return
+        stopLocalSpeaker()
+        micJob?.cancel()
+        micJob = null
+        activeWakeInteractionId = interactionId
+        syncLocalWakeState()
+        _state.update {
+            it.copy(
+                phase = JarvisPhase.RECORDING,
+                turnId = interactionId.take(8),
+                recordingStartedElapsedMs = SystemClock.elapsedRealtime(),
+                recordingStartedWallMs = System.currentTimeMillis(),
+                rolloverCount = 0,
+                lastError = "",
+            )
+        }
+        ws.send(
+            JSONObject()
+                .put("type", "wake.start")
+                .put("interactionId", interactionId)
+                .put("customWakePhrase", customWakePhrase?.trim().orEmpty())
+                .toString(),
+        )
+    }
+
+    private fun handleHardwareWakePcm(interactionId: String, pcmBytes: ByteArray) {
+        if (interactionId != activeWakeInteractionId || pcmBytes.isEmpty()) return
+        socket?.send(pcmBytes.toByteString())
+    }
+
+    private fun handleHardwareWakeEnd(
+        interactionId: String,
+        glassesTranscript: String,
+        wakeWord: String,
+        wakeWordOnly: Boolean,
+    ) {
+        if (interactionId != activeWakeInteractionId) return
+        activeWakeInteractionId = ""
+        socket?.send(
+            JSONObject()
+                .put("type", "wake.stream_end")
+                .put("interactionId", interactionId)
+                .put("glassesTranscript", glassesTranscript)
+                .put("wakeWord", wakeWord)
+                .put("wakeWordOnly", wakeWordOnly)
+                .toString(),
+        )
+    }
+
+    /** Play a soft, non-intrusive 24kHz PCM earcon on the glasses over Bluetooth A2DP for pocket confirmation. */
+    private suspend fun playEarconSync(kind: String) = withContext(Dispatchers.IO) {
+        val rate = 24_000
+        val notes: List<Pair<Double, Int>> = when (kind) {
+            "ready" -> listOf(587.33 to 45, 880.0 to 55)
+            "followup" -> listOf(659.25 to 40, 783.99 to 50)
+            "cancel" -> listOf(523.25 to 40, 392.0 to 55)
+            else -> listOf(739.99 to 35, 587.33 to 35) // "submit"
+        }
+        val totalSamples = notes.sumOf { (_, ms) -> (rate * ms) / 1000 }
+        val pcm = ShortArray(totalSamples)
+        var cursor = 0
+        for ((freq, ms) in notes) {
+            val n = (rate * ms) / 1000
+            for (i in 0 until n) {
+                val env = kotlin.math.sin(Math.PI * i.toDouble() / n.coerceAtLeast(1).toDouble())
+                val sample = kotlin.math.sin(2.0 * Math.PI * freq * i.toDouble() / rate) * env * 0.12
+                pcm[cursor + i] = (sample * 32767.0).toInt().coerceIn(-32767, 32767).toShort()
+            }
+            cursor += n
+        }
+        val am = context.getSystemService(AudioManager::class.java)
+        val btAddress = (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address
+        val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val btOut = outputs.firstOrNull {
+            !btAddress.isNullOrBlank() &&
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP &&
+                it.address.equals(btAddress, ignoreCase = true)
+        } ?: outputs.firstOrNull {
+            !btAddress.isNullOrBlank() &&
+                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET &&
+                it.address.equals(btAddress, ignoreCase = true)
+        }
+        val minBuf = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val track = runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(rate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .setBufferSizeInBytes(maxOf(pcm.size * 2, minBuf))
+                .build()
+        }.getOrNull() ?: return@withContext
+        try {
+            if (btOut != null) track.setPreferredDevice(btOut)
+            track.write(pcm, 0, pcm.size)
+            track.play()
+            delay((totalSamples * 1000L / rate) + 45L)
+        } catch (_: Exception) {
+        } finally {
+            runCatching { track.stop() }
+            track.release()
+        }
     }
 
     @SuppressLint("MissingPermission")

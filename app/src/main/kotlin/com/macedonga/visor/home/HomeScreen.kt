@@ -246,6 +246,7 @@ fun HomeScreen(
     onLive: () -> Unit,
     onMetaAi: () -> Unit,
     onSettings: () -> Unit,
+    onOpenWakeWord: (() -> Unit)? = null,
     onDisplayTool: (DisplayTool) -> Unit = {},
     model: HomeViewModel = hiltViewModel(),
 ) {
@@ -481,7 +482,7 @@ fun HomeScreen(
                 }
             } else null
             if (!elsewhere && !adding) {
-                item(key = "jarvis_talk") { JarvisHomeCard(model.jarvis, ready) }
+                item(key = "jarvis_talk") { JarvisHomeCard(model.jarvis, ready, onOpenWakeWord = onOpenWakeWord) }
             }
             item(key = "hero") {
                 val here = (ready && state.device != null) || importing

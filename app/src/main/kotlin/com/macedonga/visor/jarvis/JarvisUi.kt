@@ -42,7 +42,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
-fun JarvisHomeCard(bridge: JarvisBridge, glassesReady: Boolean, modifier: Modifier = Modifier) {
+fun JarvisHomeCard(
+    bridge: JarvisBridge,
+    glassesReady: Boolean,
+    modifier: Modifier = Modifier,
+    onOpenWakeWord: (() -> Unit)? = null,
+) {
     val cfg by bridge.config.collectAsStateWithLifecycle()
     val st by bridge.state.collectAsStateWithLifecycle()
     val vb by bridge.virtualBandState.collectAsStateWithLifecycle()
@@ -109,13 +114,18 @@ fun JarvisHomeCard(bridge: JarvisBridge, glassesReady: Boolean, modifier: Modifi
             )
         }
 
+        val wakeHint = when {
+            !cfg.handsFreeWake -> "支持锁屏与手动点击开麦"
+            st.customWakePhrase.isNotBlank() -> "免掏手机：喊「${st.customWakePhrase} / Hey Meta」或长按右镜腿直接说话"
+            else -> "免掏手机：喊「Hey Meta」或长按右镜腿直接说话，说完自动提交"
+        }
         val statusLine = when {
             !cfg.configured -> "尚未配置 Mac 服务地址与令牌（前往 设置 → Meta AI 配置）"
             !st.connected -> "未连接 Mac 上的 jarvisd（${cfg.serverUrl}）" + if (st.lastError.isNotBlank()) " · ${st.lastError}" else ""
             !glassesReady && !cfg.preferPhoneMic -> "Mac 已连接 · 等待眼镜蓝牙就绪"
-            st.phase == JarvisPhase.RECORDING -> "锁屏揣兜可继续说（支持数分钟自动续流，已续接 ${st.rolloverCount} 次）"
+            st.phase == JarvisPhase.RECORDING -> "正在听（免掏手机唤醒说完停顿 ~1.6 秒即自动发送，长口述已续接 ${st.rolloverCount} 次）"
             st.lastError.isNotBlank() -> "提示：${st.lastError}"
-            else -> "已连接 ${st.masterThreadName} · 支持锁屏与 Apple Watch 双指互点"
+            else -> "已连接 ${st.masterThreadName} · $wakeHint"
         }
         Footnote(statusLine)
 
@@ -127,6 +137,20 @@ fun JarvisHomeCard(bridge: JarvisBridge, glassesReady: Boolean, modifier: Modifi
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (onOpenWakeWord != null && cfg.handsFreeWake) {
+                ActionPill(
+                    text = if (st.customWakePhrase.isNotBlank()) {
+                        "🎙 唤醒词 · ${st.customWakePhrase}"
+                    } else {
+                        "🎙 录入「Hey Jarvis」唤醒词"
+                    },
+                    onClick = {
+                        haptics.tick(0.6f, touch = true)
+                        onOpenWakeWord()
+                    },
+                    quiet = st.customWakePhrase.isNotBlank(),
+                )
+            }
             ActionPill(
                 text = when {
                     showBandPad -> "收起虚拟手环"
@@ -216,7 +240,7 @@ fun JarvisHomeCard(bridge: JarvisBridge, glassesReady: Boolean, modifier: Modifi
 }
 
 @Composable
-fun JarvisSettingsSection(bridge: JarvisBridge) {
+fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = null) {
     val cfg by bridge.config.collectAsStateWithLifecycle()
     val st by bridge.state.collectAsStateWithLifecycle()
     val mc by bridge.configState.collectAsStateWithLifecycle()
@@ -286,6 +310,22 @@ fun JarvisSettingsSection(bridge: JarvisBridge) {
                             }
                         }
                     },
+                )
+            }) else null,
+            if (cfg.enabled) ({
+                ToggleRow(
+                    title = "免掏手机语音唤醒与自动提交",
+                    on = cfg.handsFreeWake,
+                    onChange = { on -> bridge.updateConfig { it.copy(handsFreeWake = on) } },
+                    sub = "锁屏揣兜直接喊唤醒词或长按眼镜右镜腿即可对话，说完停顿自动发送，反问后 6 秒免唤醒词连续追问",
+                )
+            }) else null,
+            if (cfg.enabled && cfg.handsFreeWake && onOpenWakeWord != null) ({
+                ValueRow(
+                    title = "眼镜离线自定义唤醒词",
+                    value = st.customWakePhrase.ifBlank { "点击录入 Hey Jarvis" },
+                    sub = "由眼镜低功耗离线芯片监听（录制 3 遍「嘿 贾维斯 / Hey Jarvis」，同时兼容 Hey Meta 与长按右镜腿）",
+                    onClick = onOpenWakeWord,
                 )
             }) else null,
             if (cfg.enabled) ({

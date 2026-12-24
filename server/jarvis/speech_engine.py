@@ -38,7 +38,50 @@ MELO_DIR = MODELS_HOME / "vits-melo-tts-zh_en"
 SEGMENT_SOFT_SAMPLES = 28 * 16_000
 SEGMENT_HARD_SAMPLES = 55 * 16_000
 PAUSE_RMS = 0.006
+VOICE_ACTIVE_RMS = 0.011
 PAUSE_SAMPLES_FOR_SPLIT = int(0.45 * 16_000)
+
+_BUILTIN_WAKE_PREFIX_RE = re.compile(
+    r"^[\s，。！？,.!?、；;：:“”\"'（）()]*("
+    r"(?:hey|hi|hello|ok|okay|yo|嘿|嗨|喂|你好|哈喽|黑|诶|哎)[\s，,.!！?？、-]*"
+    r"(?:jarvis|meta|mata|meda|muse|贾维斯|加维斯|嘉维斯|梅塔|美塔|麦塔|米塔)"
+    r"|(?:jarvis|贾维斯|加维斯|嘉维斯)"
+    r")[\s，。！？,.!?、；;：:-]*",
+    re.IGNORECASE,
+)
+
+_VOICE_CANCEL_RE = re.compile(
+    r"^[\s，。！？,.!?]*(?:取消|取消本轮|取消收音|算了|算了吧|不用了|没事了|退下|退下吧|关闭收音)[\s，。！？,.!?]*$"
+)
+
+
+def strip_wake_prefix(text: str, custom_phrase: str = "") -> str:
+    """Remove leading hardware wake phrase (English or Chinese homophones) from a transcribed command."""
+    s = (text or "").strip()
+    if not s:
+        return ""
+    cp = (custom_phrase or "").strip()
+    if cp:
+        words = [re.escape(w) for w in re.split(r"[\s_,-]+", cp) if w]
+        if words:
+            dyn_pat = re.compile(
+                r"^[\s，。！？,.!?、；;：:]*" + r"[\s，,.!！?？、_-]*".join(words) + r"[\s，。！？,.!?、；;：:-]*",
+                re.IGNORECASE,
+            )
+            s = dyn_pat.sub("", s, count=1).strip()
+    # Apply built-in wake pattern up to twice (e.g. "Hey Meta, 贾维斯，帮我...")
+    for _ in range(2):
+        nxt = _BUILTIN_WAKE_PREFIX_RE.sub("", s, count=1).strip()
+        if nxt == s:
+            break
+        s = nxt
+    return s
+
+
+def is_voice_cancel_phrase(text: str) -> bool:
+    """Return True if the spoken utterance is an unambiguous short cancellation command."""
+    s = (text or "").strip()
+    return bool(s) and bool(_VOICE_CANCEL_RE.match(s))
 
 
 def phrase_boundary(pending: str, *, first_chunk: bool = False) -> int:
@@ -124,8 +167,11 @@ class SpeechTurnSession:
         self.current_samples = 0
         self.total_samples = 0
         self.quiet_samples = 0
+        self.voiced_samples = 0
         self.live_partial = ""
         self.started_at = time.monotonic()
+        self.last_voice_at = 0.0
+        self.last_partial_change_at = 0.0
 
     @property
     def duration_sec(self) -> float:
@@ -135,6 +181,7 @@ class SpeechTurnSession:
         """Ingest raw 16 kHz mono PCM16 LE bytes and return current combined live transcript."""
         if not pcm_bytes or len(pcm_bytes) % 2 != 0:
             return self.preview_text
+        now = time.monotonic()
         samples = np.frombuffer(pcm_bytes, dtype="<i2").astype(np.float32) / 32768.0
         n = len(samples)
         self.total_samples += n
@@ -146,9 +193,16 @@ class SpeechTurnSession:
             self.quiet_samples += n
         else:
             self.quiet_samples = 0
+            if rms >= VOICE_ACTIVE_RMS:
+                self.voiced_samples += n
+                self.last_voice_at = now
 
         if self.online_stream is not None:
-            self.live_partial = self.engine.decode_online(self.online_stream, samples)
+            new_partial = self.engine.decode_online(self.online_stream, samples)
+            if new_partial != self.live_partial:
+                self.live_partial = new_partial
+                if new_partial.strip():
+                    self.last_partial_change_at = now
 
         should_split = (
             (self.current_samples >= SEGMENT_SOFT_SAMPLES and self.quiet_samples >= PAUSE_SAMPLES_FOR_SPLIT)
@@ -157,6 +211,23 @@ class SpeechTurnSession:
         if should_split:
             self.flush_segment()
         return self.preview_text
+
+    def should_auto_endpoint(self, now: float | None = None, *, no_speech_timeout_sec: float = 7.5) -> str | None:
+        """Determine hands-free auto-endpoint action: `'submit'`, `'no_speech'`, or `None` (keep listening)."""
+        t_now = now if now is not None else time.monotonic()
+        has_voice = self.voiced_samples >= int(0.20 * 16_000) or bool(self.preview_text.strip())
+        if not has_voice:
+            if (t_now - self.started_at) >= no_speech_timeout_sec:
+                return "no_speech"
+            return None
+
+        quiet_sec = self.quiet_samples / 16_000.0
+        silence_needed = 2.15 if self.duration_sec > 12.0 else 1.55
+        if quiet_sec < silence_needed:
+            return None
+        if self.last_partial_change_at > 0 and (t_now - self.last_partial_change_at) < 0.95:
+            return None
+        return "submit"
 
     def flush_segment(self) -> None:
         """Finalize the current audio buffer via SenseVoice and reset the rolling buffer."""

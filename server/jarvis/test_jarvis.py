@@ -16,7 +16,14 @@ from jarvisd import (
     needs_latest_photo_attach,
     needs_visual_precapture,
 )
-from speech_engine import SpeechEngine, clean_for_tts, phrase_boundary, summarize_for_hud
+from speech_engine import (
+    SpeechEngine,
+    clean_for_tts,
+    is_voice_cancel_phrase,
+    phrase_boundary,
+    strip_wake_prefix,
+    summarize_for_hud,
+)
 
 
 class FakeSpeechEngine(SpeechEngine):
@@ -661,6 +668,92 @@ class JarvisHubTests(unittest.TestCase):
                 calls.clear()
                 eng.synthesize_stream("纯离线男声。", out_buf.extend, Event())
                 self.assertEqual(calls, ["qwen:uncle_fu"])
+
+    def test_hands_free_wake_word_auto_endpoint_and_followup(self) -> None:
+        # 1. Wake prefix stripping & cancel detection across English + Chinese homophones
+        self.assertEqual(strip_wake_prefix("Hey Jarvis, 帮我看看桌子上是什么", "Hey Jarvis"), "帮我看看桌子上是什么")
+        self.assertEqual(strip_wake_prefix("嘿，贾维斯！现在几点了？"), "现在几点了？")
+        self.assertEqual(strip_wake_prefix("黑梅塔，查看前端测试"), "查看前端测试")
+        self.assertEqual(strip_wake_prefix("Hey Jarvis", "Hey Jarvis"), "")
+        self.assertEqual(strip_wake_prefix("嘿梅塔。"), "")
+        self.assertTrue(is_voice_cancel_phrase("算了吧。"))
+        self.assertFalse(is_voice_cancel_phrase("帮我取消明天的闹钟"))
+
+        speech = FakeSpeechEngine()
+        codex = FakeCodexHub()
+
+        async def ask_with_question(text, *, local_image_path=None, local_image_paths=None, on_delta=None, on_activity=None):
+            codex.asked.append(text)
+            ans = "服务已经检查完毕，需要我现在帮你重启吗？"
+            if on_delta:
+                await on_delta(ans)
+            return ans
+
+        codex.ask_master = ask_with_question  # type: ignore[method-assign]
+        state = JarvisHubState(token="test-secret-token-1234567890", speech=speech, codex=codex)
+        app = create_app(state)
+
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
+                ws.receive_json()  # welcome
+                ws.send_json({"type": "device.state", "glassesConnected": True, "customWakePhrase": "Hey Jarvis"})
+
+                # 2. One-breath wake + command -> strips wake prefix -> answers with question -> auto follow-up mic!
+                speech.final_text = "嘿，贾维斯，检查一下后台服务"
+                ws.send_json({"type": "wake.start", "interactionId": "wake-turn-01", "customWakePhrase": "Hey Jarvis"})
+                ws.send_bytes((np.ones(4800, dtype="<i2") * 1200).tobytes())
+                ws.send_json({"type": "wake.stream_end", "interactionId": "wake-turn-01", "wakeWord": "Hey Jarvis", "wakeWordOnly": False})
+
+                tts_turn_id = ""
+                for _ in range(30):
+                    raw = ws.receive()
+                    if raw.get("bytes"):
+                        continue
+                    msg = json.loads(raw["text"])
+                    if msg["type"] == "tts.start":
+                        tts_turn_id = msg["turnId"]
+                    if msg["type"] == "state.sync" and msg["state"]["phase"] == "idle" and tts_turn_id:
+                        break
+
+                self.assertEqual(codex.asked[-1], "检查一下后台服务")
+                self.assertTrue(bool(tts_turn_id))
+
+                # Report tts.done -> jarvisd automatically opens follow-up mic because answer ended with '？'
+                ws.send_json({"type": "tts.done", "turnId": tts_turn_id, "playedMs": 2200})
+                followup_mic_tid = ""
+                for _ in range(15):
+                    msg = json.loads(ws.receive()["text"])
+                    if msg["type"] == "mic.start":
+                        self.assertEqual(msg.get("earcon"), "followup")
+                        followup_mic_tid = msg["turnId"]
+                        break
+                self.assertTrue(bool(followup_mic_tid))
+                ws.send_json({"type": "mic.started", "turnId": followup_mic_tid, "source": "glasses"})
+
+                # 3. User speaks reply ("好的，重启吧") + 1.7s silence -> Smart VAD auto-submits with ZERO button tap!
+                speech.partial_text = "好的，重启吧"
+                speech.final_text = "好的，重启吧。"
+                # 0.4s active voice (rms ~ 0.05 > 0.011)
+                ws.send_bytes((np.ones(6400, dtype="<i2") * 1800).tobytes())
+                # Advance partial timestamp slightly in the past so 0.95s stability window is met
+                assert state.speech_turn is not None
+                state.speech_turn.last_partial_change_at -= 1.2
+                # 1.7s silence (27,200 samples @ 16kHz) -> triggers auto-endpoint submit!
+                ws.send_bytes(np.zeros(27_200, dtype="<i2").tobytes())
+
+                got_auto_submit = False
+                for _ in range(35):
+                    raw = ws.receive()
+                    if raw.get("bytes"):
+                        continue
+                    msg = json.loads(raw["text"])
+                    if msg["type"] == "mic.stop":
+                        got_auto_submit = True
+                    if got_auto_submit and msg["type"] == "state.sync" and msg["state"]["phase"] == "idle":
+                        break
+
+                self.assertTrue(got_auto_submit)
+                self.assertEqual(codex.asked[-1], "好的，重启吧。")
 
 
 if __name__ == "__main__":

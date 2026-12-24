@@ -276,7 +276,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                 } else null,
             )
         }
-        item(key = "jarvis_bridge") { JarvisSettingsSection(model.jarvis) }
+        item(key = "jarvis_bridge") { JarvisSettingsSection(model.jarvis, onOpenWakeWord = { open(WakeWordKey) }) }
         item(key = "model") {
             Column {
                 SectionLabel(stringResource(R.string.ai_section_model))

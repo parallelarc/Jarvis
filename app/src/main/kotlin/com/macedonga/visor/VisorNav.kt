@@ -250,6 +250,7 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                             },
                             onMetaAi = { backStack.add(MetaAiKey) },
                             onSettings = { backStack.add(SettingsKey) },
+                            onOpenWakeWord = { backStack.add(WakeWordKey) },
                             onDisplayTool = { tool ->
                                 when (tool) {
                                     DisplayTool.TELEPROMPTER -> backStack.add(PrompterKey)

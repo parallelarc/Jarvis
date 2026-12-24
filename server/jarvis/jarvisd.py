@@ -33,7 +33,14 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 import uvicorn
 
 from codex_hub import CodexHub
-from speech_engine import SpeechEngine, SpeechTurnSession, phrase_boundary, summarize_for_hud
+from speech_engine import (
+    SpeechEngine,
+    SpeechTurnSession,
+    is_voice_cancel_phrase,
+    phrase_boundary,
+    strip_wake_prefix,
+    summarize_for_hud,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SECRETS_DIR = Path(os.getenv("JARVIS_SECRETS_DIR", REPO_ROOT / "secrets"))
@@ -44,6 +51,7 @@ PORT = int(os.getenv("JARVIS_PORT", "18768"))
 _FAST_PREFIX_RE = re.compile(r"^(?:嗨|喂|你好|哈喽|贾维斯|jarvis|请|麻烦|帮我|给我|替我|现在|马上|立刻)+", re.IGNORECASE)
 _FAST_SUFFIX_RE = re.compile(r"(?:吧|呢|啊|呀|呗|哈|哦|喔|好吗|可以吗|行吗)+$")
 _PUNCT_RE = re.compile(r"[\s，。！？,.!?、；;：:“”\"'（）()]+")
+_ANSWER_ASKS_QUESTION_RE = re.compile(r"[?？][\s\"'”’）)]*$")
 
 _PURE_PHOTO_CMDS = {
     "拍照", "拍张照", "拍一张照", "拍张照片", "拍一张照片", "拍个照", "拍个照片", "咔嚓一张", "来张照片",
@@ -216,6 +224,7 @@ class JarvisHubState:
             "hinge": None,
             "mount": None,
             "virtualBandReady": False,
+            "customWakePhrase": "",
             "phoneTailscaleIp": None,
             "model": "",
             "firmware": "",
@@ -226,6 +235,12 @@ class JarvisHubState:
         self.phase: str = "idle"
         self.turn_id: str = ""
         self.turn_source: str = "glasses"
+        self.turn_hands_free: bool = False
+        self.turn_auto_endpoint: bool = False
+        self.turn_no_speech_timeout: float = 7.5
+        self.turn_custom_wake_phrase: str = ""
+        self.auto_endpoint_triggered: bool = False
+        self.awaiting_followup_for_turn: str = ""
         self.speech_turn: SpeechTurnSession | None = None
         self.mic_ready_event: asyncio.Event | None = None
         self.mic_error: str = ""
@@ -296,11 +311,11 @@ class JarvisHubState:
             },
         }
 
-    async def send_json(self, kind: str, **fields: Any) -> bool:
+    async def send_json(self, msg_type: str, **fields: Any) -> bool:
         ws = self.bridge_ws
         if ws is None:
             return False
-        payload = json.dumps({"type": kind, **fields}, ensure_ascii=False)
+        payload = json.dumps({"type": msg_type, **fields}, ensure_ascii=False)
         async with self.ws_send_lock:
             try:
                 await ws.send_text(payload)
@@ -324,7 +339,17 @@ class JarvisHubState:
 
     # ---------------- Voice Turn Lifecycle ----------------
 
-    async def start_recording(self, source: str = "glasses", wait_ready_sec: float = 4.0) -> dict[str, Any]:
+    async def start_recording(
+        self,
+        source: str = "glasses",
+        wait_ready_sec: float = 4.0,
+        *,
+        hands_free: bool = False,
+        auto_endpoint: bool = False,
+        no_speech_timeout_sec: float = 7.5,
+        earcon: str = "",
+        prompt_hud: str = "",
+    ) -> dict[str, Any]:
         if self.bridge_ws is None:
             self.last_error = "PHONE_OFFLINE"
             return {**self.snapshot(), "ok": False, "error": "PHONE_OFFLINE", "message": "Android 手机未连接 jarvisd"}
@@ -332,6 +357,7 @@ class JarvisHubState:
             self.last_error = "GLASSES_OFFLINE"
             return {**self.snapshot(), "ok": False, "error": "GLASSES_OFFLINE", "message": "眼镜蓝牙尚未就绪"}
 
+        self.awaiting_followup_for_turn = ""
         if self.phase in ("speaking", "thinking"):
             await self.interrupt_current()
 
@@ -340,6 +366,11 @@ class JarvisHubState:
 
         self.turn_id = secrets.token_hex(4)
         self.turn_source = source
+        self.turn_hands_free = hands_free
+        self.turn_auto_endpoint = auto_endpoint
+        self.turn_no_speech_timeout = no_speech_timeout_sec
+        self.turn_custom_wake_phrase = str(self.device.get("customWakePhrase") or "")
+        self.auto_endpoint_triggered = False
         self.phase = "starting"
         self.last_error = ""
         self.mic_error = ""
@@ -348,7 +379,10 @@ class JarvisHubState:
         ready_ev = asyncio.Event()
         self.mic_ready_event = ready_ev
 
-        sent = await self.send_json("mic.start", turnId=self.turn_id, source=source)
+        mic_payload: dict[str, Any] = {"turnId": self.turn_id, "source": source}
+        if earcon:
+            mic_payload["earcon"] = earcon
+        sent = await self.send_json("mic.start", **mic_payload)
         if not sent:
             self.phase = "idle"
             self.speech_turn = None
@@ -372,34 +406,119 @@ class JarvisHubState:
             return {**self.snapshot(), "ok": False, "error": err}
 
         qn = self.queued_visual_frame_count()
-        if qn > 0:
+        if prompt_hud:
+            await self.push_hud(prompt_hud)
+        elif qn > 0:
             await self.push_hud(f"● 正在听 00:00 · 📎{qn}帧\n画面已就绪，请直接说话…")
         else:
             await self.push_hud("● 正在听 00:00\n请直接说话…")
         self.last_hud_push = time.monotonic()
         return self.snapshot()
 
-    async def stop_and_submit(self) -> dict[str, Any]:
-        if self.phase not in ("recording", "starting") or self.speech_turn is None:
-            return {**self.snapshot(), "ok": False, "error": "NOT_RECORDING"}
+    async def start_hardware_wake_turn(self, interaction_id: str, custom_wake_phrase: str = "") -> dict[str, Any]:
+        """Begin ingesting a direct on-glasses hardware wake-word / right-temple-hold s0 PCM stream."""
+        self.awaiting_followup_for_turn = ""
+        if self.phase in ("speaking", "thinking"):
+            await self.interrupt_current()
+        elif self.phase in ("starting", "recording"):
+            old_tid = self.turn_id
+            self.speech_turn = None
+            await self.send_json("mic.cancel", turnId=old_tid)
+
+        self.turn_id = (interaction_id or secrets.token_hex(4))[:8]
+        self.turn_source = "glasses"
+        self.turn_hands_free = True
+        self.turn_auto_endpoint = False  # Initial s0 stream is endpointed by glasses DSP (wake.stream_end)
+        self.turn_no_speech_timeout = 8.0
+        self.turn_custom_wake_phrase = (custom_wake_phrase or str(self.device.get("customWakePhrase") or "")).strip()
+        self.auto_endpoint_triggered = False
+        self.phase = "recording"
+        self.last_error = ""
+        self.mic_error = ""
+        self.rollover_count = 0
+        self.speech_turn = self.speech.new_turn()
+        qn = self.queued_visual_frame_count()
+        tag = f" · 📎{qn}帧" if qn > 0 else ""
+        await self.push_hud(f"● 已唤醒{tag}\n请直接说话…")
+        self.last_hud_push = time.monotonic()
+        res = self.snapshot()
+        await self.send_json("state.sync", state=res)
+        return res
+
+    async def finish_hardware_wake_stream(
+        self,
+        *,
+        wake_word: str = "",
+        wake_word_only: bool = False,
+    ) -> dict[str, Any]:
+        """Handle end of initial hardware wake-word s0 stream: submit immediately if command spoken, else seamlessly continue listening."""
+        if self.phase != "recording" or self.speech_turn is None:
+            return self.snapshot()
 
         tid = self.turn_id
         turn_session = self.speech_turn
-        self.speech_turn = None
-        self.phase = "thinking"
         t_stop = time.monotonic()
-        await self.send_json("mic.stop", turnId=tid)
-        await self.push_hud("◐ 正在整理语音…")
-
-        transcript = await asyncio.to_thread(turn_session.finalize)
+        raw_transcript = await asyncio.to_thread(turn_session.finalize)
         asr_ms = int((time.monotonic() - t_stop) * 1000)
-        self.last_transcript = transcript
-        if not transcript.strip():
-            self.phase = "idle"
-            self.last_error = "NO_SPEECH"
-            await self.push_hud("○ 未检测到清晰语音")
-            return {**self.snapshot(), "ok": False, "error": "NO_SPEECH", "message": "未识别到语音内容"}
+        cleaned = strip_wake_prefix(raw_transcript, self.turn_custom_wake_phrase or wake_word)
 
+        # Case 1: User only spoke the wake phrase ("Hey Jarvis" / "Hey Meta") and paused -> seamlessly open continuous auto-endpointing mic!
+        if not cleaned or (wake_word_only and len(cleaned) <= 1):
+            self.speech_turn = self.speech.new_turn()
+            self.turn_hands_free = True
+            self.turn_auto_endpoint = True
+            self.turn_no_speech_timeout = 8.0
+            self.auto_endpoint_triggered = False
+            ready_ev = asyncio.Event()
+            self.mic_ready_event = ready_ev
+            self.phase = "starting"
+            sent = await self.send_json("mic.start", turnId=tid, source="glasses", earcon="ready")
+            if not sent:
+                self.phase = "idle"
+                self.speech_turn = None
+                return self.snapshot()
+            try:
+                await asyncio.wait_for(ready_ev.wait(), timeout=4.5)
+            except TimeoutError:
+                await self.send_json("mic.cancel", turnId=tid)
+                self.phase = "idle"
+                self.speech_turn = None
+                await self.send_json("state.sync", state=self.snapshot())
+                return self.snapshot()
+            await self.push_hud("● 我在听，请直接说…")
+            self.last_hud_push = time.monotonic()
+            res = self.snapshot()
+            await self.send_json("state.sync", state=res)
+            return res
+
+        # Case 2: Spoken cancel phrase ("算了" / "取消")
+        if is_voice_cancel_phrase(cleaned):
+            self.speech_turn = None
+            self.phase = "idle"
+            await self.send_json("earcon.play", kind="cancel")
+            await self.push_hud("○ 已取消")
+            res = self.snapshot()
+            await self.send_json("state.sync", state=res)
+            return res
+
+        # Case 3: User spoke wake word + command in one breath -> submit immediately!
+        self.speech_turn = None
+        await self.send_json("earcon.play", kind="submit")
+        res = await self._dispatch_finalized_transcript(tid, cleaned, t_stop, asr_ms, hands_free=True)
+        await self.send_json("state.sync", state=res)
+        return res
+
+    async def _dispatch_finalized_transcript(
+        self,
+        tid: str,
+        transcript: str,
+        t_stop: float,
+        asr_ms: int,
+        *,
+        hands_free: bool = False,
+    ) -> dict[str, Any]:
+        self.phase = "thinking"
+        self.last_transcript = transcript
         fast_cmd = classify_fast_hardware_command(transcript)
         if fast_cmd is not None:
             self.active_turn_task = asyncio.create_task(self._run_fast_hardware_turn(tid, transcript, fast_cmd, t_stop, asr_ms))
@@ -407,11 +526,47 @@ class JarvisHubState:
 
         preview_q = transcript if len(transcript) <= 28 else ("…" + transcript[-27:])
         await self.push_hud(f"◐ Jarvis 思考中\n「{preview_q}」")
-        self.active_turn_task = asyncio.create_task(self._run_codex_and_speak(tid, transcript, t_stop=t_stop, asr_ms=asr_ms))
+        self.active_turn_task = asyncio.create_task(
+            self._run_codex_and_speak(tid, transcript, t_stop=t_stop, asr_ms=asr_ms, hands_free=hands_free)
+        )
         return self.snapshot()
+
+    async def stop_and_submit(self) -> dict[str, Any]:
+        if self.phase not in ("recording", "starting") or self.speech_turn is None:
+            return {**self.snapshot(), "ok": False, "error": "NOT_RECORDING"}
+
+        tid = self.turn_id
+        was_hands_free = self.turn_hands_free
+        custom_wake = self.turn_custom_wake_phrase
+        turn_session = self.speech_turn
+        self.speech_turn = None
+        self.turn_auto_endpoint = False
+        self.phase = "thinking"
+        t_stop = time.monotonic()
+        await self.send_json("mic.stop", turnId=tid)
+        await self.push_hud("◐ 正在整理语音…")
+
+        raw_transcript = await asyncio.to_thread(turn_session.finalize)
+        asr_ms = int((time.monotonic() - t_stop) * 1000)
+        transcript = strip_wake_prefix(raw_transcript, custom_wake) if was_hands_free else raw_transcript.strip()
+        if not transcript:
+            self.phase = "idle"
+            self.last_error = "NO_SPEECH"
+            await self.push_hud("○ 未检测到清晰语音")
+            return {**self.snapshot(), "ok": False, "error": "NO_SPEECH", "message": "未识别到语音内容"}
+
+        if was_hands_free and is_voice_cancel_phrase(transcript):
+            self.phase = "idle"
+            await self.send_json("earcon.play", kind="cancel")
+            await self.push_hud("○ 已取消")
+            return self.snapshot()
+
+        return await self._dispatch_finalized_transcript(tid, transcript, t_stop, asr_ms, hands_free=was_hands_free)
 
     async def cancel_recording(self) -> dict[str, Any]:
         tid = self.turn_id
+        self.awaiting_followup_for_turn = ""
+        self.turn_auto_endpoint = False
         self.speech_turn = None
         if self.phase in ("starting", "recording"):
             self.phase = "idle"
@@ -422,6 +577,7 @@ class JarvisHubState:
         return self.snapshot()
 
     async def interrupt_current(self) -> dict[str, Any]:
+        self.awaiting_followup_for_turn = ""
         self.tts_cancel.set()
         await self.send_json("tts.interrupt")
         await self.codex.interrupt_master()
@@ -686,6 +842,7 @@ class JarvisHubState:
         *,
         t_stop: float | None = None,
         asr_ms: int = 0,
+        hands_free: bool = False,
     ) -> None:
         t0 = t_stop or time.monotonic()
         self.tts_cancel = Event()
@@ -875,6 +1032,8 @@ class JarvisHubState:
             await self.push_hud(hud_card)
             await self.send_json("turn.summary", turnId=turn_id, transcript=transcript, answer=answer, hud=hud_card)
             await speaker_task
+            if hands_free and not self.tts_cancel.is_set() and _ANSWER_ASKS_QUESTION_RE.search((answer or "").strip()):
+                self.awaiting_followup_for_turn = turn_id
             total_ms = int((time.monotonic() - t0) * 1000)
             print(
                 f"[timing] turn={turn_id} mode={'vision_precapture' if local_image_paths else 'codex'} "
@@ -903,6 +1062,21 @@ class JarvisHubState:
 
     # ---------------- Android Bridge Event Ingestion ----------------
 
+    async def _auto_submit_and_sync(self) -> None:
+        await self.send_json("earcon.play", kind="submit")
+        res = await self.stop_and_submit()
+        await self.send_json("state.sync", state=res)
+
+    async def _auto_exit_no_speech(self) -> None:
+        tid = self.turn_id
+        self.speech_turn = None
+        self.turn_auto_endpoint = False
+        if self.phase in ("recording", "starting"):
+            self.phase = "idle"
+            await self.send_json("mic.cancel", turnId=tid)
+            await self.send_json("hud.close")
+            await self.send_json("state.sync", state=self.snapshot())
+
     async def on_pcm_frame(self, pcm_bytes: bytes) -> None:
         turn = self.speech_turn
         if self.phase != "recording" or turn is None:
@@ -911,26 +1085,39 @@ class JarvisHubState:
         if self.phase != "recording" or self.speech_turn is not turn:
             return
         now = time.monotonic()
+
+        if self.turn_auto_endpoint and not self.auto_endpoint_triggered:
+            decision = turn.should_auto_endpoint(now, no_speech_timeout_sec=self.turn_no_speech_timeout)
+            if decision == "submit":
+                self.auto_endpoint_triggered = True
+                asyncio.create_task(self._auto_submit_and_sync())
+                return
+            if decision == "no_speech":
+                self.auto_endpoint_triggered = True
+                asyncio.create_task(self._auto_exit_no_speech())
+                return
+
         if now - self.last_hud_push >= 0.65:
             self.last_hud_push = now
             secs = int(turn.duration_sec)
             mm, ss = divmod(secs, 60)
             qn = self.queued_visual_frame_count()
             tag = f" · 📎{qn}帧" if qn > 0 else ""
-            tail = live_text[-30:] if len(live_text) > 30 else (live_text or "请继续说…")
+            shown_live = strip_wake_prefix(live_text, self.turn_custom_wake_phrase) if self.turn_hands_free else live_text
+            tail = shown_live[-30:] if len(shown_live) > 30 else (shown_live or "请继续说…")
             line1 = tail[:15]
             line2 = tail[15:30]
             hud = f"● 正在听 {mm:02d}:{ss:02d}{tag}\n{line1}" + (f"\n{line2}" if line2 else "")
             await self.push_hud(hud)
 
-    async def call_bridge_rpc(self, kind: str, timeout: float = 35.0, **fields: Any) -> dict[str, Any]:
+    async def call_bridge_rpc(self, msg_type: str, timeout: float = 35.0, **fields: Any) -> dict[str, Any]:
         if self.bridge_ws is None:
             raise RuntimeError("Android 手机未连接 jarvisd")
         req_id = secrets.token_hex(6)
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self.pending_rpc[req_id] = fut
         try:
-            ok = await self.send_json(kind, requestId=req_id, **fields)
+            ok = await self.send_json(msg_type, requestId=req_id, **fields)
             if not ok:
                 raise RuntimeError("发送指令到 Android 失败")
             return await asyncio.wait_for(fut, timeout=timeout)
@@ -1258,6 +1445,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                         "hinge",
                         "mount",
                         "virtualBandReady",
+                        "customWakePhrase",
                         "phoneTailscaleIp",
                         "model",
                         "firmware",
@@ -1266,6 +1454,41 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                             state.device[k] = ev[k]
                     state.device["phoneConnected"] = True
                     state.device["updatedAt"] = time.time()
+                elif kind == "wake.start":
+                    await state.start_hardware_wake_turn(
+                        str(ev.get("interactionId") or ""),
+                        str(ev.get("customWakePhrase") or ""),
+                    )
+                elif kind == "wake.stream_end":
+                    asyncio.create_task(
+                        state.finish_hardware_wake_stream(
+                            wake_word=str(ev.get("wakeWord") or ""),
+                            wake_word_only=bool(ev.get("wakeWordOnly", False)),
+                        )
+                    )
+                elif kind == "tts.done":
+                    done_tid = str(ev.get("turnId") or "")
+                    if done_tid and done_tid == state.awaiting_followup_for_turn:
+                        state.awaiting_followup_for_turn = ""
+
+                        async def _open_followup() -> None:
+                            for _ in range(15):
+                                if state.phase == "idle":
+                                    break
+                                await asyncio.sleep(0.03)
+                            if state.phase != "idle":
+                                return
+                            res = await state.start_recording(
+                                source="glasses",
+                                hands_free=True,
+                                auto_endpoint=True,
+                                no_speech_timeout_sec=6.5,
+                                earcon="followup",
+                                prompt_hud="● 请直接回答（免唤醒词）…",
+                            )
+                            await state.send_json("state.sync", state=res)
+
+                        asyncio.create_task(_open_followup())
                 elif kind == "mic.started":
                     if ev.get("turnId") == state.turn_id:
                         state.phase = "recording"

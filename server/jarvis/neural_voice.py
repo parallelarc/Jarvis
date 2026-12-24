@@ -396,9 +396,18 @@ class NeuralVoice:
             return
         self._warming = True
         try:
+            stale: list[_WarmEdgeSocket] = []
             async with self._pool_lock:
-                self._pool = [s for s in self._pool if s.usable]
+                kept: list[_WarmEdgeSocket] = []
+                for s in self._pool:
+                    if s.usable:
+                        kept.append(s)
+                    else:
+                        stale.append(s)
+                self._pool = kept
                 needed = self.POOL_TARGET - len(self._pool)
+            for s in stale:
+                await s.close()
             for _ in range(max(0, needed)):
                 if self._closed:
                     break
