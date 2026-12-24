@@ -7,11 +7,11 @@
     <string name="webapps_url">주소(https)</string>
     <string name="webapps_bluetooth">근처 블루투스 기기</string>
     <string name="webapps_bluetooth_failed">변경할 수 없습니다: %1$s</string>
-    <string name="webapps_access">Visor 접근</string>
+    <string name="webapps_access">Jarvis 접근</string>
     <string name="webapps_saving_read">안경의 구성을 읽는 중입니다. 한 번만 하며 1분 정도 걸릴 수 있습니다.</string>
     <string name="webapps_saving_send">안경에 저장하는 중…</string>
     <string name="webapps_summary_bluetooth">블루투스</string>
-    <string name="webapps_summary_visor">Visor: %1$s</string>
+    <string name="webapps_summary_visor">Jarvis: %1$s</string>
     <string name="webapps_tools">어시스턴트용 웹 앱 도구</string>
     <string name="webapps_tools_sub">안경에서 열린 웹 앱은 어시스턴트에게 도구를 줄 수 있습니다. 예를 들어 앱의 목록에 항목을 추가하는 도구입니다. 변경하면 안경의 구성이 바뀝니다.</string>
     <string name="webapps_on_glasses">안경에서</string>

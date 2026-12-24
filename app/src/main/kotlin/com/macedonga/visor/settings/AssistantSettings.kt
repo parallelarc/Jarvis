@@ -261,11 +261,10 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
     val known = model.settings.specs.keys
     val jarvisCfg by model.jarvis.config.collectAsStateWithLifecycle()
 
-    SettingsPage(if (jarvisCfg.enabled) "Jarvis 语音助手" else stringResource(R.string.topic_meta_ai)) {
-        if (!jarvisCfg.enabled || !hearing || needsLan) {
+    SettingsPage("Jarvis 语音助手") {
+        if (!hearing || needsLan) {
             item(key = "main") {
                 Rows(
-                    if (!jarvisCfg.enabled) ({ VisorToggleRow(model.toggles.byId("assistant")!!, sub = phase.words()) }) else null,
                     if (!hearing) row {
                         RowFrame(stringResource(R.string.access_mic), onClick = null) {
                             ActionPill(stringResource(R.string.allow), { askHearing.launch(Manifest.permission.RECORD_AUDIO) }, modifier = Modifier.padding(start = 12.dp))
@@ -280,7 +279,8 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             }
         }
         item(key = "jarvis_bridge") { JarvisSettingsSection(model.jarvis, onOpenWakeWord = { open(WakeWordKey) }) }
-        if (!jarvisCfg.enabled) {
+        // Legacy built-in cloud LLM / API Key / ChatGPT config is permanently retired in pure Jarvis architecture.
+        if (false) {
         item(key = "model") {
             Column {
                 SectionLabel(stringResource(R.string.ai_section_model))

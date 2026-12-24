@@ -224,11 +224,19 @@ class VisorToggles @Inject constructor(
     /** The switches the chosen provider or camera setting has no use for. */
     val unoffered: StateFlow<Set<String>> = assistant.config.map(::unofferedOf).stateIn(scope, SharingStarted.Eagerly, unofferedOf(assistant.config.value))
 
-    private fun unofferedOf(c: AssistantConfig): Set<String> = buildSet {
-        if (c.provider.search == null) add("web")
-        if (!c.provider.audio) add("audio_input")
-        if (!c.vision) add("always_photo")
-    }
+    private fun unofferedOf(@Suppress("UNUSED_PARAMETER") c: AssistantConfig): Set<String> = setOf(
+        // Pure Jarvis architecture: retire all legacy built-in Meta AI cloud LLM toggles from search & pinned tiles
+        "assistant",
+        "audio_input",
+        "vision",
+        "always_photo",
+        "voice_photos",
+        "glasses_voice",
+        "quiet_actions",
+        "web",
+        "confirm_on_display",
+        "cards_on_display",
+    )
 
     fun byId(id: String): VisorToggle? = all.firstOrNull { it.id == id }
 }

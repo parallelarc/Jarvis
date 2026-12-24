@@ -12,8 +12,8 @@ android {
     defaultConfig {
         applicationId = "com.macedonga.visor.lab"
         // Preserve the installed application identity and allow local version overrides.
-        versionCode = providers.environmentVariable("VISOR_VERSION_CODE").orNull?.toInt() ?: 18
-        versionName = providers.environmentVariable("VISOR_VERSION_NAME").orNull ?: "3.6.1-jarvis"
+        versionCode = providers.environmentVariable("VISOR_VERSION_CODE").orNull?.toInt() ?: 19
+        versionName = providers.environmentVariable("VISOR_VERSION_NAME").orNull ?: "2.0.0-jarvis"
         buildConfigField("boolean", "TAGGED", providers.environmentVariable("VISOR_VERSION_NAME").isPresent.toString())
         val seedToken = providers.fileContents(rootProject.layout.projectDirectory.file("secrets/jarvis.token"))
             .asText.orNull?.trim().orEmpty().replace("\"", "")

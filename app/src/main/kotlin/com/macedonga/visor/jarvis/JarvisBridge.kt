@@ -3271,7 +3271,7 @@ class JarvisBridge @Inject constructor(
                             ws, requestId,
                             JSONObject().put("ok", false)
                                 .put("error", "NOTIFICATION_LISTENER_OFF")
-                                .put("message", "手机通知读取服务未开启（请在系统通知使用权中允许 Visor）"),
+                                .put("message", "手机通知读取服务未开启（请在系统通知使用权中允许 Jarvis）"),
                         )
                         return
                     }

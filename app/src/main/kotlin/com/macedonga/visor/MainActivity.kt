@@ -84,6 +84,7 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN = "open"
         const val OPEN_GALLERY = "gallery"
         const val OPEN_LIVE = "live"
+        const val OPEN_JARVIS_CHAT = "jarvis_chat"
         const val OPEN_META_AI = "metaai"
         const val OPEN_ACCOUNTS = "accounts"
     }

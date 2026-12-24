@@ -39,9 +39,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-const val REPO_URL = "https://github.com/macedonga/visor"
-const val NEW_ISSUE_URL = "$REPO_URL/issues/new/choose"
-const val NEW_DISCUSSION_URL = "$REPO_URL/discussions/new/choose"
+const val REPO_URL = "https://github.com/parallelarc/Jarvis"
+const val NEW_ISSUE_URL = "$REPO_URL/issues/new"
+const val NEW_DISCUSSION_URL = "$REPO_URL/issues"
 
 fun openLink(context: Context, url: String) {
     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -54,12 +54,9 @@ class StarAsk @Inject constructor(@ApplicationContext context: Context) {
     private val _due = MutableStateFlow(false)
     val due: StateFlow<Boolean> = _due.asStateFlow()
 
-    /** Home was opened with a pair set up: see whether the ask is due. */
+    /** Disabled in Jarvis personalized edition: never interrupt the wearer with GitHub star prompts. */
     fun opened() {
-        val now = System.currentTimeMillis()
-        if (!prefs.contains(KEY_FIRST)) prefs.edit().putLong(KEY_FIRST, now).apply()
-        _due.value = !prefs.getBoolean(KEY_NEVER, false) && now - prefs.getLong(KEY_FIRST, now) >= DAY_MS &&
-            now >= prefs.getLong(KEY_NEXT, 0)
+        _due.value = false
     }
 
     fun later() {

@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
     <shortcut
-        android:shortcutId="live"
+        android:shortcutId="jarvis_chat"
         android:enabled="true"
-        android:icon="@mipmap/ic_shortcut_live"
-        android:shortcutShortLabel="@string/live_notification_title">
+        android:icon="@mipmap/ic_shortcut_meta_ai"
+        android:shortcutShortLabel="@string/home_place_meta_ai">
         <intent
             android:action="android.intent.action.VIEW"
             android:targetClass="com.macedonga.visor.MainActivity"
             android:targetPackage="com.macedonga.visor.lab">
             <extra
                 android:name="open"
-                android:value="live" />
+                android:value="jarvis_chat" />
         </intent>
     </shortcut>
     <shortcut
@@ -29,17 +29,17 @@
         </intent>
     </shortcut>
     <shortcut
-        android:shortcutId="meta_ai"
+        android:shortcutId="live"
         android:enabled="true"
-        android:icon="@mipmap/ic_shortcut_meta_ai"
-        android:shortcutShortLabel="@string/home_place_meta_ai">
+        android:icon="@mipmap/ic_shortcut_live"
+        android:shortcutShortLabel="@string/live_notification_title">
         <intent
             android:action="android.intent.action.VIEW"
             android:targetClass="com.macedonga.visor.MainActivity"
             android:targetPackage="com.macedonga.visor.lab">
             <extra
                 android:name="open"
-                android:value="metaai" />
+                android:value="live" />
         </intent>
     </shortcut>
 </shortcuts>

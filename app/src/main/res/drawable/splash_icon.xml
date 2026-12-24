@@ -1,11 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The mark unlit, as the system splash shows it: the app takes it from here and lights it (stage/MarkIntro.kt). -->
+<!-- Unlit Jarvis Arc-J mark on system splash; lit in electric cyan by stage/MarkIntro.kt. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <path
-        android:fillColor="#1D1D1F"
-        android:pathData="M31.03,34.31 L44.86,34.31 L52.83,74.16 L50.95,74.16 Z M76.97,34.31 L63.14,34.31 L55.17,74.16 L57.05,74.16 Z" />
+        android:pathData="M54,26 A28,28 0 0,1 80.5,45 M80.5,63 A28,28 0 0,1 54,82 M33.8,73.4 A28,28 0 0,1 27.5,45"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:strokeColor="#141C27" />
+    <path
+        android:fillColor="#141C27"
+        android:pathData="M45,35 L66,35 L66,41 L61,41 L61,60 C61,68.8 54.8,74.5 46.2,74.5 C40.4,74.5 36.2,71.6 34.2,66.8 L39.8,63.8 C41.1,66.8 43.3,68.3 46.3,68.3 C51.2,68.3 54.4,65.2 54.4,59.8 L54.4,41 L45,41 Z M40.5,48.5 A3.8,3.8 0 1,1 40.49,48.5 Z" />
 </vector>

@@ -118,7 +118,7 @@ private fun head(): String {
     val webView = WebView.getCurrentWebViewPackage()?.let { "${it.packageName} ${it.versionName}" } ?: "unknown"
     // A work profile or Samsung's Secure Folder is another user: what Visor saves there, the main gallery never shows.
     val user = android.os.Process.myUid() / 100_000
-    return "Visor ${BuildConfig.VERSION_NAME}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, WebView $webView" +
+    return "Jarvis ${BuildConfig.VERSION_NAME}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, WebView $webView" +
         if (user != 0) ", user $user" else ""
 }
 

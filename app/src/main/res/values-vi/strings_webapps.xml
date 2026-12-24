@@ -7,11 +7,11 @@
     <string name="webapps_url">Địa chỉ (https)</string>
     <string name="webapps_bluetooth">Thiết bị Bluetooth lân cận</string>
     <string name="webapps_bluetooth_failed">Không thể thay đổi: %1$s</string>
-    <string name="webapps_access">Quyền truy cập Visor</string>
+    <string name="webapps_access">Quyền truy cập Jarvis</string>
     <string name="webapps_saving_read">Đang đọc cấu hình của kính. Việc này chỉ diễn ra một lần và có thể mất một phút.</string>
     <string name="webapps_saving_send">Đang lưu vào kính…</string>
     <string name="webapps_summary_bluetooth">Bluetooth</string>
-    <string name="webapps_summary_visor">Visor: %1$s</string>
+    <string name="webapps_summary_visor">Jarvis: %1$s</string>
     <string name="webapps_tools">Công cụ ứng dụng web cho trợ lý</string>
     <string name="webapps_tools_sub">Ứng dụng web đang mở trên kính có thể cung cấp công cụ cho trợ lý dùng, chẳng hạn thêm vào danh sách của chính nó. Thay đổi sẽ ghi vào cấu hình của kính.</string>
     <string name="webapps_on_glasses">Trên kính</string>

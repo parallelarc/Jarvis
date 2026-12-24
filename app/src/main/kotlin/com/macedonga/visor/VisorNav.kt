@@ -242,12 +242,18 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
         opens.collect { place ->
             val key: NavKey = when (place) {
                 MainActivity.OPEN_GALLERY -> MediaKey
-                MainActivity.OPEN_META_AI -> MetaAiKey
+                MainActivity.OPEN_JARVIS_CHAT, MainActivity.OPEN_META_AI -> JarvisChatKey
                 MainActivity.OPEN_ACCOUNTS -> AccountsKey
                 MainActivity.OPEN_LIVE -> LiveKey
                 else -> return@collect
             }
             if (backStack.lastOrNull() == key) return@collect
+            if (key == JarvisChatKey) {
+                backStack.retainAll { it == HomeKey }
+                if (backStack.isEmpty()) backStack.add(HomeKey)
+                backStack.add(JarvisChatKey)
+                return@collect
+            }
             if (key == LiveKey) homeReturn.toTop = true
             backStack.add(key)
         }
@@ -427,7 +433,7 @@ private fun JarvisBottomBar(
         Modifier
             .fillMaxWidth()
             .background(colors.canvas.copy(alpha = 0.94f))
-            .border(width = 0.5.dp, color = Color(0xFF252528))
+            .border(width = 0.5.dp, color = colors.hairline)
             .navigationBarsPadding()
             .height(JARVIS_BOTTOM_BAR_HEIGHT)
             .padding(horizontal = 16.dp, vertical = 6.dp),
@@ -476,12 +482,12 @@ private fun BottomTabItem(
 ) {
     val colors = Visor.colors
     val pillBg by animateColorAsState(
-        if (selected) colors.raised else Color.Transparent,
+        if (selected) colors.accentDim else Color.Transparent,
         tween(180),
         label = "tab_bg",
     )
     val tint by animateColorAsState(
-        if (selected) colors.textPrimary else colors.textSecondary,
+        if (selected) colors.accent else colors.textSecondary,
         tween(180),
         label = "tab_tint",
     )

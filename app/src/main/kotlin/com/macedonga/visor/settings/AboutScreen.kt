@@ -27,7 +27,14 @@ fun AboutScreen(model: SettingsViewModel = hiltViewModel()) {
     SettingsPage(stringResource(R.string.about_title), light = 0.35f) {
         item(key = "versions") {
             Rows(
-                { ValueRow("Visor", "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", onClick = null, sub = if (BuildConfig.DEBUG) stringResource(R.string.about_debug) else null) },
+                {
+                    ValueRow(
+                        "Jarvis",
+                        "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                        onClick = null,
+                        sub = if (BuildConfig.DEBUG) stringResource(R.string.about_debug) else "Meta Ray-Ban Display · Mac Codex 全能语音主控",
+                    )
+                },
                 newer?.let { release ->
                     {
                         RowFrame(stringResource(R.string.update_ready, release.version), onClick = null) {
@@ -39,6 +46,7 @@ fun AboutScreen(model: SettingsViewModel = hiltViewModel()) {
                     }
                 },
                 { ValueRow(stringResource(R.string.glasses_firmware), glasses.info?.build?.let(::firmwareWords) ?: stringResource(R.string.settings_unknown), onClick = null) },
+                { ValueRow("项目仓库", "parallelarc/Jarvis", onClick = { openLink(context, REPO_URL) }) },
             )
         }
         if (BuildConfig.TAGGED) {

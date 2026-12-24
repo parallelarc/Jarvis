@@ -83,7 +83,7 @@ class Updates @Inject constructor(@ApplicationContext private val context: Conte
             http.connectTimeout = 10_000
             http.readTimeout = 10_000
             http.setRequestProperty("Accept", "application/vnd.github+json")
-            http.setRequestProperty("User-Agent", "Visor")
+            http.setRequestProperty("User-Agent", "Jarvis")
             if (http.responseCode != 200) return null
             val json = JSONObject(http.inputStream.use { it.readBytes().decodeToString() })
             val assets = json.optJSONArray("assets")
@@ -111,7 +111,7 @@ class Updates @Inject constructor(@ApplicationContext private val context: Conte
     }
 
     private companion object {
-        const val LATEST = "https://api.github.com/repos/macedonga/visor/releases/latest"
+        const val LATEST = "https://api.github.com/repos/parallelarc/Jarvis/releases/latest"
         const val CHANNEL = "updates"
         const val NOTIFICATION_ID = 8
         const val EVERY_MS = 12 * 60 * 60 * 1000L

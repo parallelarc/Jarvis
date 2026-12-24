@@ -94,9 +94,9 @@ import kotlinx.coroutines.delay
 
 val JARVIS_BOTTOM_BAR_HEIGHT: Dp = 68.dp
 
-private val ONLINE_GREEN = Color(0xFF30D158)
-private val USER_BUBBLE_BG = Color(0xFF26262A)
-private val AI_BUBBLE_BORDER = Color(0xFF252528)
+private val ONLINE_GREEN = Color(0xFF29D8FF)
+private val USER_BUBBLE_BG = Color(0xFF142A3E)
+private val AI_BUBBLE_BORDER = Color(0x2864D2FF)
 
 @HiltViewModel
 class JarvisChatViewModel @Inject constructor(
@@ -536,7 +536,7 @@ fun JarvisChatScreen(
             val canInterrupt = inputText.isBlank() && (st.phase == JarvisPhase.THINKING || st.phase == JarvisPhase.SPEAKING)
             val sendBg by animateColorAsState(
                 when {
-                    canSend -> colors.textPrimary
+                    canSend -> colors.accent
                     canInterrupt -> colors.signal
                     else -> colors.control
                 },

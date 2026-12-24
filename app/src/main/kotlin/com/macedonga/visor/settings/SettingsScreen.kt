@@ -562,8 +562,8 @@ private fun Tile(id: String, model: SettingsViewModel, open: (NavKey) -> Unit, o
     val move by rememberUpdatedState(onMove)
     val drop by rememberUpdatedState(onDrop)
     val lit = on == true
-    val back by animateColorAsState(if (lit) Color.White else Visor.colors.raised, tween(200), label = "tile")
-    val ink = if (lit) Color.Black else Visor.colors.textPrimary
+    val back by animateColorAsState(if (lit) Visor.colors.accent else Visor.colors.raised, tween(200), label = "tile")
+    val ink = if (lit) Visor.colors.canvas else Visor.colors.textPrimary
     val dim by animateFloatAsState(if (locked) 0.45f else 1f, tween(200), label = "tile dim")
     Column(
         Modifier
@@ -628,16 +628,14 @@ private fun summary(topic: Topic, model: SettingsViewModel, state: SettingsState
         Topic.META_AI -> {
             val jCfg by model.jarvis.config.collectAsStateWithLifecycle()
             val jSt by model.jarvis.state.collectAsStateWithLifecycle()
-            if (jCfg.enabled) {
+            if (!jCfg.enabled) {
+                "已停用"
+            } else {
                 listOfNotNull(
                     if (jSt.connected) "在线" else "未连接",
                     jSt.voiceLabel.substringBefore(' ').trim().takeIf { it.isNotBlank() },
                     jSt.customWakePhrase.takeIf { it.isNotBlank() },
                 ).joinToString(" · ")
-            } else {
-                val config by model.assistant.config.collectAsStateWithLifecycle()
-                val sessionVoices by model.assistant.sessionVoices.collectAsStateWithLifecycle()
-                assistantWords(config.copy(tts = if (config.tts == TtsPath.GLASSES && phoneSpeaksVoice(settings.value(VOICE_KEY), sessionVoices)) TtsPath.PHONE else config.tts))
             }
         }
         Topic.LANGUAGE -> {
@@ -815,8 +813,6 @@ private fun pageHits(product: Int?): List<Triple<Int, Int?, NavKey>> =
             Triple(R.string.settings_flags, R.string.search_words_flags, FlagsKey),
             Triple(R.string.settings_diagnostics, R.string.search_words_diagnostics, DeviceKey),
             Triple(R.string.settings_event_log, R.string.search_words_event_log, EventLogKey),
-            Triple(R.string.meta_ai_memories, R.string.search_words_memories, MemoriesKey),
-            Triple(R.string.mcp_title, R.string.search_words_mcp, IntegrationsKey),
         )
 
 private const val MAX_RESULTS = 60

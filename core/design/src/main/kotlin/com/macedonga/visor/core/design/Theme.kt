@@ -39,17 +39,17 @@ object Visor {
         @Composable @ReadOnlyComposable get() = LocalVisorTypography.current
 }
 
-/** Feeds Visor's values to the M3 components that read a colour scheme: white is the action colour. */
+/** Feeds Jarvis's Obsidian & Electric Cyan tokens to M3 components. */
 private fun VisorColors.toMaterialScheme() = darkColorScheme(
-    primary = textPrimary,
+    primary = accent,
     onPrimary = canvas,
-    primaryContainer = textPrimary,
-    onPrimaryContainer = canvas,
+    primaryContainer = accentDim,
+    onPrimaryContainer = textPrimary,
     inversePrimary = canvas,
     secondary = control,
     onSecondary = textPrimary,
-    secondaryContainer = textPrimary,
-    onSecondaryContainer = canvas,
+    secondaryContainer = raised,
+    onSecondaryContainer = accent,
     tertiary = lightNeutral,
     onTertiary = canvas,
     tertiaryContainer = control,

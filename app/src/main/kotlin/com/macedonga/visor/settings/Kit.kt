@@ -651,7 +651,7 @@ fun ProgressRing(progress: Float?, modifier: Modifier = Modifier, color: Color =
 fun ProgressBar(fraction: Float, modifier: Modifier = Modifier) {
     val shown = fraction.coerceIn(0f, 1f)
     Box(modifier.fillMaxWidth().height(2.dp).clip(CircleShape).background(Visor.colors.control).progressSemantics(shown)) {
-        Box(Modifier.fillMaxWidth(shown).fillMaxHeight().background(Color.White))
+        Box(Modifier.fillMaxWidth(shown).fillMaxHeight().background(Visor.colors.accent))
     }
 }
 
@@ -665,7 +665,7 @@ fun VisorSwitch(on: Boolean) {
         // Its row carries the state for TalkBack (switchRow); the switch itself is only drawn.
         modifier = Modifier.padding(start = 12.dp).clearAndSetSemantics {},
         colors = SwitchDefaults.colors(
-            checkedThumbColor = Color.Black, checkedTrackColor = Color.White, checkedBorderColor = Color.Transparent,
+            checkedThumbColor = colors.canvas, checkedTrackColor = colors.accent, checkedBorderColor = Color.Transparent,
             uncheckedThumbColor = colors.textSecondary, uncheckedTrackColor = colors.control, uncheckedBorderColor = Color.Transparent,
         ),
     )
@@ -762,8 +762,8 @@ fun <T> Pills(options: List<Pair<T, String>>, selected: T?, on: Color = Visor.co
     FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for ((value, label) in options) {
             val chosen = value == selected
-            val back by animateColorAsState(if (chosen) Color.White else on, tween(180), label = "pill")
-            val ink = if (chosen) Color.Black else Visor.colors.textPrimary
+            val back by animateColorAsState(if (chosen) Visor.colors.accent else on, tween(180), label = "pill")
+            val ink = if (chosen) Visor.colors.canvas else Visor.colors.textPrimary
             Text(
                 label,
                 style = Visor.type.label,
@@ -808,8 +808,8 @@ fun SliderRow(
                 steps = steps,
                 enabled = !locked,
                 colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
-                    activeTrackColor = Color.White,
+                    thumbColor = Visor.colors.accent,
+                    activeTrackColor = Visor.colors.accent,
                     inactiveTrackColor = Visor.colors.control,
                     activeTickColor = Color.Transparent,
                     inactiveTickColor = Color.Transparent,
@@ -846,10 +846,11 @@ fun NavRow(icon: ImageVector?, title: String, summary: String?, onClick: () -> U
     }
 }
 
-/** A white pill: the one kind of button that asks for something. Quiet ones are grey. */
+/** An electric-cyan primary pill (or cool-slate quiet pill). */
 @Composable
 fun ActionPill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, quiet: Boolean = false, enabled: Boolean = true) {
-    val ink = if (quiet) Visor.colors.textPrimary else Color.Black
+    val colors = Visor.colors
+    val ink = if (quiet) colors.textPrimary else colors.canvas
     Text(
         text,
         style = Visor.type.label,
@@ -857,7 +858,7 @@ fun ActionPill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
         modifier = modifier
             .alpha(if (enabled) 1f else 0.4f)
             .clip(RoundedCornerShape(50))
-            .background(if (quiet) Visor.colors.control else Color.White)
+            .background(if (quiet) colors.control else colors.accent)
             .clickable(interactionSource = null, indication = ripple(color = ink), enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 10.dp),
     )
@@ -866,11 +867,12 @@ fun ActionPill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
 /** ActionPill's tall form, for a step's or a sheet's answer; the caller gives it its width. */
 @Composable
 fun WidePill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, quiet: Boolean = false, enabled: Boolean = true, busy: Boolean = false) {
+    val colors = Visor.colors
     val touch = remember { MutableInteractionSource() }
     val pressed by touch.collectIsPressedAsState()
     val give by animateFloatAsState(if (pressed) 0.96f else 1f, spring(dampingRatio = 0.6f, stiffness = 700f), label = "press")
     val shown by animateFloatAsState(if (enabled || busy) 1f else 0.4f, tween(260), label = "enabled")
-    val ink = if (quiet) Visor.colors.textPrimary else Visor.colors.canvas
+    val ink = if (quiet) colors.textPrimary else colors.canvas
     Box(
         modifier
             .heightIn(min = 52.dp)
@@ -880,7 +882,7 @@ fun WidePill(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, q
                 alpha = shown
             }
             .clip(RoundedCornerShape(50))
-            .background(if (quiet) Visor.colors.control else Visor.colors.textPrimary)
+            .background(if (quiet) colors.control else colors.accent)
             .clickable(interactionSource = touch, indication = null, enabled = enabled && !busy, role = Role.Button, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center,

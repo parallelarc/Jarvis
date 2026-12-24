@@ -599,27 +599,6 @@ fun HomeScreen(
             }
         }
     }
-
-    // Once in a while, a few seconds into Home, the ask for a star.
-    val starDue by model.star.due.collectAsStateWithLifecycle()
-    var starShown by remember { mutableStateOf(false) }
-    LaunchedEffect(paired) { if (paired == true) model.star.opened() }
-    LaunchedEffect(starDue) {
-        if (starDue) {
-            delay(STAR_DELAY_MS)
-            starShown = true
-        }
-    }
-    if (starShown && starDue) {
-        StarSheet(
-            onOk = {
-                openLink(context, REPO_URL)
-                model.star.never()
-            },
-            onLater = model.star::later,
-            onNever = model.star::never,
-        )
-    }
 }
 
 private const val STAGE_FADE_FROM_MS = 60f

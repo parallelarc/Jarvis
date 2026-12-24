@@ -28,7 +28,7 @@
     <string name="home_import">Импортировать</string>
     <string name="home_place_media">Галерея</string>
     <string name="home_place_live">Вид с камеры</string>
-    <string name="home_place_meta_ai">Meta AI</string>
+    <string name="home_place_meta_ai">Jarvis</string>
     <string name="home_place_settings">Настройки</string>
     <plurals name="home_photos">
         <item quantity="one">%d фото</item>
@@ -187,7 +187,7 @@
     <string name="live_problem_not_connected">Очки не подключены.</string>
     <string name="live_problem_wifi_off">Wi-Fi выключен.</string>
     <string name="live_problem_wifi_busy">Wi-Fi-связь с очками занята.</string>
-    <string name="live_problem_wifi_direct">Visor нужно разрешение на доступ к устройствам Wi-Fi поблизости.</string>
+    <string name="live_problem_wifi_direct">Jarvis нужно разрешение на доступ к устройствам Wi-Fi поблизости.</string>
     <string name="live_problem_no_key">Настройте эти очки на этом телефоне.</string>
     <string name="live_problem_join">Очки не смогли подключиться к телефону.</string>
     <string name="live_problem_session">Очки не ответили по Wi-Fi.</string>
@@ -254,10 +254,10 @@
     <string name="live_stopped_heat">Очки отключили камеру: они слишком горячие</string>
     <string name="live_stopped_battery">Очки отключили камеру: низкий заряд батареи</string>
     <string name="live_stopped_folded">Очки отключили камеру: их сложили</string>
-    <string name="live_problem_vpn">Исключите Visor из VPN.</string>
+    <string name="live_problem_vpn">Исключите Jarvis из VPN.</string>
     <string name="live_drops">Видео с очков часто обрывается</string>
     <string name="live_use_glasses_host">Использовать Wi-Fi очков</string>
-    <string name="live_problem_local_network">Visor нужен доступ к локальной сети.</string>
+    <string name="live_problem_local_network">Jarvis нужен доступ к локальной сети.</string>
     <string name="live_problem_no_network">Укажите сеть Wi-Fi в настройках вида с камеры.</string>
     <string name="live_settings_wifi">Wi-Fi</string>
     <string name="live_wifi_connection">Подключение</string>
@@ -340,14 +340,14 @@
     <string name="language_in_use">Используется</string>
     <string name="language_kept">Очки оставили прежний язык.</string>
     <!-- Meta AI: the diary -->
-    <string name="meta_ai_title">Meta AI</string>
+    <string name="meta_ai_title">Jarvis</string>
     <string name="meta_ai_ask">Спросите о чём угодно</string>
     <string name="meta_ai_send">Отправить</string>
     <string name="meta_ai_hold">Удерживайте, чтобы говорить</string>
     <string name="meta_ai_listening">Слушаю…</string>
     <string name="meta_ai_release_cancel">Отпустите для отмены</string>
     <string name="meta_ai_not_heard">Ничего не слышно.</string>
-    <string name="meta_ai_mic">Visor нужен микрофон, чтобы вас слышать.</string>
+    <string name="meta_ai_mic">Jarvis нужен микрофон, чтобы вас слышать.</string>
     <string name="meta_ai_continuing">Продолжение · %1$s</string>
     <string name="meta_ai_new">Новый разговор</string>
     <string name="meta_ai_remembered">Запомнено · %1$s</string>
@@ -440,7 +440,7 @@
     <string name="settings_how_drive">Записывается в хранилище очков, %1$s</string>
     <string name="settings_how_nothing">Ни одна таблица её не называет</string>
     <string name="settings_mapping">Сопоставление: достоверность %1$s</string>
-    <string name="settings_never_written">Visor никогда её не записывает.</string>
+    <string name="settings_never_written">Jarvis никогда её не записывает.</string>
     <string name="settings_no_way_to_write">Очки не позволяют её записать.</string>
     <string name="settings_in_phone_settings">В настройках телефона</string>
     <string name="settings_flags">Флаги функций</string>
@@ -482,7 +482,7 @@
     <string name="settings_kit_client_name">Имя</string>
     <string name="settings_kit_client_create">Создать</string>
     <string name="settings_kit_client_token">Токен для %1$s</string>
-    <string name="settings_kit_client_token_once">Скопируйте его сейчас: Visor покажет его только один раз.</string>
+    <string name="settings_kit_client_token_once">Скопируйте его сейчас: Jarvis покажет его только один раз.</string>
     <string name="settings_kit_client_webhook">URL вебхука (необязательно)</string>
     <string name="settings_kit_client_posts">отправляет на %1$s</string>
     <string name="kit_consent_title">Разрешить %1$s использовать ваши очки?</string>
@@ -494,11 +494,11 @@
     <string name="kit_scope_band">Получать жесты Neural Band и включать его вибрацию</string>
     <string name="kit_scope_display">Показывать текст на дисплее</string>
     <string name="kit_scope_name_state">Состояние</string>
-    <string name="kit_scope_pairs">Видеть все ваши очки, настроенные в Visor, с их именами и видом, и выбирать, к какой паре подключается Visor</string>
+    <string name="kit_scope_pairs">Видеть все ваши очки, настроенные в Jarvis, с их именами и видом, и выбирать, к какой паре подключается Jarvis</string>
     <string name="kit_scope_name_inputs">Касания и кнопки</string>
     <string name="kit_scope_inputs">Знать, когда вы касаетесь или проводите по сенсорной панели или нажимаете кнопку на очках</string>
     <string name="kit_scope_name_microphone">Микрофон</string>
-    <string name="kit_scope_microphone">Превращать в текст то, что слышат микрофоны ваших очков, пока приложение или Visor на экране</string>
+    <string name="kit_scope_microphone">Превращать в текст то, что слышат микрофоны ваших очков, пока приложение или Jarvis на экране</string>
     <string name="kit_scope_name_pairs">Ваши очки</string>
     <string name="kit_scope_name_camera">Камера</string>
     <string name="kit_scope_name_band">Neural Band</string>
@@ -529,11 +529,11 @@
     <string name="tile_partly">Включено частично</string>
     <string name="tile_refused">Отклонено</string>
     <string name="settings_notifications">Уведомления на очках</string>
-    <string name="settings_notifications_sub">Уведомления телефона, которые Visor отправляет на очки. Если выключено, Visor их не отправляет.</string>
+    <string name="settings_notifications_sub">Уведомления телефона, которые Jarvis отправляет на очки. Если выключено, Jarvis их не отправляет.</string>
     <string name="settings_notifications_locked">Только когда телефон заблокирован</string>
     <string name="settings_notifications_locked_sub">Пока вы пользуетесь телефоном, уведомления остаются на нём.</string>
 
-    <string name="topic_meta_ai">Meta AI</string>
+    <string name="topic_meta_ai">Jarvis</string>
     <string name="topic_language">Язык и голос</string>
     <string name="topic_notifications">Уведомления и звонки</string>
     <string name="topic_controls">Управление</string>
@@ -642,7 +642,7 @@
     <string name="glasses_set_up_new">Настроить другие очки</string>
     <string name="glasses_forget">Забыть эти очки</string>
     <string name="glasses_forget_title">Забыть эти очки?</string>
-    <string name="glasses_forget_text">Visor отключится и удалит их ключ. Чтобы пользоваться очками, настройте их заново.</string>
+    <string name="glasses_forget_text">Jarvis отключится и удалит их ключ. Чтобы пользоваться очками, настройте их заново.</string>
 
     <string name="ai_answer">Отвечать вашей моделью</string>
     <string name="ai_answer_sub">Если выключено, собственный ассистент очков работает сам по себе, без телефона.</string>
@@ -655,7 +655,7 @@
     <string name="ai_provider_chatgpt_sub">Ваш план Plus или Pro</string>
     <string name="ai_provider_openai_sub">API-ключ</string>
     <string name="ai_get_key">Получить ключ</string>
-    <string name="ai_chatgpt_not_shared">План не доступен Visor</string>
+    <string name="ai_chatgpt_not_shared">План не доступен Jarvis</string>
     <string name="ai_pick_model">Выбрать модель</string>
     <string name="ai_see_limits">Лимиты</string>
     <string name="ai_add_credit">Пополнить</string>
@@ -674,7 +674,7 @@
     <string name="ai_chatgpt_plan_text">Допустимое использование в этом приложении расходует ваш план ChatGPT. Управляйте использованием в настройках ChatGPT.</string>
     <string name="ai_chatgpt_got_it">Понятно</string>
     <string name="ai_chatgpt_declined">Вход отменён</string>
-    <string name="ai_chatgpt_not_eligible">ChatGPT не делится вашим планом с Visor. В настройках ChatGPT, в разделе «Использование», разрешите Visor использовать план и попробуйте снова.</string>
+    <string name="ai_chatgpt_not_eligible">ChatGPT не делится вашим планом с Jarvis. В настройках ChatGPT, в разделе «Использование», разрешите Jarvis использовать план и попробуйте снова.</string>
     <string name="ai_chatgpt_expired">Вы вышли: войдите снова</string>
     <string name="ai_chatgpt_failed">Не удалось войти: %1$s</string>
     <string name="ai_web_unavailable">Эта модель не умеет искать в интернете</string>
@@ -771,28 +771,28 @@
     <string name="access_mic">Микрофон</string>
     <string name="access_mic_why">Для уточняющих вопросов и Live AI.</string>
     <string name="access_contacts">Контакты</string>
-    <string name="access_contacts_why">Чтобы очки могли сказать, от кого сообщение, а Meta AI мог позвонить или написать тем, кого вы назовёте.</string>
+    <string name="access_contacts_why">Чтобы очки могли сказать, от кого сообщение, а Jarvis мог позвонить или написать тем, кого вы назовёте.</string>
     <string name="access_sms">SMS</string>
-    <string name="access_sms_why">Чтобы очки могли показывать ваши SMS и отправлять их, а Meta AI мог написать за вас.</string>
+    <string name="access_sms_why">Чтобы очки могли показывать ваши SMS и отправлять их, а Jarvis мог написать за вас.</string>
     <string name="access_calls">Журнал звонков</string>
-    <string name="access_calls_why">Чтобы очки могли показывать ваши недавние звонки, а Meta AI мог сказать, кто звонил.</string>
+    <string name="access_calls_why">Чтобы очки могли показывать ваши недавние звонки, а Jarvis мог сказать, кто звонил.</string>
     <string name="access_call_control">Звонить и отвечать на звонки</string>
-    <string name="access_call_control_why">Чтобы очки и Meta AI могли звонить и отвечать на звонки с этого телефона.</string>
+    <string name="access_call_control_why">Чтобы очки и Jarvis могли звонить и отвечать на звонки с этого телефона.</string>
     <string name="access_location">Местоположение</string>
-    <string name="access_location_why">Чтобы отмечать, где очки сделали каждое фото, и чтобы Meta AI мог отвечать на вопросы о том, где вы.</string>
+    <string name="access_location_why">Чтобы отмечать, где очки сделали каждое фото, и чтобы Jarvis мог отвечать на вопросы о том, где вы.</string>
     <string name="access_calendar">Календарь</string>
-    <string name="access_calendar_why">Чтобы Meta AI мог сказать, что у вас в календаре.</string>
+    <string name="access_calendar_why">Чтобы Jarvis мог сказать, что у вас в календаре.</string>
     <string name="access_location_always">Местоположение всегда</string>
-    <string name="access_location_always_why">Чтобы место отмечалось и при закрытом Visor. Выберите «Разрешить всегда».</string>
+    <string name="access_location_always_why">Чтобы место отмечалось и при закрытом Jarvis. Выберите «Разрешить всегда».</string>
     <string name="access_wifi">Wi-Fi поблизости</string>
     <string name="access_wifi_why">Для импорта и вида с камеры по Wi-Fi Direct.</string>
     <string name="access_companion">Сопутствующее устройство</string>
-    <string name="access_companion_why">Чтобы ассистент мог открывать маршруты и музыку на телефоне, пока Visor работает в фоне.</string>
+    <string name="access_companion_why">Чтобы ассистент мог открывать маршруты и музыку на телефоне, пока Jarvis работает в фоне.</string>
     <string name="texts_photo">Фото</string>
     <string name="texts_video">Видео</string>
     <string name="texts_attachment">Вложение</string>
     <string name="texts_refused_title">SMS запрещены</string>
-    <string name="texts_refused">Разрешите Visor доступ к SMS на телефоне.</string>
+    <string name="texts_refused">Разрешите Jarvis доступ к SMS на телефоне.</string>
 
     <string name="advanced_title">Дополнительные настройки</string>
     <string name="advanced_read_again">Считать снова</string>
@@ -815,7 +815,7 @@
     <string name="group_touch">Касания и жесты</string>
     <string name="group_camera">Камера</string>
     <string name="group_video">Видео и трансляции</string>
-    <string name="group_meta_ai">Meta AI</string>
+    <string name="group_meta_ai">Jarvis</string>
     <string name="group_live_ai">Live AI и перевод</string>
     <string name="group_calls">Звонки и сообщения</string>
     <string name="group_notifications">Уведомления</string>
@@ -839,7 +839,7 @@
     <string name="adv_increase">Увеличить</string>
     <string name="adv_value_n">Значение %1$s</string>
     <string name="adv_stored_as">Хранится как %1$d</string>
-    <string name="adv_unreadable">В очках значение, которое Visor не может прочитать.</string>
+    <string name="adv_unreadable">В очках значение, которое Jarvis не может прочитать.</string>
     <string name="adv_not_mapped">Его структура не размечена.</string>
     <string name="adv_entry_unreadable">Не читается, оставлено как есть</string>
     <plurals name="adv_unknown_fields">
@@ -870,7 +870,7 @@
     <string name="backup_restore">Восстановить</string>
     <string name="backup_restored">Восстановлено</string>
     <string name="backup_restoring">Запись на очки: %1$d из %2$d</string>
-    <string name="backup_not_ours">Это не резервная копия Visor</string>
+    <string name="backup_not_ours">Это не резервная копия Jarvis</string>
     <string name="backup_save_failed">Не удалось сохранить файл</string>
     <string name="backup_restore_failed">Не удалось восстановить</string>
     <plurals name="backup_settings_not_restored">
@@ -879,7 +879,7 @@
         <item quantity="many">Не восстановлено %1$d настроек очков</item>
         <item quantity="other">Не восстановлено %1$d настройки очков</item>
     </plurals>
-    <string name="backup_visor_only">Только Visor</string>
+    <string name="backup_visor_only">Только Jarvis</string>
     <string name="backup_encrypted">Зашифровано</string>
     <string name="backup_include_keys">Включить ключи и аккаунты</string>
     <string name="backup_keys_warn_title">Включить ключи и аккаунты?</string>
@@ -904,14 +904,14 @@
     <string name="backup_restored_with_keys">Восстановлено с ключами и аккаунтами</string>
     <string name="backup_restored_pair_hint">Ключи восстановлены. Выполните сопряжение очков в настройках Bluetooth Android, чтобы подключиться без сброса.</string>
     <string name="backup_restore_title">Восстановить копию от %1$s?</string>
-    <string name="backup_restore_text">Настройки Visor и настройки на очках (%1$d).</string>
-    <string name="backup_restore_away">Только настройки Visor. Подключите очки и восстановите копию ещё раз, чтобы вернуть их настройки (%1$d).</string>
-    <string name="backup_restore_keys_only">Будут восстановлены настройки Visor, сохранённые входы, API-ключи и токены.</string>
+    <string name="backup_restore_text">Настройки Jarvis и настройки на очках (%1$d).</string>
+    <string name="backup_restore_away">Только настройки Jarvis. Подключите очки и восстановите копию ещё раз, чтобы вернуть их настройки (%1$d).</string>
+    <string name="backup_restore_keys_only">Будут восстановлены настройки Jarvis, сохранённые входы, API-ключи и токены.</string>
     <plurals name="backup_restore_keys_pairs">
-        <item quantity="one">Будут восстановлены настройки Visor, ключи для %1$d пары очков, входы, API-ключи и токены.</item>
-        <item quantity="few">Будут восстановлены настройки Visor, ключи для %1$d пар очков, входы, API-ключи и токены.</item>
-        <item quantity="many">Будут восстановлены настройки Visor, ключи для %1$d пар очков, входы, API-ключи и токены.</item>
-        <item quantity="other">Будут восстановлены настройки Visor, ключи для %1$d пар очков, входы, API-ключи и токены.</item>
+        <item quantity="one">Будут восстановлены настройки Jarvis, ключи для %1$d пары очков, входы, API-ключи и токены.</item>
+        <item quantity="few">Будут восстановлены настройки Jarvis, ключи для %1$d пар очков, входы, API-ключи и токены.</item>
+        <item quantity="many">Будут восстановлены настройки Jarvis, ключи для %1$d пар очков, входы, API-ключи и токены.</item>
+        <item quantity="other">Будут восстановлены настройки Jarvis, ключи для %1$d пар очков, входы, API-ключи и токены.</item>
     </plurals>
 
     <string name="about_title">О приложении</string>
@@ -920,13 +920,13 @@
     <string name="about_report">Сообщить о проблеме</string>
     <string name="about_discuss">Начать обсуждение</string>
     <string name="about_star">Поставить звезду</string>
-    <string name="star_title">Нравится Visor?</string>
+    <string name="star_title">Нравится Jarvis?</string>
     <string name="star_ok">Поставить звезду на GitHub</string>
     <string name="star_no">Позже</string>
     <string name="star_never">Больше не показывать</string>
-    <string name="about_sum_update">Visor %1$s, вышла версия %2$s</string>
+    <string name="about_sum_update">Jarvis %1$s, вышла версия %2$s</string>
     <string name="update_channel">Обновления</string>
-    <string name="update_ready">Вышел Visor %1$s</string>
+    <string name="update_ready">Вышел Jarvis %1$s</string>
     <string name="update_ready_text">Скачайте его с GitHub</string>
     <string name="update_look">Проверить обновления</string>
 
@@ -936,12 +936,12 @@
     <string name="event_log_clear_title">Очистить журнал?</string>
     <string name="event_log_empty">Пока ничего не произошло</string>
     <string name="event_log_bug_report">Получить отчёт об ошибке с очков</string>
-    <string name="bug_report_asked">Отчёт об ошибке придёт в Download/Visor</string>
+    <string name="bug_report_asked">Отчёт об ошибке придёт в Download/Jarvis</string>
 
     <!-- Onboarding -->
     <string name="onboard_begin">Начать</string>
     <string name="onboard_restore">Восстановить из резервной копии</string>
-    <string name="onboard_access_title">Что запрашивает Visor</string>
+    <string name="onboard_access_title">Что запрашивает Jarvis</string>
     <string name="onboard_skip">Не сейчас</string>
     <string name="onboard_continue">Продолжить</string>
     <string name="onboard_needed">Обязательно</string>
@@ -974,7 +974,7 @@
     <string name="onboard_keep_close">Держите очки рядом с телефоном.</string>
     <string name="onboard_ready">Готово.</string>
     <string name="onboard_ready_sub">Теперь этот телефон владеет очками %1$s.</string>
-    <string name="onboard_open">Открыть Visor</string>
+    <string name="onboard_open">Открыть Jarvis</string>
     <string name="onboard_failed">Не настроены</string>
     <string name="onboard_wrong_owner">Эти очки принадлежат другому аккаунту Meta. Войдите в тот, через который их настраивали в приложении Meta AI, или сбросьте очки.</string>
     <string name="onboard_stopped_at">Остановлено на шаге: %1$s</string>
@@ -1075,7 +1075,7 @@
     <string name="features_refused">Очки оставили прежнее значение. Повторите попытку.</string>
     <string name="features_restart_title">Перезапустить очки</string>
     <string name="features_how">Как пользоваться</string>
-    <string name="features_changes">Что меняет Visor</string>
+    <string name="features_changes">Что меняет Jarvis</string>
     <string name="features_turn_on">Включить</string>
     <string name="features_turn_off">Выключить</string>
     <string name="feature_cf">Фокус на разговоре</string>
@@ -1228,7 +1228,7 @@
     <string name="lesson_back_how">Сведите большой и средний пальцы</string>
     <string name="lesson_scroll">Прокрутка</string>
     <string name="lesson_scroll_how">Проведите большим пальцем вдоль указательного</string>
-    <string name="lesson_assistant">Meta AI</string>
+    <string name="lesson_assistant">Jarvis</string>
     <string name="lesson_assistant_how">Дважды коснитесь большим пальцем боковой стороны указательного</string>
     <string name="lesson_wake">Пробуждение и сон</string>
     <string name="lesson_wake_how">Дважды сведите большой и средний пальцы</string>
@@ -1318,7 +1318,7 @@
     <string name="toolkit_channel">Настройка очков для приложений</string>
     <string name="toolkit_notification">Настройка очков для приложений</string>
     <string name="toolkit_title">Разрешить приложениям использовать экран очков?</string>
-    <string name="toolkit_body">%1$s хочет показывать содержимое на экране очков. Visor один раз настроит для этого очки.</string>
+    <string name="toolkit_body">%1$s хочет показывать содержимое на экране очков. Jarvis один раз настроит для этого очки.</string>
     <string name="toolkit_allow">Настроить</string>
     <string name="toolkit_deny">Не сейчас</string>
     <string name="toolkit_ready">Очки готовы</string>
@@ -1326,12 +1326,12 @@
     <string name="toolkit_close">Закрыть</string>
     <string name="toolkit_step_key">Проверка очков</string>
     <string name="toolkit_step_app">Установка приложения инструментов Meta</string>
-    <string name="toolkit_step_manifest">Добавление Visor в очки</string>
+    <string name="toolkit_step_manifest">Добавление Jarvis в очки</string>
     <string name="toolkit_step_permissions">Разрешения для инструментов</string>
     <string name="kit_scope_name_motion">Движение</string>
     <string name="kit_scope_motion">Узнавать, как очки и браслет Neural Band двигаются и поворачиваются, много раз в секунду, по их датчикам движения.</string>
     <string name="toolkit_point_app">Установит на очки приложение инструментов Meta</string>
-    <string name="toolkit_point_trust">Добавит Visor в список доверенных устройств очков</string>
+    <string name="toolkit_point_trust">Добавит Jarvis в список доверенных устройств очков</string>
     <string name="toolkit_point_once">Один раз для каждой пары очков</string>
     <string name="toolkit_background">Этот экран можно закрыть. Настройка продолжится, а уведомление покажет её ход.</string>
     <string name="toolkit_ready_sub">Теперь приложения могут использовать экран и движение очков.</string>
