@@ -72,9 +72,12 @@ async def glasses_hud_close() -> str:
 
 
 @mcp.tool()
-async def glasses_speak(text: str) -> str:
-    """通过本机 Serena 音色向眼镜耳机主动播报一句简短中文语音通知。"""
-    data = await _post_json("/internal/glasses/speak", {"text": text}, timeout=45.0)
+async def glasses_speak(text: str, voice_id: str = "") -> str:
+    """通过当前高拟真贾维斯音色向眼镜耳机主动播报一句中文语音通知。可选传 voice_id ('xiaoxiao'|'xiaoyi'|'yunxi'|'yunjian') 临时指定男女音色。"""
+    payload: dict[str, Any] = {"text": text}
+    if voice_id.strip():
+        payload["voiceId"] = voice_id.strip()
+    data = await _post_json("/internal/glasses/speak", payload, timeout=45.0)
     return json.dumps(data, ensure_ascii=False)
 
 

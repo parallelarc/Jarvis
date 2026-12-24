@@ -24,6 +24,7 @@
   - 思考/播报中：立即打断当前播报与轮次，并开启新一轮收音
 - `POST /api/v1/talk/start` / `stop` / `cancel` / `interrupt`：显式幂等控制接口
 - `GET / POST /api/v1/master-thread`：查看或切换绑定的主控 Codex 会话（传 `{"threadId": "..."}`）
+- `GET / POST /api/v1/voice`：查看或动态切换贾维斯默认播报音色与引擎模式（支持 `xiaoxiao` 晓晓女声 / `xiaoyi` 晓伊女声 / `yunxi` 云希男声 / `yunjian` 云健男声，以及 `auto` 96kbps 流式神经音色+8-bit MLX 离线兜底 / `local` 纯本机离线模式）
 - `WS /ws/bridge`：Android `JarvisBridge` 唯一持久双向多路复用连接
 
 ## 两大常驻 MCP 工具集
@@ -33,8 +34,9 @@
 1. **`visor_glasses`**（随时从眼镜语音或电脑键盘调用）：
    - `glasses_status`：查看眼镜连接、电量、固件与语音状态
    - `glasses_hud_show` / `glasses_hud_close`：在眼镜 28sp 提词器 HUD 上显示或关闭中文卡片
-   - `glasses_speak`：通过 Serena 音色向眼镜播报语音通知
-   - `glasses_take_photo`：触发眼镜快门并返回预览图与 `captureId`
+   - `glasses_speak`：通过当前高拟真贾维斯音色（支持男女声热切换）向眼镜播报语音通知
+   - `glasses_take_photo`：纯后台无感触发眼镜异步实拍并返回预览图与 `captureId`
+   - `glasses_capture_video_clip`：纯后台无感录制眼镜短视频并抽取多帧时间线关键帧
    - `glasses_get_hd_photo`：按 `captureId`（或 `latest`）通过 Airship 拉取全分辨率高清原图
    - `glasses_list_captures`：列出眼镜最近拍摄的媒体记录
 2. **`codex_orchestrator`**（供「Jarvis · 眼镜主控」调度全电脑工作）：

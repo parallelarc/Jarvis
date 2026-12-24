@@ -225,6 +225,7 @@ fun JarvisSettingsSection(bridge: JarvisBridge) {
 
     var editingUrl by remember { mutableStateOf(false) }
     var editingToken by remember { mutableStateOf(false) }
+    var showVoicePicker by rememberSaveable { mutableStateOf(false) }
     var probing by remember { mutableStateOf(false) }
     var probeInfo by remember { mutableStateOf<String?>(null) }
     var probeProblem by remember { mutableStateOf<String?>(null) }
@@ -296,6 +297,19 @@ fun JarvisSettingsSection(bridge: JarvisBridge) {
                 )
             }) else null,
             if (cfg.enabled) ({
+                val modeDesc = if (st.ttsMode == "local") {
+                    "纯本机 8-bit 离线语音大模型"
+                } else {
+                    "96kbps 在线高拟真流式神经语音 + 本机 8-bit 自动离线兜底"
+                }
+                ValueRow(
+                    title = "贾维斯播报音色",
+                    value = st.voiceLabel,
+                    sub = "$modeDesc（点击展开切换女声 / 男声或试听）",
+                    onClick = { showVoicePicker = !showVoicePicker },
+                )
+            }) else null,
+            if (cfg.enabled) ({
                 ToggleRow(
                     title = "使用手机麦克风代替眼镜",
                     on = cfg.preferPhoneMic,
@@ -342,6 +356,49 @@ fun JarvisSettingsSection(bridge: JarvisBridge) {
                 )
             }) else null,
         )
+        if (cfg.enabled && showVoicePicker) {
+            val voices = st.availableVoices.ifEmpty { DEFAULT_JARVIS_VOICES }
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Footnote("选择贾维斯默认播报音色（实时同步到 Mac 主控）：")
+                voices.chunked(2).forEach { pair ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { v ->
+                            val selected = st.voiceId == v.id
+                            ActionPill(
+                                text = (if (selected) "✓ " else "") + v.shortLabel,
+                                onClick = { bridge.setVoice(voiceId = v.id, preview = true) },
+                                enabled = st.connected,
+                                quiet = !selected,
+                            )
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val isAuto = st.ttsMode != "local"
+                    ActionPill(
+                        text = if (isAuto) "✓ 在线高拟真+离线兜底" else "切回在线高拟真",
+                        onClick = { bridge.setVoice(ttsMode = "auto", preview = false) },
+                        enabled = st.connected,
+                        quiet = !isAuto,
+                    )
+                    ActionPill(
+                        text = if (!isAuto) "✓ 纯本机 8-bit 离线" else "纯本机 8-bit 离线",
+                        onClick = { bridge.setVoice(ttsMode = "local", preview = false) },
+                        enabled = st.connected,
+                        quiet = isAuto,
+                    )
+                    ActionPill(
+                        text = "▶ 试听",
+                        onClick = { bridge.setVoice(voiceId = st.voiceId, ttsMode = st.ttsMode, preview = true) },
+                        enabled = st.connected && !st.active,
+                        quiet = false,
+                    )
+                }
+            }
+        }
     }
 
     if (editingUrl) {

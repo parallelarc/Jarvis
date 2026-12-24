@@ -1,21 +1,35 @@
 """Unified Apple Silicon speech pipeline:
 - Streaming Zipformer for real-time Glasses HUD partial captions (~0.5s latency)
 - Offline SenseVoice for fast (~50ms), accurate segment & turn finalization across multi-minute dictation
-- MLX Qwen3-TTS 1.7B (Serena) for natural Chinese streaming voice, with MeloTTS fallback
+- Dual-Engine High-Naturalness Streaming TTS:
+  1. Primary (`auto`): 96kbps pre-warmed Neural Streaming TTS (`晓晓` / `晓伊` / `云希` / `云健`)
+  2. Automatic Offline Fallback (`auto` / `local`): MLX Qwen3-TTS 1.7B 8-bit CustomVoice, with MeloTTS emergency fallback
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
 from threading import Event, Lock
 import time
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 import sherpa_onnx as sherpa
 
+from neural_voice import (
+    DEFAULT_VOICE_ID,
+    NeuralVoice,
+    VoiceSpec,
+    compute_utterance_gain,
+    list_voice_dicts,
+    master_float_to_pcm24k,
+    resolve_voice_spec,
+)
+
 MODELS_HOME = Path(os.getenv("JARVIS_MODELS_HOME", Path.home() / "Library/Caches/visor-build/p1/models"))
+VOICE_PREFS_PATH = MODELS_HOME.parent / "voice_prefs.json"
 ZIPFORMER_DIR = MODELS_HOME / "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20"
 SENSEVOICE_DIR = MODELS_HOME / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09"
 MELO_DIR = MODELS_HOME / "vits-melo-tts-zh_en"
@@ -27,31 +41,48 @@ PAUSE_RMS = 0.006
 PAUSE_SAMPLES_FOR_SPLIT = int(0.45 * 16_000)
 
 
-def phrase_boundary(pending: str) -> int:
-    """Return a speakable sentence prefix length, or 0 if waiting for more tokens."""
+def phrase_boundary(pending: str, *, first_chunk: bool = False) -> int:
+    """Return a natural speakable sentence prefix length, or 0 if waiting for more tokens.
+
+    Preserves full sentence prosody instead of chopping every short 16-char comma clause,
+    while allowing an earlier clause split on the very first chunk of a turn for snappy TTFA.
+    """
     if not pending:
         return 0
     for idx, ch in enumerate(pending):
         if ch in "。！？!?\n":
             return idx + 1
-    if len(pending) >= 16 and pending[-1] in "，；;：:":
+
+    semi_min = 16 if first_chunk else 30
+    comma_min = 22 if first_chunk else 46
+    hard_cap = 48 if first_chunk else 74
+
+    if len(pending) >= semi_min and pending[-1] in "；;：:":
         return len(pending)
-    if len(pending) >= 16 and pending[-1] == "," and (len(pending) < 2 or not pending[-2].isdigit()):
+    if len(pending) >= comma_min and pending[-1] in "，":
         return len(pending)
-    if len(pending) < 42:
+    if len(pending) >= comma_min and pending[-1] == "," and (len(pending) < 2 or not pending[-2].isdigit()):
+        return len(pending)
+
+    if len(pending) < hard_cap:
         return 0
-    for i in range(len(pending) - 1, 8, -1):
-        if pending[i] in "，、；; ：:" or (pending[i] == "," and not pending[i - 1].isdigit()):
+    for i in range(len(pending) - 1, 12, -1):
+        if pending[i] in "；;：:，、 " or (pending[i] == "," and not pending[i - 1].isdigit()):
             return i + 1
     return len(pending)
 
 
 def clean_for_tts(text: str) -> str:
-    """Strip markdown clutter, URLs, and code fences so spoken sentences sound clean."""
+    """Strip markdown clutter, URLs, raw paths, and code fences so spoken sentences sound clean and human."""
     s = re.sub(r"```[\s\S]*?```", "，代码已写入会话，", text)
-    s = re.sub(r"`([^`]{1,40})`", r"\1", s)
     s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
     s = re.sub(r"https?://\S+", "链接", s)
+    # Collapse deep filesystem paths (/Users/foo/bar/baz.py -> baz.py) before unwrapping backticks
+    s = re.sub(r"(?:/[A-Za-z0-9._-]+){2,}/([A-Za-z0-9._-]+)", r"\1", s)
+    s = re.sub(r"`([^`]{1,72})`", r"\1", s)
+    s = re.sub(r"`[^`]+`", "代码片段", s)
+    # Remove markdown list bullets / heading markers cleanly
+    s = re.sub(r"(?m)^\s*[-*•]\s+", "", s)
     s = re.sub(r"[#*_~>|]+", " ", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
@@ -183,17 +214,80 @@ class SpeechTurnSession:
 
 
 class SpeechEngine:
-    """Thread-safe local ASR + TTS engine."""
+    """Thread-safe local ASR + dual-engine (96kbps Neural + 8-bit MLX Qwen3) TTS engine."""
 
-    def __init__(self, *, load_models: bool = True) -> None:
+    def __init__(self, *, load_models: bool = True, prefs_path: Path | None = None) -> None:
         self.asr_lock = Lock()
         self.tts_lock = Lock()
+        self.prefs_lock = Lock()
+        self.prefs_path = prefs_path if prefs_path is not None else (VOICE_PREFS_PATH if load_models else None)
         self.online: sherpa.OnlineRecognizer | None = None
         self.offline: sherpa.OfflineRecognizer | None = None
         self.melo: sherpa.OfflineTts | None = None
+        self.neural: NeuralVoice | None = None
         self.qwen = None
+
+        env_voice = os.getenv("JARVIS_VOICE", DEFAULT_VOICE_ID)
+        env_mode = os.getenv("JARVIS_TTS_MODE", "auto").strip().lower()
+        self.voice_spec: VoiceSpec = resolve_voice_spec(env_voice)
+        self.tts_mode: str = env_mode if env_mode in ("auto", "local") else "auto"
+        self._load_persisted_prefs()
+
         if load_models:
             self._init_models()
+
+    def _load_persisted_prefs(self) -> None:
+        if self.prefs_path is None or not self.prefs_path.is_file():
+            return
+        try:
+            data = json.loads(self.prefs_path.read_text())
+            if isinstance(data, dict):
+                if data.get("voiceId"):
+                    self.voice_spec = resolve_voice_spec(str(data["voiceId"]))
+                mode = str(data.get("ttsMode", "")).strip().lower()
+                if mode in ("auto", "local"):
+                    self.tts_mode = mode
+        except Exception:
+            pass
+
+    def _save_persisted_prefs(self) -> None:
+        if self.prefs_path is None:
+            return
+        try:
+            self.prefs_path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {"voiceId": self.voice_spec.id, "ttsMode": self.tts_mode, "updatedAt": int(time.time())}
+            self.prefs_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2))
+        except Exception:
+            pass
+
+    def get_voice_config(self) -> dict[str, Any]:
+        qwen_prec = getattr(self.qwen, "precision_tag", None)
+        if self.tts_mode == "local":
+            backend = f"mlx-{qwen_prec}" if qwen_prec else "melo-local"
+        else:
+            backend = f"neural+mlx-{qwen_prec}" if qwen_prec else "neural"
+        return {
+            "voiceId": self.voice_spec.id,
+            "voiceLabel": self.voice_spec.label,
+            "shortLabel": self.voice_spec.short_label,
+            "gender": self.voice_spec.gender,
+            "ttsMode": self.tts_mode,
+            "activeBackend": backend,
+            "availableVoices": list_voice_dicts(),
+        }
+
+    def set_voice_config(self, *, voice_id: str | None = None, tts_mode: str | None = None) -> dict[str, Any]:
+        with self.prefs_lock:
+            if voice_id:
+                self.voice_spec = resolve_voice_spec(voice_id)
+            if tts_mode:
+                clean_mode = tts_mode.strip().lower()
+                if clean_mode in ("auto", "local"):
+                    self.tts_mode = clean_mode
+            self._save_persisted_prefs()
+        if self.tts_mode == "auto" and self.neural is not None:
+            self.neural.prewarm()
+        return self.get_voice_config()
 
     def _init_models(self) -> None:
         if (ZIPFORMER_DIR / "tokens.txt").is_file():
@@ -226,22 +320,31 @@ class SpeechEngine:
             )
             self.melo = sherpa.OfflineTts(cfg)
 
-        voice_pref = os.getenv("JARVIS_VOICE", "Serena")
+        voice_pref = os.getenv("JARVIS_VOICE", "")
         if voice_pref.lower() != "melo":
+            try:
+                self.neural = NeuralVoice(prewarm_on_init=(self.tts_mode == "auto"))
+            except Exception as exc:
+                print(f"[speech] NeuralVoice unavailable ({type(exc).__name__}: {exc})", flush=True)
             try:
                 from qwen_voice import QwenVoice
 
                 self.qwen = QwenVoice(MODELS_HOME)
             except Exception as exc:
-                print(f"[speech] QwenVoice unavailable ({type(exc).__name__}: {exc}), falling back to MeloTTS", flush=True)
+                print(f"[speech] QwenVoice unavailable ({type(exc).__name__}: {exc}), MeloTTS kept as emergency fallback", flush=True)
 
     def new_turn(self) -> SpeechTurnSession:
         self.prewarm_tts()
         return SpeechTurnSession(self)
 
     def prewarm_tts(self) -> None:
+        if self.tts_mode == "auto" and self.neural is not None:
+            try:
+                self.neural.prewarm()
+            except Exception:
+                pass
         warm = getattr(self.qwen, "warm_after_idle", None)
-        if warm:
+        if warm and self.tts_mode == "local":
             try:
                 warm()
             except Exception:
@@ -274,31 +377,58 @@ class SpeechEngine:
         text: str,
         emit_pcm24k: Callable[[bytes], None],
         cancelled: Event,
+        *,
+        voice_id: str | None = None,
     ) -> None:
         """Synthesize 24 kHz mono PCM16 chunks and pass each chunk to emit_pcm24k."""
         spoken = clean_for_tts(text)
         if not spoken or cancelled.is_set():
             return
-        if self.qwen is not None:
+        spec = resolve_voice_spec(voice_id) if voice_id else self.voice_spec
+        mode = self.tts_mode
+
+        # 1. Primary: High-naturalness 96kbps streaming Neural TTS (when mode == "auto")
+        if mode == "auto" and self.neural is not None:
+            emitted_flag = False
+
+            def tracked_emit(chunk: bytes) -> None:
+                nonlocal emitted_flag
+                emitted_flag = True
+                emit_pcm24k(chunk)
+
             try:
-                self.qwen.render(spoken, emit_pcm24k, cancelled)
+                self.neural.render(spoken, tracked_emit, cancelled, voice_id=spec.id)
                 return
             except InterruptedError:
                 return
             except Exception as exc:
-                print(f"[speech] Qwen TTS fallback on phrase ({type(exc).__name__})", flush=True)
+                print(f"[speech] Neural TTS fallback to local MLX ({type(exc).__name__}: {exc})", flush=True)
+                if emitted_flag:
+                    return
+
+        # 2. Offline Apple Silicon MLX Qwen3-TTS 1.7B (8-bit preferred)
+        if self.qwen is not None:
+            try:
+                self.qwen.render(spoken, emit_pcm24k, cancelled, speaker=spec.qwen_speaker)
+                return
+            except InterruptedError:
+                return
+            except Exception as exc:
+                print(f"[speech] Qwen TTS fallback on phrase ({type(exc).__name__}: {exc})", flush=True)
+
+        # 3. Last-resort emergency fallback: MeloTTS
         if self.melo is None or cancelled.is_set():
             return
         with self.tts_lock:
-            wav = self.melo.generate(spoken, speed=1.08)
+            wav = self.melo.generate(spoken, speed=1.06)
             x = np.asarray(wav.samples, dtype=np.float32)
         if len(x) == 0 or cancelled.is_set():
             return
         count = round(len(x) * 24_000 / wav.sample_rate)
-        signal = np.interp(np.arange(count) * wav.sample_rate / 24_000, np.arange(len(x)), x)
-        pcm = np.rint(np.clip(signal, -1, 1) * 30_000).astype("<i2").tobytes()
-        pcm += bytes(-len(pcm) % 48)
-        for offset in range(0, len(pcm), 1920):
+        signal = np.interp(np.arange(count) * wav.sample_rate / 24_000, np.arange(len(x)), x).astype(np.float32)
+        gain = compute_utterance_gain(signal, target_rms=0.15, max_gain=3.0)
+        pcm = master_float_to_pcm24k(signal, gain=gain, fade_in=True, fade_out=True)
+        for offset in range(0, len(pcm), 3840):
             if cancelled.is_set():
                 return
-            emit_pcm24k(pcm[offset : offset + 1920])
+            emit_pcm24k(pcm[offset : offset + 3840])

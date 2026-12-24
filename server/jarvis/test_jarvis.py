@@ -16,7 +16,7 @@ from jarvisd import (
     needs_latest_photo_attach,
     needs_visual_precapture,
 )
-from speech_engine import SpeechEngine, phrase_boundary, summarize_for_hud
+from speech_engine import SpeechEngine, clean_for_tts, phrase_boundary, summarize_for_hud
 
 
 class FakeSpeechEngine(SpeechEngine):
@@ -32,7 +32,7 @@ class FakeSpeechEngine(SpeechEngine):
     def transcribe_offline(self, samples: np.ndarray) -> str:
         return self.final_text
 
-    def synthesize_stream(self, text: str, emit_pcm24k, cancelled) -> None:
+    def synthesize_stream(self, text: str, emit_pcm24k, cancelled, *, voice_id: str | None = None) -> None:
         self.synthesized.append(text)
         if not cancelled.is_set():
             emit_pcm24k(b"\x10\x00" * 480)
@@ -593,6 +593,74 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertEqual(blocks[2].data, fake_b64_3)
 
         asyncio.run(call_clip_tool())
+
+    def test_dual_engine_voice_switching_mastering_and_prosody(self) -> None:
+        import tempfile
+        from threading import Event
+        from neural_voice import compute_utterance_gain, master_float_to_pcm24k
+
+        # 1. Prosody-preserving phrase boundary: avoids 16-char comma chops mid-turn, allows fast first_chunk split
+        clause = "我已经看清你眼前的画面了，而且光线非常清晰，"
+        self.assertEqual(phrase_boundary(clause, first_chunk=False), 0)
+        self.assertEqual(phrase_boundary(clause, first_chunk=True), len(clause))
+        self.assertEqual(clean_for_tts("请查看 `/Users/rjv/Projects/personal/visor/server/jarvis/jarvisd.py`"), "请查看 jarvisd.py")
+
+        # 2. Loudness mastering lifts quiet -34 dBFS signals into crisp open-ear glasses range without clipping
+        t = np.linspace(0, 0.5, 12_000, dtype=np.float32)
+        quiet_wave = 0.03 * np.sin(2 * np.pi * 220.0 * t)
+        gain = compute_utterance_gain(quiet_wave, target_rms=0.155, max_gain=4.2)
+        self.assertGreater(gain, 3.5)
+        pcm = master_float_to_pcm24k(quiet_wave, gain=gain, fade_in=True, fade_out=True)
+        self.assertEqual(len(pcm) % 48, 0)
+        arr = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+        self.assertGreater(float(np.sqrt(np.mean(arr * arr))), 0.08)
+        self.assertLessEqual(float(np.max(np.abs(arr))), 0.96)
+
+        # 3. Runtime voice & engine mode persistence + automatic Neural -> MLX fallback
+        with tempfile.TemporaryDirectory() as td:
+            prefs_file = __import__("pathlib").Path(td) / "voice_prefs.json"
+            eng = SpeechEngine(load_models=False, prefs_path=prefs_file)
+            self.assertEqual(eng.get_voice_config()["voiceId"], "xiaoxiao")
+            self.assertEqual(eng.get_voice_config()["gender"], "female")
+
+            calls: list[str] = []
+
+            class FailingNeural:
+                def prewarm(self) -> None:
+                    pass
+
+                def render(self, text, emit, cancelled, *, voice_id="xiaoxiao") -> None:
+                    calls.append(f"neural:{voice_id}")
+                    raise ConnectionError("offline simulated")
+
+            class StubQwen:
+                precision_tag = "8bit"
+
+                def render(self, text, emit, cancelled, *, speaker="serena") -> None:
+                    calls.append(f"qwen:{speaker}")
+                    emit(b"\x20\x00" * 480)
+
+            eng.neural = FailingNeural()  # type: ignore[assignment]
+            eng.qwen = StubQwen()
+            out_buf = bytearray()
+            eng.synthesize_stream("测试自动降级。", out_buf.extend, Event())
+            self.assertEqual(calls, ["neural:xiaoxiao", "qwen:serena"])
+            self.assertGreater(len(out_buf), 0)
+
+            # Switch to male voice + pure local mode via REST & WebSocket
+            state = JarvisHubState(token="test-secret-token-1234567890", speech=eng, codex=FakeCodexHub())
+            app = create_app(state)
+            headers = {"Authorization": "Bearer test-secret-token-1234567890"}
+            with TestClient(app) as client:
+                r = client.post("/api/v1/voice", headers=headers, json={"voiceId": "yunxi", "ttsMode": "local"}).json()
+                self.assertTrue(r["ok"])
+                self.assertEqual(r["voice"]["voiceId"], "yunxi")
+                self.assertEqual(r["voice"]["ttsMode"], "local")
+                self.assertEqual(r["voice"]["activeBackend"], "mlx-8bit")
+
+                calls.clear()
+                eng.synthesize_stream("纯离线男声。", out_buf.extend, Event())
+                self.assertEqual(calls, ["qwen:uncle_fu"])
 
 
 if __name__ == "__main__":

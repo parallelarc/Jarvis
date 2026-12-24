@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hmac
 import json
@@ -235,6 +236,7 @@ class JarvisHubState:
         self.rollover_count: int = 0
 
         self.tts_cancel = Event()
+        self.tts_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="visor-tts")
         self.active_turn_task: asyncio.Task | None = None
         self.pending_rpc: dict[str, asyncio.Future] = {}
         self.latest_pushed_photo: dict[str, Any] | None = None
@@ -284,6 +286,7 @@ class JarvisHubState:
             "lastAnswerSummary": summarize_for_hud(self.last_answer) if self.last_answer else "",
             "lastError": self.last_error,
             "queuedVisualCount": self.queued_visual_frame_count(),
+            "voice": self.speech.get_voice_config(),
             "device": dict(self.device),
             "endpoints": detect_mac_endpoints(PORT),
             "masterThread": {
@@ -458,7 +461,7 @@ class JarvisHubState:
             finally:
                 loop.call_soon_threadsafe(chunk_q.put_nowait, None)
 
-        fut = loop.run_in_executor(None, synth)
+        fut = loop.run_in_executor(self.tts_executor, synth)
         try:
             while True:
                 pcm = await chunk_q.get()
@@ -781,57 +784,75 @@ class JarvisHubState:
         async def tts_worker() -> None:
             nonlocal first_tts_ms
             started_audio = False
+            loop = asyncio.get_running_loop()
+            job_q: asyncio.Queue[tuple[float, asyncio.Queue[bytes | None], asyncio.Future] | None] = asyncio.Queue(maxsize=2)
+
+            async def prefetch_producer() -> None:
+                try:
+                    while not self.tts_cancel.is_set():
+                        sentence = await phrase_queue.get()
+                        if sentence is None:
+                            break
+                        t_tts = time.monotonic()
+                        chunk_q: asyncio.Queue[bytes | None] = asyncio.Queue()
+
+                        def synth(s: str = sentence, q: asyncio.Queue[bytes | None] = chunk_q) -> None:
+                            try:
+                                self.speech.synthesize_stream(s, lambda b: loop.call_soon_threadsafe(q.put_nowait, b), self.tts_cancel)
+                            finally:
+                                loop.call_soon_threadsafe(q.put_nowait, None)
+
+                        fut = loop.run_in_executor(self.tts_executor, synth)
+                        await job_q.put((t_tts, chunk_q, fut))
+                finally:
+                    await job_q.put(None)
+
+            producer_task = asyncio.create_task(prefetch_producer())
             try:
                 while not self.tts_cancel.is_set():
-                    sentence = await phrase_queue.get()
-                    if sentence is None:
+                    item = await job_q.get()
+                    if item is None:
                         break
-                    t_tts = time.monotonic()
-                    if not started_audio:
-                        started_audio = True
-                        if self.turn_id == turn_id:
-                            self.phase = "speaking"
-                        await self.send_json("tts.start", turnId=turn_id, sampleRate=24000)
-
-                    loop = asyncio.get_running_loop()
-                    chunk_q: asyncio.Queue[bytes | None] = asyncio.Queue()
-
-                    def emit(pcm: bytes) -> None:
-                        loop.call_soon_threadsafe(chunk_q.put_nowait, pcm)
-
-                    def synth() -> None:
-                        try:
-                            self.speech.synthesize_stream(sentence, emit, self.tts_cancel)
-                        finally:
-                            loop.call_soon_threadsafe(chunk_q.put_nowait, None)
-
-                    fut = loop.run_in_executor(None, synth)
+                    t_tts, chunk_q, fut = item
                     while True:
                         pcm = await chunk_q.get()
                         if pcm is None:
                             break
+                        if self.tts_cancel.is_set():
+                            break
+                        if not started_audio:
+                            started_audio = True
+                            if self.turn_id == turn_id:
+                                self.phase = "speaking"
+                            await self.send_json("tts.start", turnId=turn_id, sampleRate=24000)
                         if first_tts_ms < 0:
                             first_tts_ms = int((time.monotonic() - t_tts) * 1000)
-                        if not self.tts_cancel.is_set():
-                            await self.send_bytes(pcm)
+                        await self.send_bytes(pcm)
                     await fut
             finally:
+                if not producer_task.done():
+                    producer_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await producer_task
                 if started_audio and not self.tts_cancel.is_set():
                     await self.send_json("tts.end", turnId=turn_id)
 
         speaker_task = asyncio.create_task(tts_worker())
         try:
+            emitted_first_phrase = False
+
             async def on_delta(delta: str) -> None:
-                nonlocal pending_buf, first_delta_ms
+                nonlocal pending_buf, first_delta_ms, emitted_first_phrase
                 if first_delta_ms < 0:
                     first_delta_ms = int((time.monotonic() - t_codex) * 1000)
                 pending_buf += delta
                 while pending_buf:
-                    cut = phrase_boundary(pending_buf)
+                    cut = phrase_boundary(pending_buf, first_chunk=not emitted_first_phrase)
                     if not cut:
                         break
                     piece, pending_buf = pending_buf[:cut].strip(), pending_buf[cut:]
                     if piece:
+                        emitted_first_phrase = True
                         await phrase_queue.put(piece)
 
             async def on_activity(label: str) -> None:
@@ -987,6 +1008,39 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             info = await state.codex.bind_master_thread(tid)
         return JSONResponse({"ok": True, "masterThread": info})
 
+    async def apply_voice_change(voice_id: str | None, tts_mode: str | None, *, preview: bool = False) -> dict[str, Any]:
+        cfg = state.speech.set_voice_config(voice_id=voice_id, tts_mode=tts_mode)
+        await state.send_json("state.sync", state=state.snapshot())
+        if preview and state.bridge_ws is not None and state.phase == "idle":
+            short_name = str(cfg.get("shortLabel", "贾维斯")).split()[0]
+            mode_note = "纯本机离线音色" if cfg.get("ttsMode") == "local" else "高拟真神经音色"
+            greeting = f"你好，我是{short_name}，已为你切换到{mode_note}。"
+
+            async def _audition() -> None:
+                preview_tid = "preview-" + secrets.token_hex(3)
+                try:
+                    await state._speak_direct(preview_tid, greeting)
+                finally:
+                    if state.phase == "speaking" and state.turn_id != preview_tid:
+                        state.phase = "idle"
+                    await state.send_json("state.sync", state=state.snapshot())
+
+            asyncio.create_task(_audition())
+        return cfg
+
+    async def voice_endpoint(request: Request) -> JSONResponse:
+        if err := require_auth(request):
+            return err
+        if request.method == "GET":
+            return JSONResponse({"ok": True, "voice": state.speech.get_voice_config()})
+        body = await request.json()
+        cfg = await apply_voice_change(
+            body.get("voiceId"),
+            body.get("ttsMode"),
+            preview=bool(body.get("preview", False)),
+        )
+        return JSONResponse({"ok": True, "voice": cfg})
+
     # ---------------- Localhost Internal Endpoints for visor_glasses MCP ----------------
 
     async def internal_hud(request: Request) -> JSONResponse:
@@ -1006,24 +1060,38 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             return err
         body = await request.json()
         text = str(body.get("text", "")).strip()
+        voice_id = str(body.get("voiceId", "")).strip() or None
         if not text or state.bridge_ws is None:
             return JSONResponse({"ok": False, "error": "UNAVAILABLE"}, status_code=503)
         tid = "mcp-" + secrets.token_hex(3)
         cancel = Event()
-        await state.send_json("tts.start", turnId=tid, sampleRate=24000)
+        started = False
         loop = asyncio.get_running_loop()
         q: asyncio.Queue[bytes | None] = asyncio.Queue()
-        fut = loop.run_in_executor(
-            None,
-            lambda: (state.speech.synthesize_stream(text, lambda b: loop.call_soon_threadsafe(q.put_nowait, b), cancel), loop.call_soon_threadsafe(q.put_nowait, None)),
-        )
+
+        def _run_mcp_synth() -> None:
+            try:
+                state.speech.synthesize_stream(
+                    text,
+                    lambda b: loop.call_soon_threadsafe(q.put_nowait, b),
+                    cancel,
+                    voice_id=voice_id,
+                )
+            finally:
+                loop.call_soon_threadsafe(q.put_nowait, None)
+
+        fut = loop.run_in_executor(state.tts_executor, _run_mcp_synth)
         while True:
             chunk = await q.get()
             if chunk is None:
                 break
+            if not started:
+                started = True
+                await state.send_json("tts.start", turnId=tid, sampleRate=24000)
             await state.send_bytes(chunk)
         await fut
-        await state.send_json("tts.end", turnId=tid)
+        if started:
+            await state.send_json("tts.end", turnId=tid)
         return JSONResponse({"ok": True})
 
     async def internal_camera(request: Request) -> JSONResponse:
@@ -1230,6 +1298,12 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                         await state.send_json("state.sync", state=res)
 
                     asyncio.create_task(_do_cancel())
+                elif kind == "voice.set":
+                    await apply_voice_change(
+                        ev.get("voiceId"),
+                        ev.get("ttsMode"),
+                        preview=bool(ev.get("preview", False)),
+                    )
                 elif kind == "camera.context_queued":
                     await state.ingest_async_visual_context(ev, default_kind=str(ev.get("kind") or "photo"))
                 elif kind == "camera.preview_pushed":
@@ -1283,6 +1357,10 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         try:
             yield
         finally:
+            if getattr(state.speech, "neural", None) is not None:
+                with contextlib.suppress(Exception):
+                    state.speech.neural.close()
+            state.tts_executor.shutdown(wait=False)
             await state.codex.conn.close()
 
     routes = [
@@ -1294,6 +1372,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         Route("/api/v1/talk/cancel", post_cancel, methods=["POST"]),
         Route("/api/v1/talk/interrupt", post_interrupt, methods=["POST"]),
         Route("/api/v1/master-thread", master_thread_endpoint, methods=["GET", "POST"]),
+        Route("/api/v1/voice", voice_endpoint, methods=["GET", "POST"]),
         Route("/internal/glasses/hud", internal_hud, methods=["POST"]),
         Route("/internal/glasses/speak", internal_speak, methods=["POST"]),
         Route("/internal/glasses/camera", internal_camera, methods=["POST"]),

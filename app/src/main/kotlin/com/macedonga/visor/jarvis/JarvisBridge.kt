@@ -100,6 +100,20 @@ import org.json.JSONObject
 
 enum class JarvisPhase { IDLE, STARTING, RECORDING, THINKING, SPEAKING }
 
+data class JarvisVoiceOption(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val gender: String,
+)
+
+val DEFAULT_JARVIS_VOICES = listOf(
+    JarvisVoiceOption("xiaoxiao", "晓晓 · 自然清亮女声", "晓晓 女声", "female"),
+    JarvisVoiceOption("xiaoyi", "晓伊 · 灵动亲切女声", "晓伊 女声", "female"),
+    JarvisVoiceOption("yunxi", "云希 · 沉稳干练男声", "云希 男声", "male"),
+    JarvisVoiceOption("yunjian", "云健 · 浑厚磁性男声", "云健 男声", "male"),
+)
+
 data class JarvisConfig(
     val enabled: Boolean = true,
     val serverUrl: String = "",
@@ -126,6 +140,11 @@ data class JarvisState(
     val asyncCapturingPhoto: Boolean = false,
     val asyncRecordingVideo: Boolean = false,
     val queuedVisualCount: Int = 0,
+    val voiceId: String = "xiaoxiao",
+    val voiceLabel: String = "晓晓 · 自然清亮女声",
+    val ttsMode: String = "auto",
+    val activeBackend: String = "neural+mlx-8bit",
+    val availableVoices: List<JarvisVoiceOption> = DEFAULT_JARVIS_VOICES,
 ) {
     val active: Boolean get() = phase != JarvisPhase.IDLE
 }
@@ -486,6 +505,29 @@ class JarvisBridge @Inject constructor(
         _state.update { it.copy(phase = JarvisPhase.IDLE) }
     }
 
+    /** Switch Jarvis TTS voice persona / engine mode at runtime, optionally playing a short audition on glasses. */
+    fun setVoice(voiceId: String? = null, ttsMode: String? = null, preview: Boolean = false) {
+        ensureStarted()
+        val ws = socket
+        _state.update { cur ->
+            val targetId = voiceId ?: cur.voiceId
+            val matched = cur.availableVoices.firstOrNull { it.id == targetId }
+            cur.copy(
+                voiceId = targetId,
+                voiceLabel = matched?.label ?: cur.voiceLabel,
+                ttsMode = ttsMode ?: cur.ttsMode,
+            )
+        }
+        if (ws == null) {
+            _state.update { it.copy(lastError = "Mac 未连接，无法同步音色设置") }
+            return
+        }
+        val msg = JSONObject().put("type", "voice.set").put("preview", preview)
+        if (!voiceId.isNullOrBlank()) msg.put("voiceId", voiceId)
+        if (!ttsMode.isNullOrBlank()) msg.put("ttsMode", ttsMode)
+        ws.send(msg.toString())
+    }
+
     private suspend fun maintainWebSocket() {
         var backoffMs = 1_000L
         var candidateIndex = 0
@@ -708,6 +750,26 @@ class JarvisBridge @Inject constructor(
         val err = remote.optString("lastError")
         val transcript = remote.optString("transcript")
         val summary = remote.optString("lastAnswerSummary")
+        val voiceObj = remote.optJSONObject("voice")
+        val parsedVoices = buildList {
+            val arr = voiceObj?.optJSONArray("availableVoices")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    if (id.isNotBlank()) {
+                        add(
+                            JarvisVoiceOption(
+                                id = id,
+                                label = o.optString("label", id),
+                                shortLabel = o.optString("shortLabel", id),
+                                gender = o.optString("gender", "female"),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
         _state.update { cur ->
             val enteringRecord = phase == JarvisPhase.RECORDING && cur.phase != JarvisPhase.RECORDING
             cur.copy(
@@ -723,6 +785,11 @@ class JarvisBridge @Inject constructor(
                 macLanUrl = lanUrl.ifBlank { cur.macLanUrl },
                 macTailscaleUrl = tsUrl.ifBlank { cur.macTailscaleUrl },
                 queuedVisualCount = remote.optInt("queuedVisualCount", cur.queuedVisualCount),
+                voiceId = voiceObj?.optString("voiceId")?.takeIf { it.isNotBlank() } ?: cur.voiceId,
+                voiceLabel = voiceObj?.optString("voiceLabel")?.takeIf { it.isNotBlank() } ?: cur.voiceLabel,
+                ttsMode = voiceObj?.optString("ttsMode")?.takeIf { it.isNotBlank() } ?: cur.ttsMode,
+                activeBackend = voiceObj?.optString("activeBackend")?.takeIf { it.isNotBlank() } ?: cur.activeBackend,
+                availableVoices = parsedVoices.ifEmpty { cur.availableVoices },
             )
         }
     }
@@ -824,19 +891,28 @@ class JarvisBridge @Inject constructor(
 
     private fun startLocalSpeaker(ws: WebSocket, turnId: String) {
         stopLocalSpeaker()
-        val ch = Channel<ByteArray>(256)
+        val ch = Channel<ByteArray>(512)
         speakerQueue = ch
         _state.update { it.copy(phase = JarvisPhase.SPEAKING, turnId = turnId) }
         speakerJob = scope.launch {
             val am = context.getSystemService(AudioManager::class.java)
             val btAddress = (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address
-            val btOut = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).firstOrNull {
+            val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            // Explicitly prefer full-bandwidth Bluetooth A2DP stereo media profile over narrowband BLE_HEADSET
+            val btOut = outputs.firstOrNull {
                 !btAddress.isNullOrBlank() &&
-                    it.type in setOf(AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET) &&
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP &&
+                    it.address.equals(btAddress, ignoreCase = true)
+            } ?: outputs.firstOrNull {
+                !btAddress.isNullOrBlank() &&
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET &&
                     it.address.equals(btAddress, ignoreCase = true)
             }
             val rate = 24_000
             val minBuf = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            // 1.0s buffer (48,000 bytes @ 24kHz PCM16) prevents Bluetooth A2DP underrun clicks between streamed chunks
+            val trackBufBytes = maxOf(48_000, minBuf * 4)
+            val prebufferBytes = 5_760L // ~120ms pre-roll before starting A2DP playout
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -852,27 +928,43 @@ class JarvisBridge @Inject constructor(
                         .build(),
                 )
                 .setTransferMode(AudioTrack.MODE_STREAM)
-                .setBufferSizeInBytes(maxOf(9_600, minBuf))
+                .setBufferSizeInBytes(trackBufBytes)
                 .build()
             var totalBytes = 0L
+            var playing = false
             try {
                 if (btOut != null) track.setPreferredDevice(btOut)
-                track.play()
                 for (pcm in ch) {
                     var offset = 0
                     while (offset < pcm.size) {
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         val written = track.write(pcm, offset, pcm.size - offset, AudioTrack.WRITE_NON_BLOCKING)
                         if (written < 0) break
-                        if (written == 0) delay(5) else offset += written
+                        if (written == 0) {
+                            if (!playing) {
+                                track.play()
+                                playing = true
+                            }
+                            delay(5)
+                        } else {
+                            offset += written
+                            totalBytes += written
+                            if (!playing && totalBytes >= prebufferBytes) {
+                                track.play()
+                                playing = true
+                            }
+                        }
                     }
-                    totalBytes += pcm.size
+                }
+                if (!playing && totalBytes > 0L) {
+                    track.play()
+                    playing = true
                 }
                 val expectedFrames = (totalBytes / 2).toInt()
-                withTimeoutOrNull(3_000) {
+                withTimeoutOrNull(5_000) {
                     while (track.playbackHeadPosition < expectedFrames) delay(20)
                 }
-                delay(150)
+                delay(120)
                 ws.send(JSONObject().put("type", "tts.done").put("turnId", turnId).put("playedMs", totalBytes / 48).toString())
             } finally {
                 runCatching { track.pause(); track.flush() }
