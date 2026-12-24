@@ -19,6 +19,7 @@ from jarvisd import (
 from speech_engine import (
     SpeechEngine,
     clean_for_tts,
+    is_genuine_barge_in,
     is_voice_cancel_phrase,
     phrase_boundary,
     strip_wake_prefix,
@@ -26,9 +27,15 @@ from speech_engine import (
 )
 
 
+class _DummyOnlineRecognizer:
+    def create_stream(self) -> object:
+        return object()
+
+
 class FakeSpeechEngine(SpeechEngine):
     def __init__(self) -> None:
         super().__init__(load_models=False)
+        self.online = _DummyOnlineRecognizer()  # type: ignore[assignment]
         self.partial_text = "看看前端会话测试跑完没有"
         self.final_text = "看看前端会话测试跑完没有。"
         self.synthesized: list[str] = []
@@ -733,12 +740,8 @@ class JarvisHubTests(unittest.TestCase):
                 # 3. User speaks reply ("好的，重启吧") + 1.7s silence -> Smart VAD auto-submits with ZERO button tap!
                 speech.partial_text = "好的，重启吧"
                 speech.final_text = "好的，重启吧。"
-                # 0.4s active voice (rms ~ 0.05 > 0.011)
+                # 0.4s active voice (rms ~ 0.05 > 0.011) followed by 1.7s silence -> triggers auto-endpoint submit!
                 ws.send_bytes((np.ones(6400, dtype="<i2") * 1800).tobytes())
-                # Advance partial timestamp slightly in the past so 0.95s stability window is met
-                assert state.speech_turn is not None
-                state.speech_turn.last_partial_change_at -= 1.2
-                # 1.7s silence (27,200 samples @ 16kHz) -> triggers auto-endpoint submit!
                 ws.send_bytes(np.zeros(27_200, dtype="<i2").tobytes())
 
                 got_auto_submit = False
@@ -754,6 +757,82 @@ class JarvisHubTests(unittest.TestCase):
 
                 self.assertTrue(got_auto_submit)
                 self.assertEqual(codex.asked[-1], "好的，重启吧。")
+
+    def test_hd_photo_upgrade_and_anti_echo_full_duplex_barge_in(self) -> None:
+        # 1. Anti-echo full-duplex text verifier: rejects speaker self-echo, accepts genuine user interruption
+        tts_ref = "先生你好，照片非常清晰，桌面上有一台笔记本电脑和一杯咖啡。"
+        self.assertFalse(is_genuine_barge_in("照片非常清晰", tts_ref))
+        self.assertFalse(is_genuine_barge_in("笔记本电脑和咖啡", tts_ref))
+        self.assertFalse(is_genuine_barge_in("嗯", tts_ref))
+        self.assertTrue(is_genuine_barge_in("等等，不用念了", tts_ref))
+        self.assertTrue(is_genuine_barge_in("帮我发给前端开发会话", tts_ref))
+
+        speech = FakeSpeechEngine()
+        codex = FakeCodexHub()
+        state = JarvisHubState(token="test-secret-token-1234567890", speech=speech, codex=codex)
+        app = create_app(state)
+        headers = {"Authorization": "Bearer test-secret-token-1234567890"}
+        thumb_b64 = base64.b64encode(b"\xff\xd8\xff\xe0THUMB240\xff\xd9").decode("ascii")
+        hd_b64 = base64.b64encode(b"\xff\xd8\xff\xe0FULLHD2560\xff\xd9").decode("ascii")
+
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
+                ws.receive_json()  # welcome
+                ws.send_json({"type": "device.state", "glassesConnected": True})
+
+                # 2. Push 240x320 button thumbnail -> push 2560x1920 camera.hd_upgraded -> verify latest_phone serves HD!
+                ws.send_json(
+                    {
+                        "type": "camera.preview_pushed",
+                        "captureId": "btn-hd-01",
+                        "takenAt": 1798000100,
+                        "width": 240,
+                        "height": 320,
+                        "jpegBase64": thumb_b64,
+                    }
+                )
+                ws.send_json(
+                    {
+                        "type": "camera.hd_upgraded",
+                        "captureId": "btn-hd-01",
+                        "takenAt": 1798000100,
+                        "width": 1920,
+                        "height": 2560,
+                        "jpegBase64": hd_b64,
+                    }
+                )
+                r_photo = client.post("/internal/glasses/camera", headers=headers, json={"action": "latest_phone"}).json()
+                self.assertTrue(r_photo["ok"])
+                self.assertEqual(r_photo["width"], 1920)
+                self.assertEqual(r_photo["height"], 2560)
+                self.assertEqual(r_photo["jpegBase64"], hd_b64)
+
+                # 3. Full-duplex barge-in while speaking: speaker echo ignored -> genuine speech interrupts & promotes turn!
+                state.phase = "speaking"
+                state.turn_id = "speak-01"
+                state.active_tts_text = tts_ref
+
+                ws.send_json({"type": "barge.start", "speakingTurnId": "speak-01"})
+                pcm_chunk = base64.b64encode((np.ones(1600, dtype="<i2") * 1500).tobytes()).decode("ascii")
+                # Echo bleed matching active_tts_text must NOT trigger interrupt
+                speech.partial_text = "照片非常清晰"
+                ws.send_json({"type": "barge.pcm", "pcmBase64": pcm_chunk})
+                self.assertEqual(state.phase, "speaking")
+
+                # Genuine user speech triggers instant tts.interrupt(promoteBargeTurnId=...) and transitions to recording!
+                speech.partial_text = "等等，换成打开终端检查日志"
+                ws.send_json({"type": "barge.pcm", "pcmBase64": pcm_chunk})
+
+                promoted_tid = ""
+                for _ in range(10):
+                    msg = json.loads(ws.receive()["text"])
+                    if msg["type"] == "tts.interrupt":
+                        promoted_tid = msg.get("promoteBargeTurnId", "")
+                    if msg["type"] == "state.sync" and msg["state"]["phase"] == "recording":
+                        break
+                self.assertTrue(bool(promoted_tid))
+                self.assertEqual(state.phase, "recording")
+                self.assertEqual(state.turn_id, promoted_tid)
 
 
 if __name__ == "__main__":

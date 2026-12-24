@@ -36,6 +36,7 @@ from codex_hub import CodexHub
 from speech_engine import (
     SpeechEngine,
     SpeechTurnSession,
+    is_genuine_barge_in,
     is_voice_cancel_phrase,
     phrase_boundary,
     strip_wake_prefix,
@@ -252,6 +253,9 @@ class JarvisHubState:
 
         self.tts_cancel = Event()
         self.tts_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="visor-tts")
+        self.active_tts_text: str = ""
+        self.barge_turn: SpeechTurnSession | None = None
+        self.barge_speaking_tid: str = ""
         self.active_turn_task: asyncio.Task | None = None
         self.pending_rpc: dict[str, asyncio.Future] = {}
         self.latest_pushed_photo: dict[str, Any] | None = None
@@ -578,6 +582,8 @@ class JarvisHubState:
 
     async def interrupt_current(self) -> dict[str, Any]:
         self.awaiting_followup_for_turn = ""
+        self.barge_turn = None
+        self.barge_speaking_tid = ""
         self.tts_cancel.set()
         await self.send_json("tts.interrupt")
         await self.codex.interrupt_master()
@@ -602,6 +608,7 @@ class JarvisHubState:
     async def _speak_direct(self, turn_id: str, sentence: str) -> int:
         """Synthesize and stream a single short reply immediately, returning time-to-first-audio in ms."""
         self.tts_cancel = Event()
+        self.active_tts_text = sentence
         t0 = time.monotonic()
         first_audio_ms = -1
         started_audio = False
@@ -638,11 +645,12 @@ class JarvisHubState:
                 await self.send_json("tts.end", turnId=turn_id)
         return first_audio_ms
 
-    async def _snap_and_cache_photo(self, high_res: bool = False) -> dict[str, Any]:
+    async def _snap_and_cache_photo(self, high_res: bool = False, *, for_ai_context: bool = True) -> dict[str, Any]:
         res = await self.call_bridge_rpc(
             "camera.snap",
-            timeout=90.0 if high_res else 75.0,
+            timeout=90.0 if high_res else 45.0,
             highRes=high_res,
+            forAiContext=for_ai_context,
         )
         return self._persist_photo_result(res, default_suffix="hd" if res.get("isHd") else "preview")
 
@@ -750,7 +758,7 @@ class JarvisHubState:
         t_act = time.monotonic()
         try:
             if cmd == "photo":
-                res = await self._snap_and_cache_photo(high_res=False)
+                res = await self._snap_and_cache_photo(high_res=False, for_ai_context=False)
                 act_ms = int((time.monotonic() - t_act) * 1000)
                 if res.get("ok"):
                     answer = "拍好了，已保存到相册。"
@@ -880,6 +888,10 @@ class JarvisHubState:
 
         # 0ms Instant Attach: if user refers to the photo they just took / phone latest image, OR pressed physical shutter <45s ago!
         pushed = self.latest_pushed_photo
+        pushed_min_side = (
+            min(int(pushed.get("width") or 0), int(pushed.get("height") or 0)) if pushed is not None else 0
+        )
+        pushed_is_hd_enough = pushed_min_side >= 480
         fresh_button_shot = (
             pushed is not None
             and (time.time() - float(pushed.get("receivedAt", 0.0))) <= 45.0
@@ -888,20 +900,21 @@ class JarvisHubState:
         if not local_image_paths and self.bridge_ws is not None and needs_latest_photo_attach(transcript):
             t_snap = time.monotonic()
             want_hd = needs_hd_photo_detail(transcript)
-            if fresh_button_shot and pushed is not None and not want_hd:
+            if fresh_button_shot and pushed is not None and pushed_is_hd_enough and not want_hd:
                 local_image_paths.append(str(pushed["savedPath"]))
                 cid = pushed.get("captureId", "")
                 precapture_ms = 0
                 prompt_for_codex = (
                     f"{transcript}\n\n"
-                    f"[系统已秒级命中你刚按眼镜实体快门同步过来的最新照片并附在本消息中（captureId={cid}）。"
+                    f"[系统已秒级命中你刚按眼镜实体快门同步过来的高清照片并附在本消息中（captureId={cid}）。"
                     "请直接根据附图回答；仅当图中极小文字看不清需要 1200 万像素原图时，才调用 glasses_get_hd_photo。]"
                 )
             else:
                 with contextlib.suppress(Exception):
-                    if want_hd:
-                        await self.push_hud("◐ 正在拉取 12MP 高清原图…")
-                    latest = await self._fetch_latest_phone_photo(high_res=want_hd)
+                    need_pull_hd = want_hd or (fresh_button_shot and not pushed_is_hd_enough)
+                    if need_pull_hd:
+                        await self.push_hud("◐ 正在同步高清实拍图…")
+                    latest = await self._fetch_latest_phone_photo(high_res=need_pull_hd)
                     precapture_ms = int((time.monotonic() - t_snap) * 1000)
                     if latest.get("ok") and latest.get("savedPath"):
                         local_image_paths.append(str(latest["savedPath"]))
@@ -909,34 +922,35 @@ class JarvisHubState:
                         src_mode = latest.get("captureMode", "phone_gallery_latest")
                         prompt_for_codex = (
                             f"{transcript}\n\n"
-                            f"[系统已自动读取手机/眼镜最近一张{'高清原图' if want_hd else '照片'}并附在本消息中（source={src_mode}, captureId={cid}）。"
+                            f"[系统已自动读取手机/眼镜最近一张{'高清原图' if need_pull_hd else '照片'}并附在本消息中（source={src_mode}, captureId={cid}）。"
                             "请直接基于附图回答；仅当需要更高分辨率辨认极小字时再调用 glasses_get_latest_photo(high_res=True) 或 glasses_get_hd_photo。]"
                         )
         elif not local_image_paths and self.bridge_ws is not None and needs_visual_precapture(transcript):
-            if fresh_button_shot and pushed is not None and not _EXPLICIT_RESNAP_RE.search(transcript):
+            if fresh_button_shot and pushed is not None and pushed_is_hd_enough and not _EXPLICIT_RESNAP_RE.search(transcript):
                 local_image_paths.append(str(pushed["savedPath"]))
                 cid = pushed.get("captureId", "")
                 precapture_ms = 0
                 prompt_for_codex = (
                     f"{transcript}\n\n"
-                    f"[检测到用户刚刚按下了眼镜实体拍照键，最新照片已直接附在本消息中（captureId={cid}）。请直接根据附图回答。]"
+                    f"[检测到用户刚刚按下了眼镜实体拍照键，最新高清照片已直接附在本消息中（captureId={cid}）。请直接根据附图回答。]"
                 )
             else:
                 t_snap = time.monotonic()
                 with contextlib.suppress(Exception):
-                    snap = await self._snap_and_cache_photo(high_res=False)
+                    snap = await self._snap_and_cache_photo(high_res=False, for_ai_context=True)
                     precapture_ms = int((time.monotonic() - t_snap) * 1000)
                     if snap.get("ok") and snap.get("savedPath"):
                         local_image_paths.append(str(snap["savedPath"]))
                         cid = snap.get("captureId", "")
-                        await self.push_hud("◐ 已抓拍画面\nJarvis 正在看图…")
+                        await self.push_hud("◐ 已抓拍高清画面\nJarvis 正在看图…")
                         prompt_for_codex = (
                             f"{transcript}\n\n"
-                            f"[系统自动抓拍已完成：当前视角照片已直接附在本消息中（captureId={cid}）。"
+                            f"[系统自动抓拍已完成：当前视角高清照片已直接附在本消息中（captureId={cid}）。"
                             "请直接根据所附图片回答用户，不要再次调用 glasses_take_photo。]"
                         )
 
         t_codex = time.monotonic()
+        self.active_tts_text = ""
 
         async def tts_worker() -> None:
             nonlocal first_tts_ms
@@ -1010,6 +1024,7 @@ class JarvisHubState:
                     piece, pending_buf = pending_buf[:cut].strip(), pending_buf[cut:]
                     if piece:
                         emitted_first_phrase = True
+                        self.active_tts_text += " " + piece
                         await phrase_queue.put(piece)
 
             async def on_activity(label: str) -> None:
@@ -1024,6 +1039,7 @@ class JarvisHubState:
             )
             codex_ms = int((time.monotonic() - t_codex) * 1000)
             if pending_buf.strip():
+                self.active_tts_text += " " + pending_buf.strip()
                 await phrase_queue.put(pending_buf.strip())
             await phrase_queue.put(None)
 
@@ -1076,6 +1092,48 @@ class JarvisHubState:
             await self.send_json("mic.cancel", turnId=tid)
             await self.send_json("hud.close")
             await self.send_json("state.sync", state=self.snapshot())
+
+    async def ingest_barge_pcm(self, pcm_bytes: bytes) -> bool:
+        """Feed full-duplex candidate barge-in audio into Zipformer and promote to active turn once genuine user speech is confirmed."""
+        bturn = self.barge_turn
+        if bturn is None or self.phase not in ("speaking", "thinking"):
+            return False
+        live_text = await asyncio.to_thread(bturn.accept_pcm16, pcm_bytes)
+        if self.barge_turn is not bturn or self.phase not in ("speaking", "thinking"):
+            return False
+        if not is_genuine_barge_in(live_text, self.active_tts_text):
+            return False
+
+        # Confirmed genuine user barge-in! Stop TTS + Codex and seamlessly promote `bturn` (preserving 560ms pre-roll!)
+        self.barge_turn = None
+        self.barge_speaking_tid = ""
+        self.awaiting_followup_for_turn = ""
+        new_tid = secrets.token_hex(4)
+        self.tts_cancel.set()
+        await self.send_json("tts.interrupt", promoteBargeTurnId=new_tid)
+        await self.codex.interrupt_master()
+        task, self.active_turn_task = self.active_turn_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+        self.turn_id = new_tid
+        self.turn_source = "glasses"
+        self.turn_hands_free = True
+        self.turn_auto_endpoint = True
+        self.turn_no_speech_timeout = 8.0
+        self.auto_endpoint_triggered = False
+        self.phase = "recording"
+        self.rollover_count = 0
+        self.last_error = ""
+        self.speech_turn = bturn
+        shown = strip_wake_prefix(live_text, self.turn_custom_wake_phrase) or live_text
+        await self.push_hud(f"● 已打断 · 正在听\n{shown[:28]}")
+        self.last_hud_push = time.monotonic()
+        await self.send_json("state.sync", state=self.snapshot())
+        print(f"[barge-in] Full-duplex voice interrupt promoted turn={new_tid} (heard='{live_text[:32]}')", flush=True)
+        return True
 
     async def on_pcm_frame(self, pcm_bytes: bytes) -> None:
         turn = self.speech_turn
@@ -1317,9 +1375,15 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             if action == "latest_phone":
                 high_res = bool(body.get("highRes", False))
                 pushed = state.latest_pushed_photo
+                pushed_min = (
+                    min(int(pushed.get("width") or 0), int(pushed.get("height") or 0))
+                    if pushed is not None
+                    else 0
+                )
                 if (
                     not high_res
                     and pushed is not None
+                    and pushed_min >= 480
                     and (time.time() - float(pushed.get("receivedAt", 0.0))) <= 60.0
                     and Path(str(pushed.get("savedPath", ""))).is_file()
                 ):
@@ -1330,14 +1394,15 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                             "captureId": pushed.get("captureId", ""),
                             "captureMode": "glasses_button_cached",
                             "takenAt": pushed.get("takenAt", 0),
-                            "isHd": False,
+                            "isHd": pushed_min >= 1800,
                             "width": pushed.get("width", 0),
                             "height": pushed.get("height", 0),
                             "savedPath": pushed["savedPath"],
                             "jpegBase64": base64.b64encode(raw).decode("ascii"),
                         }
                     )
-                res = await state._fetch_latest_phone_photo(high_res=high_res)
+                want_hd = high_res or (pushed is not None and 0 < pushed_min < 480)
+                res = await state._fetch_latest_phone_photo(high_res=want_hd)
                 return JSONResponse(res)
             if action == "fetch_hd":
                 res = await state.call_bridge_rpc(
@@ -1466,6 +1531,39 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                             wake_word_only=bool(ev.get("wakeWordOnly", False)),
                         )
                     )
+                elif kind == "barge.start":
+                    if state.phase in ("speaking", "thinking"):
+                        state.barge_speaking_tid = str(ev.get("speakingTurnId") or "")
+                        state.barge_turn = SpeechTurnSession(state.speech)
+                elif kind == "barge.pcm":
+                    b64 = ev.get("pcmBase64")
+                    if b64 and state.barge_turn is not None:
+                        await state.ingest_barge_pcm(base64.b64decode(b64))
+                elif kind == "barge.abort":
+                    state.barge_turn = None
+                    state.barge_speaking_tid = ""
+                elif kind == "camera.hd_upgraded":
+                    if ev.get("jpegBase64"):
+                        upgraded = state._persist_photo_result(dict(ev), default_suffix="hd_auto")
+                        cid = str(upgraded.get("captureId") or "")
+                        hd_path = str(upgraded.get("savedPath") or "")
+                        if hd_path:
+                            if state.latest_pushed_photo is None or state.latest_pushed_photo.get("captureId") == cid:
+                                state.latest_pushed_photo = {
+                                    "captureId": cid,
+                                    "takenAt": upgraded.get("takenAt", int(time.time() * 1000)),
+                                    "width": upgraded.get("width", 0),
+                                    "height": upgraded.get("height", 0),
+                                    "savedPath": hd_path,
+                                    "receivedAt": time.time(),
+                                }
+                            for q_item in state.visual_context_queue:
+                                if q_item.get("captureId") == cid:
+                                    q_item["savedPaths"] = [hd_path]
+                            print(
+                                f"[camera] Auto-upgraded cached photo to HD: {cid} ({upgraded.get('width')}x{upgraded.get('height')})",
+                                flush=True,
+                            )
                 elif kind == "tts.done":
                     done_tid = str(ev.get("turnId") or "")
                     if done_tid and done_tid == state.awaiting_followup_for_turn:

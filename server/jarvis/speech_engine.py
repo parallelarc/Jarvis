@@ -84,6 +84,32 @@ def is_voice_cancel_phrase(text: str) -> bool:
     return bool(s) and bool(_VOICE_CANCEL_RE.match(s))
 
 
+_BARGE_INTERRUPT_KEYWORDS_RE = re.compile(
+    r"(?:停一下|等一下|等等|打住|别说了|够了|停停|不对|不是这个|换一个|贾维斯|jarvis|hey\s*meta)",
+    re.IGNORECASE,
+)
+_SPEECH_CHARS_RE = re.compile(r"[\u4e00-\u9fffA-Za-z0-9]")
+
+
+def is_genuine_barge_in(candidate_text: str, active_tts_text: str = "") -> bool:
+    """Verify full-duplex barge-in speech while filtering out open-ear speaker acoustic self-echo."""
+    cand = (candidate_text or "").strip()
+    if not cand:
+        return False
+    if _BARGE_INTERRUPT_KEYWORDS_RE.search(cand):
+        return True
+    chars = _SPEECH_CHARS_RE.findall(cand.lower())
+    cjk_count = sum(1 for c in chars if "\u4e00" <= c <= "\u9fff")
+    if cjk_count < 2 and len(chars) < 4:
+        return False
+    ref_chars = set(_SPEECH_CHARS_RE.findall((active_tts_text or "").lower()))
+    if ref_chars:
+        overlap = sum(1 for c in chars if c in ref_chars) / max(1, len(chars))
+        if overlap >= 0.65:
+            return False
+    return True
+
+
 def phrase_boundary(pending: str, *, first_chunk: bool = False) -> int:
     """Return a natural speakable sentence prefix length, or 0 if waiting for more tokens.
 
@@ -168,10 +194,9 @@ class SpeechTurnSession:
         self.total_samples = 0
         self.quiet_samples = 0
         self.voiced_samples = 0
+        self.samples_since_partial_change = 0
         self.live_partial = ""
         self.started_at = time.monotonic()
-        self.last_voice_at = 0.0
-        self.last_partial_change_at = 0.0
 
     @property
     def duration_sec(self) -> float:
@@ -181,12 +206,12 @@ class SpeechTurnSession:
         """Ingest raw 16 kHz mono PCM16 LE bytes and return current combined live transcript."""
         if not pcm_bytes or len(pcm_bytes) % 2 != 0:
             return self.preview_text
-        now = time.monotonic()
         samples = np.frombuffer(pcm_bytes, dtype="<i2").astype(np.float32) / 32768.0
         n = len(samples)
         self.total_samples += n
         self.current_chunks.append(samples)
         self.current_samples += n
+        self.samples_since_partial_change += n
 
         rms = float(np.sqrt(np.mean(samples * samples))) if n else 0.0
         if rms < PAUSE_RMS:
@@ -195,14 +220,13 @@ class SpeechTurnSession:
             self.quiet_samples = 0
             if rms >= VOICE_ACTIVE_RMS:
                 self.voiced_samples += n
-                self.last_voice_at = now
 
         if self.online_stream is not None:
             new_partial = self.engine.decode_online(self.online_stream, samples)
             if new_partial != self.live_partial:
                 self.live_partial = new_partial
                 if new_partial.strip():
-                    self.last_partial_change_at = now
+                    self.samples_since_partial_change = 0
 
         should_split = (
             (self.current_samples >= SEGMENT_SOFT_SAMPLES and self.quiet_samples >= PAUSE_SAMPLES_FOR_SPLIT)
@@ -215,9 +239,10 @@ class SpeechTurnSession:
     def should_auto_endpoint(self, now: float | None = None, *, no_speech_timeout_sec: float = 7.5) -> str | None:
         """Determine hands-free auto-endpoint action: `'submit'`, `'no_speech'`, or `None` (keep listening)."""
         t_now = now if now is not None else time.monotonic()
-        has_voice = self.voiced_samples >= int(0.20 * 16_000) or bool(self.preview_text.strip())
+        has_voice = self.voiced_samples >= int(0.20 * 16_000)
         if not has_voice:
-            if (t_now - self.started_at) >= no_speech_timeout_sec:
+            elapsed = max(self.duration_sec, t_now - self.started_at)
+            if elapsed >= no_speech_timeout_sec:
                 return "no_speech"
             return None
 
@@ -225,7 +250,7 @@ class SpeechTurnSession:
         silence_needed = 2.15 if self.duration_sec > 12.0 else 1.55
         if quiet_sec < silence_needed:
             return None
-        if self.last_partial_change_at > 0 and (t_now - self.last_partial_change_at) < 0.95:
+        if (self.samples_since_partial_change / 16_000.0) < 0.95:
             return None
         return "submit"
 

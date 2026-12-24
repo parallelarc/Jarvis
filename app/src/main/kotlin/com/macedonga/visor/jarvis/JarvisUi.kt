@@ -317,7 +317,15 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
                     title = "免掏手机语音唤醒与自动提交",
                     on = cfg.handsFreeWake,
                     onChange = { on -> bridge.updateConfig { it.copy(handsFreeWake = on) } },
-                    sub = "锁屏揣兜直接喊唤醒词或长按眼镜右镜腿即可对话，说完停顿自动发送，反问后 6 秒免唤醒词连续追问",
+                    sub = "锁屏揣兜直接喊唤醒词或长按眼镜右镜腿即可对话（播报中也可直接唤醒打断），说完自动发送，反问后 6 秒免唤醒词续听",
+                )
+            }) else null,
+            if (cfg.enabled) ({
+                ToggleRow(
+                    title = "全双工免唤醒词开口插话",
+                    on = cfg.fullDuplexBargeIn,
+                    onChange = { on -> bridge.updateConfig { it.copy(fullDuplexBargeIn = on) } },
+                    sub = "AI 播报期间直接开口说「等等 / 不对…」即可实时打断并保留开头 0.5 秒预卷语音（带反回声文本过滤；嘈杂环境建议关闭）",
                 )
             }) else null,
             if (cfg.enabled && cfg.handsFreeWake && onOpenWakeWord != null) ({
