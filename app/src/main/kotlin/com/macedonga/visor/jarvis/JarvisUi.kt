@@ -173,27 +173,35 @@ fun JarvisHomeCard(bridge: JarvisBridge, glassesReady: Boolean, modifier: Modifi
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ActionPill(
-                        text = "📷 手环原生拍照",
+                        text = if (st.asyncCapturingPhoto) "拍照入队中…" else "📷 异步拍图喂AI",
                         onClick = {
-                            if (glassesReady) {
+                            if (glassesReady && !st.asyncCapturingPhoto) {
                                 haptics.tick(0.8f, touch = true)
-                                scope.launch { bridge.takePhotoViaVirtualBand() }
+                                bridge.queueAsyncPhotoForAi()
                             }
                         },
-                        enabled = glassesReady,
+                        enabled = glassesReady && !st.asyncCapturingPhoto,
                         quiet = false,
                     )
                     ActionPill(
-                        text = "取景器",
+                        text = if (st.asyncRecordingVideo) "⏹ 结束录像喂AI" else "🎥 异步录视频喂AI",
                         onClick = {
                             if (glassesReady) {
-                                haptics.tick(0.6f, touch = true)
-                                scope.launch { bridge.openCameraViaVirtualBand() }
+                                haptics.tick(0.8f, touch = true)
+                                bridge.toggleAsyncVideoForAi()
                             }
                         },
                         enabled = glassesReady,
-                        quiet = true,
+                        quiet = !st.asyncRecordingVideo,
                     )
+                }
+                if (st.queuedVisualCount > 0 || st.asyncRecordingVideo) {
+                    val qNote = if (st.asyncRecordingVideo) {
+                        "● 后台静默录像中（不打断对话，再点一次结束并注入 AI 上下文）"
+                    } else {
+                        "📎 已异步排入 AI 上下文：${st.queuedVisualCount} 帧画面（开口说话自动附带）"
+                    }
+                    Footnote(qNote)
                 }
                 val bandTip = when {
                     !glassesReady -> "等待眼镜蓝牙就绪…"

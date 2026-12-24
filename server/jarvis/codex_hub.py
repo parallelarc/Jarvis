@@ -31,7 +31,7 @@ MASTER_INSTRUCTIONS = (
     "工作准则：\n"
     "1. 口语化、开门见山：先用一两句短话给出核心结论或状态，避免朗读长串 URL、文件路径或大段代码（细节留在会话里供用户在电脑查看即可）。\n"
     "2. 全局会话调度：你拥有 `codex_orchestrator` MCP 工具集（可列出、检查、新建、打断或向这台 Mac 上的任何其他 Codex 会话派发指令）。当用户提到其他项目或任务时，主动用这些工具查看或指挥对应会话。\n"
-    "3. 眼镜全量硬件与虚拟手环控制：你拥有 `visor_glasses` MCP 工具集，可查看眼镜电量/状态、向镜片 HUD 投送文字卡片、读取刚拍的照片或拉取 12MP 高清原图、调节音量/镜片亮度/勿扰模式、设置原生倒计时、开启实时字幕或双向同声传译、发起镜片导航/网页浏览，以及通过软件虚拟手环（`glasses_band_gesture`）操控镜片 HUD（唤醒、应用抽屉、滑动、确认、返回）。\n"
+    "3. 眼镜全量硬件与虚拟手环控制：你拥有 `visor_glasses` MCP 工具集，可查看眼镜电量/状态、向镜片 HUD 投送文字卡片、纯后台无感异步拍图（`glasses_take_photo` / `glasses_band_take_photo`，不打断镜片当前界面）、纯后台异步录制短视频并抽取多帧时间线关键帧（`glasses_capture_video_clip`）、读取刚拍的照片或拉取 12MP 高清原图、调节音量/镜片亮度/勿扰模式、设置原生倒计时、开启实时字幕或双向同声传译、发起镜片导航/网页浏览，以及通过软件虚拟手环（`glasses_band_gesture`）操控镜片 HUD（唤醒、应用抽屉、滑动、确认、返回）。用户在说话前、说话中或你思考期间通过手环异步拍下的照片或短视频关键帧也会自动附在消息中。\n"
     "4. 随身手机感知与协同：你拥有 `visor_phone` MCP 工具集，可实时获取手机 GPS 位置与街道地址、天气预报、系统日历行程、当前播放音乐与切歌控制、读取并快捷回复微信/短信等通知栏消息、查询通话记录以及拨打电话/发短信。"
 )
 
@@ -312,11 +312,32 @@ class CodexHub:
             return True
         return False
 
+    async def steer_master_images(self, note: str, image_paths: list[str]) -> bool:
+        """Hot-inject asynchronous photo or video keyframes into an active Master Thread turn."""
+        tid = self.master_thread_id
+        turn_id = self.active_turn_id
+        clean_paths = [p for p in image_paths if p]
+        if not tid or not turn_id or not clean_paths:
+            return False
+        inputs: list[dict[str, Any]] = [{"type": "text", "text": note}]
+        for p in clean_paths:
+            inputs.append({"type": "localImage", "path": p})
+        try:
+            await self.conn.call(
+                "turn/steer",
+                {"threadId": tid, "expectedTurnId": turn_id, "input": inputs},
+                timeout=10.0,
+            )
+            return True
+        except Exception:
+            return False
+
     async def ask_master(
         self,
         text: str,
         *,
         local_image_path: str | None = None,
+        local_image_paths: list[str] | None = None,
         on_delta: Callable[[str], Awaitable[None]] | None = None,
         on_activity: Callable[[str], Awaitable[None]] | None = None,
     ) -> str:
@@ -332,9 +353,16 @@ class CodexHub:
             events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
             unsubscribe = self.conn.subscribe(events.put_nowait)
             try:
+                image_list: list[str] = []
+                for p in local_image_paths or []:
+                    if p and p not in image_list:
+                        image_list.append(p)
+                if local_image_path and local_image_path not in image_list:
+                    image_list.append(local_image_path)
+
                 inputs: list[dict[str, Any]] = [{"type": "text", "text": text}]
-                if local_image_path:
-                    inputs.append({"type": "localImage", "path": local_image_path})
+                for p in image_list:
+                    inputs.append({"type": "localImage", "path": p})
 
                 turn_res = await self.conn.call(
                     "turn/start",

@@ -109,7 +109,7 @@ enum class VirtualGesture(
     SCROLL_DOWN("scroll_down", "下滑", finger = 1, action = 7, derived = 6, kind = Kind.SWIPE),
     SCROLL_LEFT("scroll_left", "左滑", finger = 1, action = 8, derived = 7, kind = Kind.SWIPE),
     SCROLL_RIGHT("scroll_right", "右滑", finger = 1, action = 9, derived = 8, kind = Kind.SWIPE),
-    ASSISTANT("assistant", "唤醒机内助手", finger = 2, action = 4, derived = 2, kind = Kind.DOUBLE_PINCH),
+    ASSISTANT("assistant", "唤醒机内助手", finger = 1, action = 4, derived = 2, kind = Kind.DOUBLE_PINCH),
     ;
 
     enum class Kind { SWIPE, SINGLE_PINCH, DOUBLE_PINCH, HOLD_PINCH }
@@ -638,18 +638,15 @@ class VirtualBand @Inject constructor(
     }
 
     /**
-     * Trigger a true native 12MP hardware ISP photo capture via the Virtual Neural Band:
-     * 1. If the lens Camera viewfinder is already open, fires `SELECT` (`KEYCODE_DPAD_CENTER` pinch shutter).
-     * 2. Otherwise atomically maps `GESTURE_EMG_THUMB_FINGER_SWIPE_LEFT` -> `KEYCODE_CAPTURE_PHOTO` (fallback `KEYCODE_CAPTURE_BUTTON`),
-     *    injects `SCROLL_LEFT` over `svc52822`, awaits `svc28` `CAPTURE_PHOTO_STARTED`, and restores `KEYCODE_DPAD_LEFT`.
-     * 3. If the glasses require an active viewfinder first, opens the viewfinder, fires `SELECT`, and optionally exits via `BACK`.
+     * Zero-UI-hijack instant background shutter probe via Virtual Neural Band:
+     * Never opens the App Drawer or switches away from an active HUD conversation.
+     * Temporarily sets `svc31` `emg_instant_action = 4 (Capture)` (parsed in firmware, single BLE packet) and emits
+     * Thumb Instant Action (`GESTURE_EMG_THUMB_FINGER_IA / DOUBLE_TAP -> KEYCODE_INSTANT_ACTION`), restoring immediately.
      */
-    suspend fun triggerNativePhotoShutter(closeViewfinderAfter: Boolean = true): Result<String> = cameraActionMutex.withLock {
-        val activeSession = ensureAwakeAndReady().getOrElse { return@withLock Result.failure(it) }
-
-        suspend fun awaitPhotoState(timeoutMs: Long, trigger: suspend () -> Unit): Boolean = coroutineScope {
+    suspend fun triggerAsyncInstantCapture(timeoutMs: Long = 750L): Result<String> = cameraActionMutex.withLock {
+        suspend fun awaitPhotoState(waitMs: Long, trigger: suspend () -> Unit): Boolean = coroutineScope {
             val waiter = async(start = CoroutineStart.UNDISPATCHED) {
-                withTimeoutOrNull(timeoutMs) {
+                withTimeoutOrNull(waitMs) {
                     connection.state.map { it.device?.camera }.distinctUntilChanged().drop(1).first { it in PHOTO_CAPTURE_STATES }
                 }
             }
@@ -657,79 +654,48 @@ class VirtualBand @Inject constructor(
             waiter.await() != null
         }
 
-        // Stage 1: Viewfinder already active -> direct index-thumb SELECT pinch shutter
+        val activeSession = session?.takeIf { _state.value.ready && (gestureStreamChannel != null || bandReplyChannel != null) }
+            ?: return@withLock Result.failure(IllegalStateException("VIRTUAL_BAND_NOT_ACTIVE"))
+
+        // If user already manually has viewfinder open, single SELECT pinch shoots directly without switching UI.
         if (connection.state.value.device?.camera in PREVIEW_STATES) {
-            val hit = awaitPhotoState(2_000L) { emitSinglePinch(activeSession, finger = 2) }
+            val hit = awaitPhotoState(1_200L) { emitSinglePinch(activeSession, finger = 2) }
             if (hit) {
-                if (closeViewfinderAfter) {
-                    delay(450L)
-                    emitSinglePinch(activeSession, finger = 3)
-                }
                 _state.update {
-                    it.copy(sentCount = it.sentCount + 1, lastGesture = "take_photo", lastNote = "已通过手环取景器触发原生快门")
+                    it.copy(sentCount = it.sentCount + 1, lastGesture = "async_photo", lastNote = "已通过手环静默触发快门")
                 }
-                logBoth("native photo shutter fired via active viewfinder SELECT")
                 return@withLock Result.success("band_viewfinder_select")
             }
         }
 
-        // Stage 2: Direct RLDrive transient keymap override -> VirtualBand swipe trigger -> guaranteed restore
-        val gs = settings.get()
-        val origLeft = gs.value(KEY_BAND_SWIPE_LEFT) ?: DEFAULT_SWIPE_LEFT
-        var touched = false
-        var winningMethod: String? = null
-        try {
-            for ((keycode, tag) in listOf(
-                "KEYCODE_CAPTURE_PHOTO" to "band_keycode_capture_photo",
-                "KEYCODE_CAPTURE_BUTTON" to "band_keycode_capture_button",
-            )) {
-                val ok = gs.writeDriveAwait(KEY_BAND_SWIPE_LEFT, keycode)
-                if (!ok) continue
-                touched = true
-                delay(60L)
-                val hit = awaitPhotoState(1_500L) { emitSwipeLeft(activeSession) }
-                if (hit) {
-                    winningMethod = tag
-                    break
-                }
-            }
-        } finally {
-            if (touched) {
-                withContext(NonCancellable) {
-                    gs.writeDriveAwait(KEY_BAND_SWIPE_LEFT, origLeft)
-                }
-            }
-        }
-        if (winningMethod != null) {
-            _state.update {
-                it.copy(sentCount = it.sentCount + 1, lastGesture = "take_photo", lastNote = "已通过虚拟手环触发原生硬件快门")
-            }
-            logBoth("native photo shutter fired via $winningMethod")
-            return@withLock Result.success(winningMethod!!)
+        // Only try band instant action while HUD is already awake (never force-open overlays mid-conversation).
+        if (bandPowerMode != 2L) {
+            return@withLock Result.failure(IllegalStateException("DISPLAY_HUD_ASLEEP"))
         }
 
-        // Stage 3: Open lens Camera viewfinder + SELECT pinch shutter + optional BACK exit
-        val (opened, openMethod) = openViewfinderLocked(activeSession)
-        if (opened) {
-            delay(450L)
-            val hit = awaitPhotoState(2_200L) { emitSinglePinch(activeSession, finger = 2) }
-            if (closeViewfinderAfter) {
-                delay(450L)
-                emitSinglePinch(activeSession, finger = 3)
+        val gs = settings.get()
+        val origInstant = gs.value(KEY_EMG_INSTANT_ACTION) ?: "0"
+        val wrote = gs.writeQuietly(KEY_EMG_INSTANT_ACTION, "4")
+        try {
+            if (wrote) delay(45L)
+            val hit = awaitPhotoState(timeoutMs) {
+                emitRawGesture(activeSession, finger = 1, action = ACTION_IA)
+                delay(20L)
+                emitDoublePinch(activeSession, finger = 1)
             }
             if (hit) {
                 _state.update {
-                    it.copy(sentCount = it.sentCount + 1, lastGesture = "take_photo", lastNote = "已打开取景器并通过手环触发原生快门")
+                    it.copy(sentCount = it.sentCount + 1, lastGesture = "async_photo", lastNote = "已通过手环瞬时动作异步拍照")
                 }
-                logBoth("native photo shutter fired via $openMethod + SELECT")
-                return@withLock Result.success("band_open_viewfinder_select")
+                logBoth("async instant capture fired via emg_instant_action=4 + thumb IA")
+                return@withLock Result.success("band_instant_action_capture")
+            }
+        } finally {
+            if (wrote) {
+                gs.writeQuietly(KEY_EMG_INSTANT_ACTION, origInstant)
             }
         }
-
-        val mount = connection.state.value.device?.mount
-        val errMsg = if (mount != "DON") "请先戴上眼镜以激活手环原生快门" else "眼镜未响应手环原生快门"
-        note(errMsg)
-        Result.failure(IllegalStateException(errMsg))
+        Result.failure(IllegalStateException("BAND_INSTANT_CAPTURE_UNSUPPORTED"))
     }
 
     /**
@@ -1041,6 +1007,7 @@ class VirtualBand @Inject constructor(
         private const val ACTION_WAKE = 10
         private const val ACTION_IA = 13
         private const val KEY_WAKE_DALTONIZER = "accessibility_display_daltonizer_enabled"
+        private const val KEY_EMG_INSTANT_ACTION = "emg_instant_action"
         private const val KEY_BAND_SWIPE_LEFT = "GESTURE_EMG_THUMB_FINGER_SWIPE_LEFT"
         private const val DEFAULT_SWIPE_LEFT = "KEYCODE_DPAD_LEFT"
         private val PREVIEW_STATES = setOf("CAPTURE_PREVIEW_STARTED", "CAPTURE_READY_PREVIEW_ON")

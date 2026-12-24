@@ -49,7 +49,10 @@ class FakeCodexHub:
         self.master_thread_id = "thread-jarvis-master-01"
         self.master_name = "Jarvis · 眼镜主控"
         self.master_cwd = "/Users/rjv/Projects"
+        self.active_turn_id: str | None = None
         self.asked: list[str] = []
+        self.asked_images: list[list[str]] = []
+        self.steered_images: list[tuple[str, list[str]]] = []
 
     async def ensure_master_thread(self) -> dict:
         return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
@@ -61,8 +64,29 @@ class FakeCodexHub:
     async def interrupt_master(self) -> bool:
         return True
 
-    async def ask_master(self, text: str, *, local_image_path=None, on_delta=None, on_activity=None) -> str:
+    async def steer_master_images(self, note: str, image_paths: list[str]) -> bool:
+        if not self.active_turn_id:
+            return False
+        self.steered_images.append((note, list(image_paths)))
+        return True
+
+    async def ask_master(
+        self,
+        text: str,
+        *,
+        local_image_path=None,
+        local_image_paths=None,
+        on_delta=None,
+        on_activity=None,
+    ) -> str:
         self.asked.append(text)
+        imgs: list[str] = []
+        for p in local_image_paths or []:
+            if p and p not in imgs:
+                imgs.append(p)
+        if local_image_path and local_image_path not in imgs:
+            imgs.append(local_image_path)
+        self.asked_images.append(imgs)
         if on_activity:
             await on_activity("正在调用工具")
         reply = "前端会话的单测已经全部通过。没有发现报错。"
@@ -422,6 +446,143 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertIn("31.2304", blocks[0].text)
 
         asyncio.run(call_phone_tool())
+
+    def test_async_visual_context_queue_and_video_clip_mcp(self) -> None:
+        import asyncio
+        import time
+        from unittest.mock import patch
+
+        import httpx
+        import mcp_glasses
+
+        speech = FakeSpeechEngine()
+        speech.final_text = "对比一下这几帧画面里有什么变化。"
+        codex = FakeCodexHub()
+        state = JarvisHubState(token="test-secret-token-1234567890", speech=speech, codex=codex)
+        app = create_app(state)
+        headers = {"Authorization": "Bearer test-secret-token-1234567890"}
+        fake_b64_1 = base64.b64encode(b"\xff\xd8\xff\xe0ASYNC_PHOTO_1\xff\xd9").decode("ascii")
+        fake_b64_2 = base64.b64encode(b"\xff\xd8\xff\xe0ASYNC_VID_F0\xff\xd9").decode("ascii")
+        fake_b64_3 = base64.b64encode(b"\xff\xd8\xff\xe0ASYNC_VID_F1\xff\xd9").decode("ascii")
+
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
+                ws.receive_json()  # welcome
+                ws.send_json({"type": "device.state", "glassesConnected": True, "battery": 90})
+
+                # 1. Queue 1 async photo + 1 async 2-frame video clip before/during speech
+                ws.send_json(
+                    {
+                        "type": "camera.context_queued",
+                        "kind": "photo",
+                        "captureId": "async-p1",
+                        "captureMode": "agentic_isp_burst_photo",
+                        "frames": [{"index": 0, "timeMs": 0, "width": 1080, "height": 1440, "jpegBase64": fake_b64_1}],
+                    }
+                )
+                ws.send_json(
+                    {
+                        "type": "camera.context_queued",
+                        "kind": "video",
+                        "captureId": "async-v1",
+                        "captureMode": "agentic_video_keyframes",
+                        "frames": [
+                            {"index": 0, "timeMs": 300, "width": 1200, "height": 1600, "jpegBase64": fake_b64_2},
+                            {"index": 1, "timeMs": 2800, "width": 1200, "height": 1600, "jpegBase64": fake_b64_3},
+                        ],
+                    }
+                )
+                for _ in range(30):
+                    if state.queued_visual_frame_count() == 3:
+                        break
+                    time.sleep(0.02)
+                st = client.get("/api/v1/status", headers=headers).json()
+                self.assertEqual(st["queuedVisualCount"], 3)
+
+                # Start & finish a voice turn: all 3 queued frames must attach automatically to Codex!
+                ws.send_json({"type": "button.toggle", "source": "glasses"})
+                while True:
+                    m = ws.receive_json()
+                    if m["type"] == "mic.start":
+                        turn_id = m["turnId"]
+                        break
+                ws.send_json({"type": "mic.started", "turnId": turn_id, "source": "glasses"})
+                ws.send_bytes((np.ones(1600, dtype="<i2") * 600).tobytes())
+                client.post("/api/v1/talk/toggle", headers=headers)
+
+                for _ in range(25):
+                    raw = ws.receive()
+                    if raw.get("bytes"):
+                        continue
+                    msg = json.loads(raw["text"])
+                    if msg["type"] == "state.sync" and msg["state"]["phase"] == "idle":
+                        break
+
+                self.assertEqual(len(codex.asked_images), 1)
+                self.assertEqual(len(codex.asked_images[0]), 3)
+                self.assertIn("短视频(2帧时间线关键帧)", codex.asked[0])
+                self.assertEqual(state.queued_visual_frame_count(), 0)
+
+                # 2. Hot-steer while Codex is actively thinking
+                state.phase = "thinking"
+                codex.active_turn_id = "turn-live-99"
+                ws.send_json(
+                    {
+                        "type": "camera.context_queued",
+                        "kind": "photo",
+                        "captureId": "steer-p2",
+                        "frames": [{"index": 0, "timeMs": 0, "width": 1080, "height": 1440, "jpegBase64": fake_b64_1}],
+                    }
+                )
+                for _ in range(30):
+                    if len(codex.steered_images) == 1:
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(len(codex.steered_images), 1)
+                self.assertEqual(len(codex.steered_images[0][1]), 1)
+                self.assertEqual(state.queued_visual_frame_count(), 0)
+
+        # 3. Test glasses_capture_video_clip MCP multi-image serialization
+        def mock_clip_handler(request: httpx.Request) -> httpx.Response:
+            body = json.loads(request.content.decode("utf-8"))
+            self.assertEqual(body["action"], "video_clip")
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "captureId": "clip-77",
+                    "captureMode": "agentic_video_keyframes",
+                    "frameCount": 2,
+                    "jpegBase64": fake_b64_2,
+                    "frames": [
+                        {"index": 0, "timeMs": 320, "width": 1200, "height": 1600, "jpegBase64": fake_b64_2},
+                        {"index": 1, "timeMs": 3600, "width": 1200, "height": 1600, "jpegBase64": fake_b64_3},
+                    ],
+                },
+            )
+
+        transport = httpx.MockTransport(mock_clip_handler)
+        orig_client = httpx.AsyncClient
+
+        def fake_client(*args, **kwargs):
+            kwargs["transport"] = transport
+            return orig_client(*args, **kwargs)
+
+        async def call_clip_tool() -> None:
+            with patch("mcp_glasses._headers", return_value={"Authorization": "Bearer test"}), patch(
+                "mcp_glasses.httpx.AsyncClient", side_effect=fake_client
+            ):
+                res = await mcp_glasses.mcp.call_tool("glasses_capture_video_clip", {"duration_sec": 4, "extract_frames": 2})
+                blocks = res.content if hasattr(res, "content") else list(res)
+                self.assertEqual(len(blocks), 3)
+                self.assertEqual(blocks[0].type, "text")
+                self.assertNotIn("jpegBase64", blocks[0].text)
+                self.assertEqual(blocks[1].type, "image")
+                self.assertEqual(blocks[2].type, "image")
+                self.assertEqual(blocks[1].data, fake_b64_2)
+                self.assertEqual(blocks[2].data, fake_b64_3)
+
+        asyncio.run(call_clip_tool())
 
 
 if __name__ == "__main__":

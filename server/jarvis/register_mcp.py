@@ -21,6 +21,7 @@ GLASSES_TOOLS = [
     "glasses_hud_close",
     "glasses_speak",
     "glasses_take_photo",
+    "glasses_capture_video_clip",
     "glasses_get_latest_photo",
     "glasses_get_hd_photo",
     "glasses_list_captures",

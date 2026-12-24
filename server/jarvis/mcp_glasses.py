@@ -80,11 +80,11 @@ async def glasses_speak(text: str) -> str:
 
 @mcp.tool()
 async def glasses_take_photo(high_res: bool = False) -> list[TextContent | ImageContent]:
-    """触发眼镜远程拍照（佩戴 Display 时优先通过虚拟手环触发原生 12MP ISP 硬件快门并经蓝牙秒传预览图，未佩戴时自动回退实时抓拍），返回当前视角图像与 captureId。"""
+    """纯后台无感触发眼镜异步实拍（不切出镜片当前 HUD 界面、不回退应用菜单、不打断蓝牙语音对话，~2s 经蓝牙回传 1080×1440 硬件 ISP 实拍图），返回当前第一视角图像与 captureId。若需 3024×4032 原图辨认极小文字可设 high_res=True。"""
     data = await _post_json(
         "/internal/glasses/camera",
         {"action": "snap", "highRes": high_res},
-        timeout=95.0 if high_res else 80.0,
+        timeout=95.0 if high_res else 45.0,
     )
     b64 = data.pop("jpegBase64", None)
     summary = json.dumps(data, ensure_ascii=False)
@@ -94,6 +94,33 @@ async def glasses_take_photo(high_res: bool = False) -> list[TextContent | Image
             Image(data=base64.b64decode(b64), format="jpeg").to_image_content(),
         ]
     return [TextContent(type="text", text=summary)]
+
+
+@mcp.tool()
+async def glasses_capture_video_clip(duration_sec: int = 4, extract_frames: int = 4) -> list[TextContent | ImageContent]:
+    """纯后台无感录制一段眼镜短视频（2~15 秒，不跳转镜片菜单、不打断当前 HUD 界面），自动抽取 1~6 张均匀分布的时间线高清关键帧返回给 AI，用于观察连续动作、环顾四周环境或多角度展示物体。"""
+    dur = max(2, min(int(duration_sec), 15))
+    n_frames = max(1, min(int(extract_frames), 6))
+    data = await _post_json(
+        "/internal/glasses/camera",
+        {"action": "video_clip", "durationSec": dur, "extractFrames": n_frames},
+        timeout=float(dur) + 55.0,
+    )
+    top_b64 = data.pop("jpegBase64", None)
+    frame_b64s: list[str] = []
+    if isinstance(data.get("frames"), list):
+        for frame in data["frames"]:
+            if isinstance(frame, dict):
+                fb = frame.pop("jpegBase64", None)
+                if fb:
+                    frame_b64s.append(fb)
+    if not frame_b64s and top_b64:
+        frame_b64s.append(top_b64)
+    summary = json.dumps(data, ensure_ascii=False)
+    blocks: list[TextContent | ImageContent] = [TextContent(type="text", text=summary)]
+    for fb in frame_b64s:
+        blocks.append(Image(data=base64.b64decode(fb), format="jpeg").to_image_content())
+    return blocks
 
 
 @mcp.tool()
@@ -321,15 +348,14 @@ async def glasses_band_open_camera() -> str:
 
 
 @mcp.tool()
-async def glasses_band_take_photo(high_res: bool = False, close_viewfinder: bool = True) -> list[TextContent | ImageContent]:
-    """通过软件虚拟手环触发眼镜原生 12MP ISP 硬件拍照快门（自动完成瞬时键值重映射 KEYCODE_CAPTURE_PHOTO / 取景器快门击发与映射恢复），无需建立慢速视频流即可经蓝牙秒级回传高锐度实拍照片。若需 3024×4032 原图辨认极小文字可设 high_res=True。"""
+async def glasses_band_take_photo(high_res: bool = False) -> list[TextContent | ImageContent]:
+    """通过虚拟手环与后台 ISP 通道无感异步拍一张第一视角照片（零菜单跳转、不打断镜片当前提词器/导航界面，经纯蓝牙秒级回传 1080×1440 高锐度硬件 ISP 图像）。若需 3024×4032 原图辨认极小文字可设 high_res=True。"""
     timeout_s = 95.0 if high_res else 35.0
     data = await _post_json(
         "/internal/glasses/band",
         {
             "action": "take_photo",
             "highRes": bool(high_res),
-            "closeViewfinder": bool(close_viewfinder),
             "_timeout": timeout_s,
         },
         timeout=timeout_s + 5.0,
