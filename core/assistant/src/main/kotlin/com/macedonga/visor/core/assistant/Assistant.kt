@@ -70,12 +70,11 @@ import org.json.JSONObject
 
 enum class AssistantPhase { OFF, WAITING, REGISTERING, LISTENING, THINKING, SPEAKING }
 
-/** Direct hardware wake-word ("Hey Meta" / Custom Wake Word) & temple-hold s0 audio tap for JarvisBridge. */
+/** Direct hardware wake-word ("Hey Meta" / Custom Wake Word) & temple-hold handover for JarvisBridge. */
 interface JarvisWakeInterceptor {
     val active: Boolean
-    fun onWakeStreamStart(interactionId: String, customWakePhrase: String?)
-    fun onWakePcm16k(interactionId: String, pcmBytes: ByteArray)
-    fun onWakeStreamEnd(interactionId: String, glassesTranscript: String, wakeWord: String, wakeWordOnly: Boolean)
+    fun onWakeDetected(interactionId: String, customWakePhrase: String?)
+    fun onWakeDismissedReady(interactionId: String, customWakePhrase: String?)
 }
 
 /** "Hey Meta" answered by this phone: svc15 registration on each link, then every turn answered with the user's model. */
@@ -588,96 +587,47 @@ class Assistant(
     @Volatile
     var jarvisWakeInterceptor: JarvisWakeInterceptor? = null
 
-    private class JarvisWakeCapture(
+    private class InterceptedWakeTurn(
         val link: Link,
-        val micInteraction: String,
-        val decoder: MicOpusDecoder,
-    ) {
-        private val pcmFrameBuf = ByteBuffer.allocate(1280).order(ByteOrder.LITTLE_ENDIAN)
-        @Volatile var streamEnded = false
-        @Volatile var endDispatched = false
-        @Volatile var endFallbackJob: Job? = null
+        val interactionId: String,
+        val headerSeen: CompletableDeferred<Unit> = CompletableDeferred(),
+        val settled: CompletableDeferred<Unit> = CompletableDeferred(),
+    )
 
-        @Synchronized
-        fun pushSamples(samples: ShortArray, emit: (ByteArray) -> Unit) {
-            for (s in samples) {
-                pcmFrameBuf.putShort(s)
-                if (!pcmFrameBuf.hasRemaining()) {
-                    val out = pcmFrameBuf.array().copyOf()
-                    pcmFrameBuf.clear()
-                    emit(out)
-                }
-            }
+    private val interceptedWakes = ConcurrentHashMap<String, InterceptedWakeTurn>()
+
+    /**
+     * Immediately and silently satisfy & close the glasses' native svc15 wake interaction (zero artificial 20ms delays)
+     * so Meta Ray-Ban Display's native "Hey Meta" SystemUI overlay vanishes in ~80ms instead of blocking the lens for 5s.
+     */
+    private suspend fun dismissNativeWakeOverlayNow(l: Link, interactionId: String) {
+        val m0 = l.m0 ?: return
+        val partner = interactionId in l.partnerTurns
+        val responseType = if (partner) MT_NET_EVENT else 0
+        if (!partner) {
+            val e71 = ThriftWriter().str(1, interactionId).done()
+            val e52 = ThriftWriter().str(1, "").i32(2, 0).str(4, "").bool(7, false).str(8, interactionId).done()
+            val e342 = ThriftWriter().str(1, interactionId).bool(2, false).str(3, REPLY_INTENT).bool(4, false).done()
+            sendNetEvent(l, m0, netEvent(EV_START_OF_USER_SPEECH, e71), MT_NET_EVENT)
+            sendNetEvent(l, m0, netEvent(EV_FINAL_TRANSCRIPTION, e52), responseType)
+            sendNetEvent(l, m0, netEvent(EV_ON_PHONE_UNDERSTANDING, e342), responseType)
         }
-
-        @Synchronized
-        fun flushRemaining(emit: (ByteArray) -> Unit) {
-            if (pcmFrameBuf.position() > 0) {
-                val out = pcmFrameBuf.array().copyOf(pcmFrameBuf.position())
-                pcmFrameBuf.clear()
-                emit(out)
-            }
+        val answer = netEvent(
+            EV_VOICE_ACTION_RESPONSE,
+            varm(interactionId, "", "", onGlasses = true, voiceId = glassesVoice(), card = false),
+        )
+        val complete = voiceComplete(interactionId, "", listen = false, card = null)
+        val events = when {
+            partner -> listOf(answer)
+            l.simplified -> listOf(answer, complete)
+            else -> listOf(complete, answer)
         }
-    }
-
-    @Volatile
-    private var jarvisWakeCapture: JarvisWakeCapture? = null
-
-    private fun finishJarvisWakeAudio(cap: JarvisWakeCapture) {
-        if (cap.streamEnded) return
-        cap.streamEnded = true
-        val interceptor = jarvisWakeInterceptor
-        runCatching {
-            cap.decoder.drain { samples, _ ->
-                if (interceptor != null) {
-                    cap.pushSamples(samples) { bytes -> interceptor.onWakePcm16k(cap.micInteraction, bytes) }
-                }
-            }
-            if (interceptor != null) {
-                cap.flushRemaining { bytes -> interceptor.onWakePcm16k(cap.micInteraction, bytes) }
-            }
+        for (ev in events) {
+            sendNetEvent(l, m0, ev)
         }
-        runCatching { cap.decoder.close() }
-    }
-
-    private fun completeJarvisWakeTurn(
-        cap: JarvisWakeCapture,
-        l: Link,
-        closeInteractionId: String,
-        glassesTranscript: String,
-        wakeWord: String,
-        wakeWordOnly: Boolean,
-    ) {
-        synchronized(cap) {
-            if (cap.endDispatched) return
-            cap.endDispatched = true
-        }
-        cap.endFallbackJob?.cancel()
-        finishJarvisWakeAudio(cap)
-        if (jarvisWakeCapture === cap) jarvisWakeCapture = null
-
-        if (closeInteractionId.isNotEmpty() && closeInteractionId !in l.closed) {
-            scope.launch {
-                runCatching {
-                    val m0 = l.m0 ?: return@runCatching
-                    if (l.sessionTurn && closeInteractionId !in l.partnerTurns) {
-                        val ans = netEvent(
-                            EV_VOICE_ACTION_RESPONSE,
-                            varm(closeInteractionId, "", "", onGlasses = true, voiceId = glassesVoice(), card = false),
-                        )
-                        sendNetEvent(l, m0, ans)
-                        l.mux.send(m0, answerAlive(System.nanoTime() / 1_000_000), messageType = MT_NET_EVENT)
-                    } else {
-                        speakOnGlasses(l, closeInteractionId, "", "", listen = false)
-                    }
-                    l.closed.add(closeInteractionId)
-                    setPhase(l, AssistantPhase.LISTENING)
-                }
-            }
-        } else {
-            setPhase(l, AssistantPhase.LISTENING)
-        }
-        jarvisWakeInterceptor?.onWakeStreamEnd(cap.micInteraction, glassesTranscript, wakeWord, wakeWordOnly)
+        l.mux.send(m0, answerAlive(System.nanoTime() / 1_000_000), messageType = MT_NET_EVENT)
+        l.closed.add(interactionId)
+        setPhase(l, AssistantPhase.LISTENING)
     }
 
     /** Keep svc15 registered so JarvisBridge can use Display's on-device MCP (ev311) and Bluetooth capture (ev73). */
@@ -815,11 +765,11 @@ class Assistant(
 
     /** The link went or is replaced: its partner sessions end and the ears for its microphone stop. */
     private fun dropLink() {
-        jarvisWakeCapture?.let { cap ->
-            cap.endFallbackJob?.cancel()
-            runCatching { cap.decoder.close() }
+        interceptedWakes.values.forEach {
+            it.headerSeen.complete(Unit)
+            it.settled.complete(Unit)
         }
-        jarvisWakeCapture = null
+        interceptedWakes.clear()
         link?.let { k -> k.partnerSessions.values.forEach(k::end) }
         ears?.stop()
         ears = null
@@ -921,56 +871,59 @@ class Assistant(
                     l.latestStream = stream
                 }
                 val interceptor = if (!liveAi.active) jarvisWakeInterceptor?.takeIf { it.active } else null
+                val intercepted = interceptedWakes[interaction]
                 if (liveAi.active) {
                     liveAi.onMicHeader(hex(payload))
-                } else if (interceptor != null && interaction.isNotEmpty()) {
-                    jarvisWakeCapture?.let { prev ->
-                        prev.endFallbackJob?.cancel()
-                        runCatching { prev.decoder.close() }
-                    }
+                } else if (intercepted != null) {
                     ears?.stop()
                     l.listening = interaction
                     l.claimed.add(interaction)
-                    l.currentPartner?.let { l.claimed.add(it.initialInteraction) }
-                    val decoder = runCatching { MicOpusDecoder(::say) }.getOrNull()
-                    if (decoder != null) {
-                        jarvisWakeCapture = JarvisWakeCapture(l, interaction, decoder)
-                        setPhase(l, AssistantPhase.LISTENING)
-                        say("Jarvis hands-free wake stream opened: $interaction")
-                        interceptor.onWakeStreamStart(interaction, customWakePhrase)
-                    } else {
-                        listen(l, interaction)
+                    intercepted.headerSeen.complete(Unit)
+                    if (!intercepted.settled.isCompleted) {
+                        scope.launch { runCatching { dismissNativeWakeOverlayNow(l, interaction) } }
                     }
+                } else if (interceptor != null && interaction.isNotEmpty() && !l.typedOf.containsKey(interaction)) {
+                    ears?.stop()
+                    l.listening = interaction
+                    l.claimed.add(interaction)
+                    val entry = InterceptedWakeTurn(l, interaction).apply { headerSeen.complete(Unit) }
+                    interceptedWakes[interaction] = entry
+                    interceptor.onWakeDetected(interaction, customWakePhrase)
+                    scope.launch {
+                        try {
+                            runCatching { dismissNativeWakeOverlayNow(l, interaction) }
+                            withTimeoutOrNull(140L) { entry.settled.await() }
+                        } finally {
+                            interceptedWakes.remove(interaction)
+                        }
+                        interceptor.onWakeDismissedReady(interaction, customWakePhrase)
+                    }
+                } else if (bridgeActive.value && interaction.isNotEmpty() && !l.typedOf.containsKey(interaction)) {
+                    // Jarvis owns the glasses: never fall back to Visor's legacy Meta AI responder.
+                    ears?.stop()
+                    l.claimed.add(interaction)
+                    scope.launch { runCatching { dismissNativeWakeOverlayNow(l, interaction) } }
                 } else {
                     listen(l, interaction)
                 }
             }
-            // The microphone: Live AI's, Jarvis hands-free wake's, or one turn's.
+            // The microphone: Live AI's, intercepted wake turn (ignored while overlay dismisses), or one turn's.
             MT_STREAM_AUDIO, 0 -> {
-                val cap = jarvisWakeCapture
                 if (liveAi.active) {
                     liveAi.onMic(payload)
-                } else if (cap != null && cap.link === l && !cap.streamEnded) {
-                    val interceptor = jarvisWakeInterceptor
-                    cap.decoder.decode(payload) { samples, _ ->
-                        if (interceptor != null) {
-                            cap.pushSamples(samples) { bytes -> interceptor.onWakePcm16k(cap.micInteraction, bytes) }
-                        }
-                    }
+                } else if (l.listening != null && interceptedWakes.containsKey(l.listening)) {
+                    Unit
                 } else {
                     ears?.hear(payload)
                 }
             }
             MT_STREAM_END -> {
-                l.listening?.let { l.partnerSessions[it] }?.microphoneEnded = true
+                val cur = l.listening
+                cur?.let { l.partnerSessions[it] }?.microphoneEnded = true
                 micEnded?.complete(Unit)
-                val cap = jarvisWakeCapture
-                if (cap != null && cap.link === l) {
-                    finishJarvisWakeAudio(cap)
-                    cap.endFallbackJob = scope.launch {
-                        delay(350)
-                        completeJarvisWakeTurn(cap, l, cap.micInteraction, glassesTranscript = "", wakeWord = "", wakeWordOnly = false)
-                    }
+                val intercepted = cur?.let { interceptedWakes[it] }
+                if (intercepted != null) {
+                    intercepted.settled.complete(Unit)
                 } else {
                     ears?.finish()
                 }
@@ -1044,12 +997,14 @@ class Assistant(
             }
             EV_REMOTE_INTERACTION_COMPLETE -> {
                 val fields = runCatching { Thrift.loads(event.body) }.getOrDefault(emptyMap())
-                fields[1].asText().takeIf { it.isNotEmpty() }?.let {
-                    val interaction = l.partnerInteraction(it)
+                fields[1].asText().takeIf { it.isNotEmpty() }?.let { rawId ->
+                    interceptedWakes[rawId]?.settled?.complete(Unit)
+                    val interaction = l.partnerInteraction(rawId)
+                    interceptedWakes[interaction]?.settled?.complete(Unit)
                     l.closed.add(interaction)
                     // A completed turn is closed, which with its answer lets the session take the next; a failed one ends it.
-                    l.partnerSession(it)?.let { session ->
-                        if (it == session.id || (interaction == session.interaction && fields[2] != REMOTE_SUCCESS)) l.end(session)
+                    l.partnerSession(rawId)?.let { session ->
+                        if (rawId == session.id || (interaction == session.interaction && fields[2] != REMOTE_SUCCESS)) l.end(session)
                     }
                 }
                 say("Remote interaction complete ${deep(fields)}")
@@ -1108,6 +1063,33 @@ class Assistant(
         if (fields[55] == true && id.isNotEmpty()) typed?.let { t ->
             l.typedOf[id] = t.id
             t.started.complete(Unit)
+        }
+        val interceptor = if (fields[55] != true) jarvisWakeInterceptor?.takeIf { it.active } else null
+        if (interceptor != null && id.isNotEmpty()) {
+            ears?.stop()
+            l.claimed.add(id)
+            val entry = InterceptedWakeTurn(l, id)
+            interceptedWakes[id] = entry
+            say("Jarvis intercepted wake interaction $id: dismissing Meta overlay at 0ms")
+            interceptor.onWakeDetected(id, customWakePhrase)
+            scope.launch {
+                try {
+                    // Fire 0ms immediate dismissal so SystemUI Meta overlay closes right away
+                    runCatching { dismissNativeWakeOverlayNow(l, id) }
+                    withTimeoutOrNull(150L) { entry.settled.await() }
+                } finally {
+                    interceptedWakes.remove(id)
+                }
+                interceptor.onWakeDismissedReady(id, customWakePhrase)
+            }
+            return
+        }
+        if (bridgeActive.value && fields[55] != true && id.isNotEmpty()) {
+            // Jarvis owns the glasses: silently kill any native Meta AI turn even when Mac is temporarily offline.
+            ears?.stop()
+            l.claimed.add(id)
+            scope.launch { runCatching { dismissNativeWakeOverlayNow(l, id) } }
+            return
         }
         say("Start interaction ${deep(fields)}")
         val serverAsrContext = fields[18].asStruct()
@@ -1169,10 +1151,9 @@ class Assistant(
         val id = f[1].asText().takeIf { it.isNotEmpty() } ?: return
         val interaction = l.partnerInteraction(id)
         l.closed.add(interaction)
-        val cap = jarvisWakeCapture?.takeIf { it.link === l && (id == it.micInteraction || interaction == it.micInteraction) }
-        if (cap != null) {
-            val words = f[2].asStruct()[3].asText().trim()
-            completeJarvisWakeTurn(cap, l, interaction, words, "", words.isEmpty() || isWakeWordOnly(words))
+        val intercepted = interceptedWakes[id] ?: interceptedWakes[interaction]
+        if (intercepted != null) {
+            intercepted.settled.complete(Unit)
             return
         }
         val partner = l.partnerSession(id) ?: l.currentPartner
@@ -1280,17 +1261,10 @@ class Assistant(
         if (l.m0 == null || l.s0 == null) return say("A question came before the assistant channels were up; dropped")
         val m = runCatching { Thrift.loads(body) }.getOrNull() ?: return say("An unreadable question, ${body.size} bytes ${hex(body)}")
         val interaction = l.partnerInteraction(m[1].asText())
-        val cap = jarvisWakeCapture?.takeIf { it.link === l }
-        if (cap != null) {
+        val intercepted = interceptedWakes[interaction] ?: l.listening?.let { interceptedWakes[it] }
+        if (intercepted != null) {
             l.claimed.add(interaction)
-            l.claimed.add(cap.micInteraction)
-            val transcript = m[2].asStruct()[1].asStruct()[1].asText().trim()
-            val woken = m[59].asStruct()[4].asText().trim()
-            val nlu = m[55].asStruct().ifEmpty { m[2].asStruct()[2].asStruct()[2].asStruct() }
-            val intent = m[23].asText().ifEmpty { nlu[1].asText() }
-            val wakeOnly = intent == "IN:WAKE_WORD" || (transcript.isNotEmpty() && isWakeWordOnly(transcript))
-            say("Jarvis wake turn fulfilled ($interaction, woken=\"$woken\", intent=$intent, wakeOnly=$wakeOnly)")
-            completeJarvisWakeTurn(cap, l, interaction, transcript, woken, wakeOnly)
+            intercepted.settled.complete(Unit)
             return
         }
         val partner = l.partnerSession(interaction) ?: l.currentPartner

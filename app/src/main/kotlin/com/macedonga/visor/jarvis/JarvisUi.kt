@@ -116,11 +116,11 @@ fun JarvisHomeCard(
 
         val wakeHint = when {
             !cfg.handsFreeWake -> "支持锁屏与手动点击开麦"
-            st.customWakePhrase.isNotBlank() -> "免掏手机：喊「${st.customWakePhrase} / Hey Meta」或长按右镜腿直接说话"
-            else -> "免掏手机：喊「Hey Meta」或长按右镜腿直接说话，说完自动提交"
+            st.customWakePhrase.isNotBlank() -> "免掏手机：直接喊「${st.customWakePhrase}」或长按右镜腿说话（原生 Hey Meta 已移除）"
+            else -> "免掏手机：点击下方录入「Hey Jarvis」唤醒词，或长按右镜腿直接说话"
         }
         val statusLine = when {
-            !cfg.configured -> "尚未配置 Mac 服务地址与令牌（前往 设置 → Meta AI 配置）"
+            !cfg.configured -> "尚未配置 Mac 服务地址与令牌（前往 Jarvis 设置配置）"
             !st.connected -> "未连接 Mac 上的 jarvisd（${cfg.serverUrl}）" + if (st.lastError.isNotBlank()) " · ${st.lastError}" else ""
             !glassesReady && !cfg.preferPhoneMic -> "Mac 已连接 · 等待眼镜蓝牙就绪"
             st.phase == JarvisPhase.RECORDING -> "正在听（免掏手机唤醒说完停顿 ~1.6 秒即自动发送，长口述已续接 ${st.rolloverCount} 次）"
@@ -332,8 +332,16 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
                 ValueRow(
                     title = "眼镜离线自定义唤醒词",
                     value = st.customWakePhrase.ifBlank { "点击录入 Hey Jarvis" },
-                    sub = "由眼镜低功耗离线芯片监听（录制 3 遍「嘿 贾维斯 / Hey Jarvis」，同时兼容 Hey Meta 与长按右镜腿）",
+                    sub = "由眼镜低功耗离线芯片监听（录制 3 遍「嘿 贾维斯 / Hey Jarvis」，录入后自动关闭原生 Hey Meta）",
                     onClick = onOpenWakeWord,
+                )
+            }) else null,
+            if (cfg.enabled && cfg.handsFreeWake) ({
+                ToggleRow(
+                    title = "禁用原生 Hey Meta 唤醒与提示音",
+                    on = cfg.disableNativeHeyMeta,
+                    onChange = { on -> bridge.updateConfig { it.copy(disableNativeHeyMeta = on) } },
+                    sub = "默认开启：关闭眼镜原生 Hey Meta 唤醒词与原生叮咚提示音，仅保留自定义 Hey Jarvis 与长按镜腿",
                 )
             }) else null,
             if (cfg.enabled) ({

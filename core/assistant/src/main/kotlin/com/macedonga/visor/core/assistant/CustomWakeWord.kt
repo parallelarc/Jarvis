@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import com.macedonga.visor.core.protocol.ThriftWriter
@@ -162,6 +163,7 @@ class CustomWakeWord internal constructor(
         }
 
         streamChannel = ch
+        var startupRetries = 0
         try {
             while (true) {
                 currentCoroutineContext().ensureActive()
@@ -172,18 +174,26 @@ class CustomWakeWord internal constructor(
                 check(capture(true, request)) { "MIC_REQUEST_FAILED" }
 
                 var segmentPackets = 0
-                var firstPacketWaitMs = 4_500L
+                var firstPacketWaitMs = if (!notifiedStart) 950L else 2_500L
+                var retryOpening = false
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     val ev = withTimeoutOrNull(if (segmentPackets == 0) firstPacketWaitMs else 3_000L) { ch.receive() }
                     if (ev == null) {
-                        if (!notifiedStart) error("MIC_TIMEOUT")
+                        if (!notifiedStart) {
+                            if (startupRetries < 3) {
+                                startupRetries++
+                                retryOpening = true
+                                break
+                            }
+                            error("MIC_TIMEOUT")
+                        }
                         // Mid-utterance stream stall: cleanly roll over to a fresh 60s take
                         break
                     }
                     val (type, data) = ev
                     when (type) {
-                        MT_ENROLLMENT_HEADER -> firstPacketWaitMs = 4_500L
+                        MT_ENROLLMENT_HEADER -> firstPacketWaitMs = 1_800L
                         MT_STREAMER_DATA -> {
                             for (pkt in packetsOf(data)) {
                                 if (pkt.isEmpty()) continue
@@ -210,11 +220,15 @@ class CustomWakeWord internal constructor(
                 }
 
                 withContext(NonCancellable) {
-                    runCatching { withTimeoutOrNull(600) { capture(false, request) } }
-                    runCatching { withTimeoutOrNull(600) { end(session) } }
+                    runCatching { withTimeoutOrNull(450) { capture(false, request) } }
+                    runCatching { withTimeoutOrNull(450) { end(session) } }
                 }
                 activeSession = null
                 activeRequest = null
+                if (retryOpening) {
+                    delay(75L)
+                    continue
+                }
                 segment++
                 onRollover(segment)
             }

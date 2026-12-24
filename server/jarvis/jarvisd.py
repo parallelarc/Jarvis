@@ -49,13 +49,28 @@ TOKEN_FILE = SECRETS_DIR / "jarvis.token"
 PHOTO_CACHE_DIR = Path(tempfile.gettempdir()) / "jarvis-photos"
 PORT = int(os.getenv("JARVIS_PORT", "18768"))
 
-_FAST_PREFIX_RE = re.compile(r"^(?:嗨|喂|你好|哈喽|贾维斯|jarvis|请|麻烦|帮我|给我|替我|现在|马上|立刻)+", re.IGNORECASE)
-_FAST_SUFFIX_RE = re.compile(r"(?:吧|呢|啊|呀|呗|哈|哦|喔|好吗|可以吗|行吗)+$")
+_FAST_PREFIX_RE = re.compile(
+    r"^(?:嗨|嘿|喂|你好|哈喽|贾维斯|jarvis|hey|hi|ok|okay|请|请问|麻烦|劳驾|能不能|能|可以不可以|可不可以|可以|能否|帮我|帮忙|帮|给我|替我|现在|马上|立刻|快)+",
+    re.IGNORECASE,
+)
+_FAST_SUFFIX_RE = re.compile(r"(?:吧|呢|啊|呀|呗|哈|哦|喔|嘛|吗|好吗|好不好|可以吗|行吗|行不行|一下)+$")
 _PUNCT_RE = re.compile(r"[\s，。！？,.!?、；;：:“”\"'（）()]+")
 _ANSWER_ASKS_QUESTION_RE = re.compile(r"[?？][\s\"'”’）)]*$")
 
 _PURE_PHOTO_CMDS = {
-    "拍照", "拍张照", "拍一张照", "拍张照片", "拍一张照片", "拍个照", "拍个照片", "咔嚓一张", "来张照片",
+    "拍照",
+    "拍张照",
+    "拍一张照",
+    "拍张照片",
+    "拍一张照片",
+    "拍个照",
+    "拍个照片",
+    "拍一下照",
+    "拍一下照片",
+    "拍下照",
+    "拍下照片",
+    "咔嚓一张",
+    "来张照片",
 }
 _PURE_VIDEO_START_CMDS = {
     "开始录像", "开始录视频", "开始拍视频", "录段视频", "录一段视频", "录个视频", "拍段视频", "拍一段视频", "拍个视频", "录像",
@@ -87,6 +102,44 @@ _LOOK_AT_VIEW_RE = re.compile(
     r"(?:(?:看看|看下|看一看|瞧瞧|读一下|读下|认一下|识别|翻译).{0,8}(?:前面|面前|眼前|手里|手上|桌上|屏幕上|纸上|黑板上|这个|这张)"
     r"|(?:前面|面前|眼前|我手里|我手上)有什么)"
 )
+
+
+def image_min_side(path: str | Path) -> int:
+    """Fast pure-Python JPEG header parser returning `min(width, height)` (or 0 if unreadable/non-JPEG)."""
+    try:
+        data = Path(path).read_bytes()
+    except Exception:
+        return 0
+    n = len(data)
+    if n < 12 or data[0] != 0xFF or data[1] != 0xD8:
+        return 0
+    i = 2
+    sof_markers = {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}
+    while i < n:
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        while i < n and data[i] == 0xFF:
+            i += 1
+        if i >= n:
+            break
+        marker = data[i]
+        i += 1
+        if marker == 0xD9 or marker == 0xDA:
+            break
+        if marker == 0xD8 or 0xD0 <= marker <= 0xD7:
+            continue
+        if i + 2 > n:
+            break
+        seg_len = (data[i] << 8) | data[i + 1]
+        if seg_len < 2 or i + seg_len > n:
+            break
+        if marker in sof_markers and seg_len >= 7:
+            h = (data[i + 3] << 8) | data[i + 4]
+            w = (data[i + 5] << 8) | data[i + 6]
+            return min(w, h) if (w > 0 and h > 0) else 0
+        i += seg_len
+    return 0
 
 
 def classify_fast_hardware_command(transcript: str) -> str | None:
@@ -152,12 +205,19 @@ def needs_visual_precapture(transcript: str) -> bool:
     return bool(_TAKE_PHOTO_INTENT_RE.search(clean) or _LOOK_AT_VIEW_RE.search(clean))
 
 
-def detect_mac_endpoints(port: int = PORT) -> dict[str, Any]:
-    """Discover Mac LAN IPv4 and Tailscale 100.x.y.z IPv4 for Wi-Fi and 5G roaming."""
+_ENDPOINT_CACHE: dict[int, tuple[float, dict[str, Any]]] = {}
+
+
+def detect_mac_endpoints(port: int = PORT, *, ttl_sec: float = 30.0) -> dict[str, Any]:
+    """Discover Mac LAN IPv4 and Tailscale 100.x.y.z IPv4 with 30s TTL cache so `snapshot()` never blocks the event loop."""
+    now = time.monotonic()
+    cached = _ENDPOINT_CACHE.get(port)
+    if cached is not None and (now - cached[0]) < ttl_sec:
+        return dict(cached[1])
     lan_ip = ""
     for iface in ("en0", "en1"):
         with contextlib.suppress(Exception):
-            out = subprocess.check_output(["ipconfig", "getifaddr", iface], text=True, timeout=1.5).strip()
+            out = subprocess.check_output(["ipconfig", "getifaddr", iface], text=True, timeout=0.35).strip()
             if out:
                 lan_ip = out
                 break
@@ -170,11 +230,11 @@ def detect_mac_endpoints(port: int = PORT) -> dict[str, Any]:
     ):
         if Path(bin_path).is_file():
             with contextlib.suppress(Exception):
-                out = subprocess.check_output([bin_path, "ip", "-4"], text=True, stderr=subprocess.DEVNULL, timeout=1.5).strip()
+                out = subprocess.check_output([bin_path, "ip", "-4"], text=True, stderr=subprocess.DEVNULL, timeout=0.35).strip()
                 if out:
                     ts_ip = out.splitlines()[0].strip()
                     break
-    return {
+    result = {
         "port": port,
         "macLanIp": lan_ip or "127.0.0.1",
         "macTailscaleIp": ts_ip or None,
@@ -182,6 +242,8 @@ def detect_mac_endpoints(port: int = PORT) -> dict[str, Any]:
         "tailscaleUrl": f"http://{ts_ip}:{port}" if ts_ip else None,
         "usbUrl": f"http://127.0.0.1:{port}",
     }
+    _ENDPOINT_CACHE[port] = (now, result)
+    return dict(result)
 
 
 def load_or_create_token(path: Path = TOKEN_FILE) -> str:
@@ -419,6 +481,43 @@ class JarvisHubState:
         self.last_hud_push = time.monotonic()
         return self.snapshot()
 
+    async def prepare_hardware_wake_turn(
+        self,
+        interaction_id: str,
+        turn_id: str = "",
+        custom_wake_phrase: str = "",
+    ) -> dict[str, Any]:
+        """Prepare a hands-free hardware wake turn while Android dismisses Meta's overlay and opens the continuous mic.
+
+        Crucially, this stays in `phase = "starting"` and NEVER displays "请直接说话" until `mic.started` confirms
+        real 16 kHz audio packets are flowing, eliminating any dead-mic speech loss window.
+        """
+        self.awaiting_followup_for_turn = ""
+        if self.phase in ("speaking", "thinking"):
+            await self.interrupt_current()
+        elif self.phase in ("starting", "recording"):
+            old_tid = self.turn_id
+            self.speech_turn = None
+            await self.send_json("mic.cancel", turnId=old_tid)
+
+        clean_tid = (turn_id or interaction_id.replace("-", "") or secrets.token_hex(4))[:8]
+        self.turn_id = clean_tid
+        self.turn_source = "glasses"
+        self.turn_hands_free = True
+        self.turn_auto_endpoint = True
+        self.turn_no_speech_timeout = 8.5
+        self.turn_custom_wake_phrase = (custom_wake_phrase or str(self.device.get("customWakePhrase") or "")).strip()
+        self.auto_endpoint_triggered = False
+        self.phase = "starting"
+        self.last_error = ""
+        self.mic_error = ""
+        self.rollover_count = 0
+        self.speech_turn = self.speech.new_turn()
+        self.mic_ready_event = None
+        res = self.snapshot()
+        await self.send_json("state.sync", state=res)
+        return res
+
     async def start_hardware_wake_turn(self, interaction_id: str, custom_wake_phrase: str = "") -> dict[str, Any]:
         """Begin ingesting a direct on-glasses hardware wake-word / right-temple-hold s0 PCM stream."""
         self.awaiting_followup_for_turn = ""
@@ -645,6 +744,16 @@ class JarvisHubState:
                 await self.send_json("tts.end", turnId=turn_id)
         return first_audio_ms
 
+    async def _speak_ack_while_capturing(self, turn_id: str, cue: str = "好，我看一下。") -> None:
+        """Play a brief ~0.8s acknowledgement over A2DP concurrently while a 12MP HD photo imports, restoring `thinking` afterwards."""
+        if self.bridge_ws is None or self.tts_cancel.is_set() or self.turn_id != turn_id:
+            return
+        ack_tid = f"{turn_id}-ack"
+        with contextlib.suppress(Exception):
+            await self._speak_direct(ack_tid, cue)
+        if self.turn_id == turn_id and not self.tts_cancel.is_set():
+            self.phase = "thinking"
+
     async def _snap_and_cache_photo(self, high_res: bool = False, *, for_ai_context: bool = True) -> dict[str, Any]:
         res = await self.call_bridge_rpc(
             "camera.snap",
@@ -868,12 +977,33 @@ class JarvisHubState:
             await self.send_json("state.sync", state=self.snapshot())
             desc_parts: list[str] = []
             cids: list[str] = []
+            spoke_upgrade_ack = False
             for item in queued_items:
-                if item.get("captureId"):
-                    cids.append(str(item["captureId"]))
-                paths = item.get("savedPaths") or []
+                cid = str(item.get("captureId") or "")
+                if cid:
+                    cids.append(cid)
+                paths = list(item.get("savedPaths") or [])
+                if item.get("kind") != "video" and cid and self.bridge_ws is not None and paths:
+                    min_dim = image_min_side(paths[0])
+                    if 0 < min_dim < 480:
+                        with contextlib.suppress(Exception):
+                            await self.push_hud("◐ 正在同步高清原图…")
+                            t_up = time.monotonic()
+                            tasks: list[Any] = [
+                                self.call_bridge_rpc("camera.fetch_hd", timeout=60.0, captureId=cid),
+                            ]
+                            if not spoke_upgrade_ack:
+                                spoke_upgrade_ack = True
+                                tasks.append(self._speak_ack_while_capturing(turn_id))
+                            results = await asyncio.gather(*tasks, return_exceptions=True)
+                            precapture_ms += int((time.monotonic() - t_up) * 1000)
+                            hd_ev = results[0] if results and isinstance(results[0], dict) else {}
+                            if hd_ev.get("ok") and hd_ev.get("jpegBase64"):
+                                persisted_hd = self._persist_photo_result(hd_ev, default_suffix="hd")
+                                if persisted_hd.get("savedPath"):
+                                    paths = [str(persisted_hd["savedPath"])]
                 desc_parts.append(
-                    f"短视频({len(paths)}帧时间线关键帧)" if item.get("kind") == "video" else "实拍照"
+                    f"短视频({len(paths)}帧时间线关键帧)" if item.get("kind") == "video" else "高清实拍照"
                 )
                 for sp in paths:
                     if sp and sp not in local_image_paths:
@@ -881,15 +1011,18 @@ class JarvisHubState:
             if local_image_paths:
                 prompt_for_codex = (
                     f"{transcript}\n\n"
-                    f"[用户在对话过程中通过手环/眼镜纯后台异步拍摄并附上了 {len(local_image_paths)} 帧第一视角画面"
+                    f"[用户在对话过程中通过手环/眼镜纯后台异步拍摄并附上了 {len(local_image_paths)} 帧第一视角高清画面"
                     f"（包含：{'、'.join(desc_parts)}；captureIds={','.join(cids)}）。"
                     "请直接结合所附画面回答，无需再次调用拍照工具；仅当需要 1200 万像素超清原图辨认极小文字时才调用 glasses_get_hd_photo。]"
                 )
 
         # 0ms Instant Attach: if user refers to the photo they just took / phone latest image, OR pressed physical shutter <45s ago!
         pushed = self.latest_pushed_photo
+        pushed_disk_min = image_min_side(pushed.get("savedPath", "")) if pushed is not None else 0
         pushed_min_side = (
-            min(int(pushed.get("width") or 0), int(pushed.get("height") or 0)) if pushed is not None else 0
+            pushed_disk_min
+            if pushed_disk_min > 0
+            else (min(int(pushed.get("width") or 0), int(pushed.get("height") or 0)) if pushed is not None else 0)
         )
         pushed_is_hd_enough = pushed_min_side >= 480
         fresh_button_shot = (
@@ -914,7 +1047,14 @@ class JarvisHubState:
                     need_pull_hd = want_hd or (fresh_button_shot and not pushed_is_hd_enough)
                     if need_pull_hd:
                         await self.push_hud("◐ 正在同步高清实拍图…")
-                    latest = await self._fetch_latest_phone_photo(high_res=need_pull_hd)
+                        results = await asyncio.gather(
+                            self._fetch_latest_phone_photo(high_res=True),
+                            self._speak_ack_while_capturing(turn_id),
+                            return_exceptions=True,
+                        )
+                        latest = results[0] if isinstance(results[0], dict) else {}
+                    else:
+                        latest = await self._fetch_latest_phone_photo(high_res=False)
                     precapture_ms = int((time.monotonic() - t_snap) * 1000)
                     if latest.get("ok") and latest.get("savedPath"):
                         local_image_paths.append(str(latest["savedPath"]))
@@ -926,6 +1066,7 @@ class JarvisHubState:
                             "请直接基于附图回答；仅当需要更高分辨率辨认极小字时再调用 glasses_get_latest_photo(high_res=True) 或 glasses_get_hd_photo。]"
                         )
         elif not local_image_paths and self.bridge_ws is not None and needs_visual_precapture(transcript):
+            want_hd = needs_hd_photo_detail(transcript)
             if fresh_button_shot and pushed is not None and pushed_is_hd_enough and not _EXPLICIT_RESNAP_RE.search(transcript):
                 local_image_paths.append(str(pushed["savedPath"]))
                 cid = pushed.get("captureId", "")
@@ -937,12 +1078,18 @@ class JarvisHubState:
             else:
                 t_snap = time.monotonic()
                 with contextlib.suppress(Exception):
-                    snap = await self._snap_and_cache_photo(high_res=False, for_ai_context=True)
+                    await self.push_hud("◐ 正在拍摄高清画面\n同步原图中…")
+                    results = await asyncio.gather(
+                        self._snap_and_cache_photo(high_res=want_hd, for_ai_context=True),
+                        self._speak_ack_while_capturing(turn_id),
+                        return_exceptions=True,
+                    )
+                    snap = results[0] if isinstance(results[0], dict) else {}
                     precapture_ms = int((time.monotonic() - t_snap) * 1000)
                     if snap.get("ok") and snap.get("savedPath"):
                         local_image_paths.append(str(snap["savedPath"]))
                         cid = snap.get("captureId", "")
-                        await self.push_hud("◐ 已抓拍高清画面\nJarvis 正在看图…")
+                        await self.push_hud("◐ 已获取高清画面\nJarvis 正在看图…")
                         prompt_for_codex = (
                             f"{transcript}\n\n"
                             f"[系统自动抓拍已完成：当前视角高清照片已直接附在本消息中（captureId={cid}）。"
@@ -1412,7 +1559,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                 )
                 res = state._persist_photo_result(res, default_suffix="hd")
             else:
-                res = await state._snap_and_cache_photo(high_res=bool(body.get("highRes", False)))
+                res = await state._snap_and_cache_photo(high_res=bool(body.get("highRes", False)), for_ai_context=True)
             return JSONResponse(res)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
@@ -1519,6 +1666,12 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                             state.device[k] = ev[k]
                     state.device["phoneConnected"] = True
                     state.device["updatedAt"] = time.time()
+                elif kind == "wake.detected":
+                    await state.prepare_hardware_wake_turn(
+                        str(ev.get("interactionId") or ""),
+                        turn_id=str(ev.get("turnId") or ""),
+                        custom_wake_phrase=str(ev.get("customWakePhrase") or ""),
+                    )
                 elif kind == "wake.start":
                     await state.start_hardware_wake_turn(
                         str(ev.get("interactionId") or ""),
@@ -1589,9 +1742,13 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                         asyncio.create_task(_open_followup())
                 elif kind == "mic.started":
                     if ev.get("turnId") == state.turn_id:
+                        was_wake_handover = state.phase == "starting" and state.mic_ready_event is None
                         state.phase = "recording"
+                        state.last_hud_push = time.monotonic()
                         if state.mic_ready_event:
                             state.mic_ready_event.set()
+                        if was_wake_handover:
+                            await state.send_json("state.sync", state=state.snapshot())
                 elif kind == "mic.rollover":
                     state.rollover_count = int(ev.get("segment", state.rollover_count + 1))
                     if state.speech_turn is not None:

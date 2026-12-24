@@ -229,7 +229,7 @@ class _WarmEdgeSocket:
 
     @property
     def usable(self) -> bool:
-        return not self.ws.closed and (time.monotonic() - self.last_used) < 68.0
+        return not self.ws.closed and (time.monotonic() - self.last_used) < 14.0
 
     async def close(self) -> None:
         try:
@@ -357,18 +357,22 @@ class NeuralVoice:
                         pass
         raise ConnectionError(f"Neural TTS connect failed: {last_err}")
 
-    async def _acquire_socket(self) -> tuple[_WarmEdgeSocket, bool]:
+    async def _acquire_socket(self, *, force_fresh: bool = False) -> tuple[_WarmEdgeSocket, bool]:
         """Return `(socket, was_pooled)`."""
         assert self._pool_lock is not None
         stale: list[_WarmEdgeSocket] = []
         chosen: _WarmEdgeSocket | None = None
         async with self._pool_lock:
-            while self._pool:
-                cand = self._pool.pop(0)
-                if cand.usable:
-                    chosen = cand
-                    break
-                stale.append(cand)
+            if force_fresh:
+                stale.extend(self._pool)
+                self._pool = []
+            else:
+                while self._pool:
+                    cand = self._pool.pop(0)
+                    if cand.usable:
+                        chosen = cand
+                        break
+                    stale.append(cand)
         for s in stale:
             asyncio.create_task(s.close())
         if chosen is not None:
@@ -448,7 +452,7 @@ class NeuralVoice:
         for attempt in range(2):
             if cancelled.is_set():
                 raise InterruptedError
-            sock, was_pooled = await self._acquire_socket()
+            sock, was_pooled = await self._acquire_socket(force_fresh=(attempt > 0))
             emitted_any = False
             try:
                 emitted_any = await self._stream_on_socket(sock, text, spec, emit, cancelled)

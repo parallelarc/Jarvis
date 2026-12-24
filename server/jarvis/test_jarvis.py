@@ -12,6 +12,7 @@ from jarvisd import (
     JarvisHubState,
     classify_fast_hardware_command,
     create_app,
+    image_min_side,
     needs_hd_photo_detail,
     needs_latest_photo_attach,
     needs_visual_precapture,
@@ -833,6 +834,81 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertTrue(bool(promoted_tid))
                 self.assertEqual(state.phase, "recording")
                 self.assertEqual(state.turn_id, promoted_tid)
+
+    def test_wake_detected_zero_dead_mic_and_polite_photo_hd_guard(self) -> None:
+        # 1. Polite natural Chinese photo commands hit fast:photo instead of sending 240x320 to Codex
+        self.assertEqual(classify_fast_hardware_command("能帮我拍张照吗"), "photo")
+        self.assertEqual(classify_fast_hardware_command("Jarvis，帮我拍张照"), "photo")
+        self.assertEqual(classify_fast_hardware_command("可以帮我拍一张照片吗？"), "photo")
+        self.assertEqual(classify_fast_hardware_command("贾维斯拍一下照"), "photo")
+        # Visual understanding questions still route to Codex with HD precapture
+        self.assertIsNone(classify_fast_hardware_command("帮我拍张照看看屏幕上的字"))
+        self.assertTrue(needs_visual_precapture("帮我拍张照看看屏幕上的字"))
+
+        # 2. Pure-Python SOF0 JPEG header parser accurately distinguishes 240x320 thumbnails from 1920x2560 HD images
+        import tempfile
+        from pathlib import Path
+
+        def _fake_sof0_jpeg(w: int, h: int) -> bytes:
+            sof0 = bytes([0xFF, 0xC0, 0x00, 0x0B, 0x08, (h >> 8) & 0xFF, h & 0xFF, (w >> 8) & 0xFF, w & 0xFF, 0x01, 0x01, 0x11, 0x00])
+            return b"\xff\xd8" + sof0 + b"\xff\xd9"
+
+        with tempfile.TemporaryDirectory() as td:
+            p_thumb = Path(td) / "thumb.jpg"
+            p_hd = Path(td) / "hd.jpg"
+            p_thumb.write_bytes(_fake_sof0_jpeg(240, 320))
+            p_hd.write_bytes(_fake_sof0_jpeg(1920, 2560))
+            self.assertEqual(image_min_side(p_thumb), 240)
+            self.assertEqual(image_min_side(p_hd), 1920)
+
+        # 3. wake.detected stays in `starting` with ZERO premature "请直接说话" HUD until `mic.started` arrives!
+        speech = FakeSpeechEngine()
+        codex = FakeCodexHub()
+        state = JarvisHubState(token="test-secret-token-1234567890", speech=speech, codex=codex)
+        app = create_app(state)
+
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
+                ws.receive_json()  # welcome
+                ws.send_json({"type": "device.state", "glassesConnected": True, "customWakePhrase": "Hey Jarvis"})
+
+                ws.send_json(
+                    {
+                        "type": "wake.detected",
+                        "interactionId": "29850d12-f920-4f90-88a9-c521240a057f",
+                        "turnId": "29850d12",
+                        "customWakePhrase": "Hey Jarvis",
+                    }
+                )
+                sync_msg = ws.receive_json()
+                self.assertEqual(sync_msg["type"], "state.sync")
+                self.assertEqual(sync_msg["state"]["phase"], "starting")
+                self.assertEqual(sync_msg["state"]["turnId"], "29850d12")
+
+                # Once Android dismisses Meta overlay and confirms mic is live (`mic.started`), phase enters `recording`
+                ws.send_json({"type": "mic.started", "turnId": "29850d12", "source": "glasses"})
+                rec_sync = ws.receive_json()
+                self.assertEqual(rec_sync["type"], "state.sync")
+                self.assertEqual(rec_sync["state"]["phase"], "recording")
+
+                # Speak command + 1.7s silence -> Smart VAD auto-submits cleanly
+                speech.partial_text = "现在几点了"
+                speech.final_text = "现在几点了"
+                ws.send_bytes((np.ones(6400, dtype="<i2") * 1800).tobytes())
+                ws.send_bytes(np.zeros(27_200, dtype="<i2").tobytes())
+
+                got_stop = False
+                for _ in range(35):
+                    raw = ws.receive()
+                    if raw.get("bytes"):
+                        continue
+                    msg = json.loads(raw["text"])
+                    if msg["type"] == "mic.stop":
+                        got_stop = True
+                    if got_stop and msg["type"] == "state.sync" and msg["state"]["phase"] == "idle":
+                        break
+                self.assertTrue(got_stop)
+                self.assertEqual(codex.asked[-1], "现在几点了")
 
 
 if __name__ == "__main__":

@@ -248,7 +248,7 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                                 homeReturn.toTop = true
                                 backStack.add(LiveKey)
                             },
-                            onMetaAi = { backStack.add(MetaAiKey) },
+                            onMetaAi = { backStack.add(AssistantSettingsKey) },
                             onSettings = { backStack.add(SettingsKey) },
                             onOpenWakeWord = { backStack.add(WakeWordKey) },
                             onDisplayTool = { tool ->

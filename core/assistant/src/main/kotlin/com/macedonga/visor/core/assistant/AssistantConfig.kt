@@ -9,7 +9,7 @@ import org.json.JSONObject
 
 /** How the assistant answers. The key stays in this app's private storage. */
 data class AssistantConfig(
-    val enabled: Boolean = true,
+    val enabled: Boolean = false,
     val provider: Provider = Provider.CLAUDE,
     val apiKey: String = "",
     val model: String = "",

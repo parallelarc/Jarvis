@@ -49,7 +49,7 @@ class Pins @Inject constructor(@ApplicationContext context: Context) {
 
     companion object {
         private const val KEY = "ids"
-        val DEFAULT = listOf("g:sg_do_not_disturb", "g:wakeword_enabled", "v:notifications", "g:battery_saver_mode_enabled", "g:wear_detection_enabled")
+        val DEFAULT = listOf("g:sg_do_not_disturb", "v:notifications", "g:battery_saver_mode_enabled", "g:wear_detection_enabled")
 
         fun glasses(key: String) = "g:$key"
         fun visor(id: String) = "v:$id"

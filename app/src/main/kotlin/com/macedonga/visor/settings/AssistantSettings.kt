@@ -259,24 +259,28 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
     val scope = rememberCoroutineScope()
     val phoneSpeaks = phoneSpeaksVoice(voice, sessionVoices) || config.speechLanguage.isNotEmpty()
     val known = model.settings.specs.keys
+    val jarvisCfg by model.jarvis.config.collectAsStateWithLifecycle()
 
-    SettingsPage(stringResource(R.string.topic_meta_ai)) {
-        item(key = "main") {
-            Rows(
-                { VisorToggleRow(model.toggles.byId("assistant")!!, sub = phase.words()) },
-                if (!hearing) row {
-                    RowFrame(stringResource(R.string.access_mic), onClick = null) {
-                        ActionPill(stringResource(R.string.allow), { askHearing.launch(Manifest.permission.RECORD_AUDIO) }, modifier = Modifier.padding(start = 12.dp))
-                    }
-                } else null,
-                if (needsLan) row {
-                    RowFrame(stringResource(R.string.mcp_local_network), onClick = null) {
-                        ActionPill(stringResource(R.string.allow), { if (Build.VERSION.SDK_INT >= 37) askLan.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }, modifier = Modifier.padding(start = 12.dp))
-                    }
-                } else null,
-            )
+    SettingsPage(if (jarvisCfg.enabled) "Jarvis 语音助手" else stringResource(R.string.topic_meta_ai)) {
+        if (!jarvisCfg.enabled || !hearing || needsLan) {
+            item(key = "main") {
+                Rows(
+                    if (!jarvisCfg.enabled) ({ VisorToggleRow(model.toggles.byId("assistant")!!, sub = phase.words()) }) else null,
+                    if (!hearing) row {
+                        RowFrame(stringResource(R.string.access_mic), onClick = null) {
+                            ActionPill(stringResource(R.string.allow), { askHearing.launch(Manifest.permission.RECORD_AUDIO) }, modifier = Modifier.padding(start = 12.dp))
+                        }
+                    } else null,
+                    if (needsLan) row {
+                        RowFrame(stringResource(R.string.mcp_local_network), onClick = null) {
+                            ActionPill(stringResource(R.string.allow), { if (Build.VERSION.SDK_INT >= 37) askLan.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }, modifier = Modifier.padding(start = 12.dp))
+                        }
+                    } else null,
+                )
+            }
         }
         item(key = "jarvis_bridge") { JarvisSettingsSection(model.jarvis, onOpenWakeWord = { open(WakeWordKey) }) }
+        if (!jarvisCfg.enabled) {
         item(key = "model") {
             Column {
                 SectionLabel(stringResource(R.string.ai_section_model))
@@ -558,10 +562,16 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                 )
             }
         }
+        }
         item(key = "glasses") {
+            val hiddenKeys = if (jarvisCfg.enabled && jarvisCfg.disableNativeHeyMeta) {
+                setOf("wakeword_enabled", "wakeword_sound_enabled")
+            } else {
+                emptySet()
+            }
             Column {
                 SectionLabel(stringResource(R.string.section_on_glasses))
-                Rows(*Topic.META_AI.keys.filter { it in known }.map { key -> @Composable { GlassesRow(key) } }.toTypedArray())
+                Rows(*Topic.META_AI.keys.filter { it in known && it !in hiddenKeys }.map { key -> @Composable { GlassesRow(key) } }.toTypedArray())
             }
         }
         featureSection(Topic.META_AI, open)

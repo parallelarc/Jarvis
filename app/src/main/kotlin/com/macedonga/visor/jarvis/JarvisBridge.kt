@@ -27,6 +27,7 @@ import com.macedonga.visor.band.VirtualGesture
 import com.macedonga.visor.connection.GlassesService
 import com.macedonga.visor.connection.PhonePosition
 import com.macedonga.visor.core.assistant.Assistant
+import com.macedonga.visor.core.assistant.AssistantConfigStore
 import com.macedonga.visor.core.assistant.JarvisWakeInterceptor
 import com.macedonga.visor.core.assistant.MediaControl
 import com.macedonga.visor.core.assistant.Timers
@@ -126,6 +127,7 @@ data class JarvisConfig(
     val hudEnabled: Boolean = true,
     val preferPhoneMic: Boolean = false,
     val handsFreeWake: Boolean = true,
+    val disableNativeHeyMeta: Boolean = true,
     val fullDuplexBargeIn: Boolean = false,
 ) {
     val configured: Boolean get() = serverUrl.isNotBlank() && token.isNotBlank()
@@ -193,6 +195,7 @@ class JarvisBridge @Inject constructor(
     @ApplicationContext private val context: Context,
     private val connection: GlassesConnection,
     private val assistant: Assistant,
+    private val assistantStore: AssistantConfigStore,
     private val teleprompter: Teleprompter,
     private val shutter: Shutter,
     private val media: MediaImport,
@@ -239,6 +242,10 @@ class JarvisBridge @Inject constructor(
     @Volatile private var asyncVideoBeforeHandles: Set<String> = emptySet()
     @Volatile private var bgSyncJob: Job? = null
     @Volatile private var activeWakeInteractionId: String = ""
+    @Volatile private var activeWakeTurnId: String = ""
+    @Volatile private var wakePreRollJob: Job? = null
+    private val wakePreRollFrames = ArrayDeque<ByteArray>(24)
+    @Volatile private var wakePreRollPeakRms: Double = 0.0
     @Volatile private var bargeMonitorJob: Job? = null
     @Volatile private var bargePromotedTurnId: String = ""
     private var watchingDevice = false
@@ -347,6 +354,7 @@ class JarvisBridge @Inject constructor(
             hudEnabled = prefs.getBoolean("hud_enabled", true),
             preferPhoneMic = prefs.getBoolean("prefer_phone_mic", false),
             handsFreeWake = prefs.getBoolean("hands_free_wake", true),
+            disableNativeHeyMeta = prefs.getBoolean("disable_native_hey_meta", true),
             fullDuplexBargeIn = prefs.getBoolean("full_duplex_barge_in", false),
         )
     }
@@ -360,6 +368,7 @@ class JarvisBridge @Inject constructor(
             .putBoolean("hud_enabled", next.hudEnabled)
             .putBoolean("prefer_phone_mic", next.preferPhoneMic)
             .putBoolean("hands_free_wake", next.handsFreeWake)
+            .putBoolean("disable_native_hey_meta", next.disableNativeHeyMeta)
             .putBoolean("full_duplex_barge_in", next.fullDuplexBargeIn)
             .apply()
         val reconnectNeeded = next.enabled != _config.value.enabled ||
@@ -367,18 +376,33 @@ class JarvisBridge @Inject constructor(
             next.token.trim() != _config.value.token.trim()
         _config.value = next
         if (!next.fullDuplexBargeIn && bargePromotedTurnId.isEmpty()) stopBargeInMonitor()
-        if (next.enabled && next.handsFreeWake) ensureGlassesWakeArmed()
+        if (next.enabled) {
+            if (assistantStore.config.value.enabled) assistantStore.update { it.copy(enabled = false) }
+            if (next.handsFreeWake) ensureGlassesWakeArmed()
+        }
         if (!next.hudEnabled) teleprompter.close()
         if (reconnectNeeded) restartConnection()
     }
 
     private fun ensureGlassesWakeArmed() {
         if (connection.state.value.link != LinkState.READY) return
+        // Keep svc15 alive for custom "Hey Jarvis" DSP & mic streamer, while silencing and disabling native "Hey Meta"!
         if (glassesSettings.value("assistant_enabled") == "false") {
             glassesSettings.writeQuietly("assistant_enabled", "true")
         }
-        if (glassesSettings.value("wakeword_enabled") == "false") {
-            glassesSettings.writeQuietly("wakeword_enabled", "true")
+        if (glassesSettings.value("wakeword_sound_enabled") == "true") {
+            glassesSettings.writeQuietly("wakeword_sound_enabled", "false")
+        }
+        val hasCustomWake = glassesSettings.value("custom_wake_word_enabled") == "true" ||
+            !assistant.customWakePhrase.isNullOrBlank()
+        if (_config.value.disableNativeHeyMeta && hasCustomWake) {
+            if (glassesSettings.value("wakeword_enabled") == "true") {
+                glassesSettings.writeQuietly("wakeword_enabled", "false")
+            }
+        } else if (!_config.value.disableNativeHeyMeta) {
+            if (glassesSettings.value("wakeword_enabled") == "false") {
+                glassesSettings.writeQuietly("wakeword_enabled", "true")
+            }
         }
     }
 
@@ -405,6 +429,9 @@ class JarvisBridge @Inject constructor(
                 importChoice.set(AutoImport.CHARGING)
             }
         }
+        if ( _config.value.enabled && assistantStore.config.value.enabled ) {
+            assistantStore.update { it.copy(enabled = false) }
+        }
         if (!watchingDevice) {
             watchingDevice = true
             assistant.setBridgeActive(true)
@@ -412,21 +439,12 @@ class JarvisBridge @Inject constructor(
                 override val active: Boolean
                     get() = _config.value.enabled && _config.value.handsFreeWake && _state.value.connected
 
-                override fun onWakeStreamStart(interactionId: String, customWakePhrase: String?) {
-                    handleHardwareWakeStart(interactionId, customWakePhrase)
+                override fun onWakeDetected(interactionId: String, customWakePhrase: String?) {
+                    handleHardwareWakeDetected(interactionId, customWakePhrase)
                 }
 
-                override fun onWakePcm16k(interactionId: String, pcmBytes: ByteArray) {
-                    handleHardwareWakePcm(interactionId, pcmBytes)
-                }
-
-                override fun onWakeStreamEnd(
-                    interactionId: String,
-                    glassesTranscript: String,
-                    wakeWord: String,
-                    wakeWordOnly: Boolean,
-                ) {
-                    handleHardwareWakeEnd(interactionId, glassesTranscript, wakeWord, wakeWordOnly)
+                override fun onWakeDismissedReady(interactionId: String, customWakePhrase: String?) {
+                    handleHardwareWakeDismissedReady(interactionId, customWakePhrase)
                 }
             }
             scope.launch {
@@ -546,14 +564,14 @@ class JarvisBridge @Inject constructor(
         if (loopJob?.isActive != true) restartConnection()
     }
 
-    /** Brings 12MP originals over Wi-Fi Direct in the background ONLY while no voice turn is active. */
-    private fun scheduleIdleGallerySync(delayMs: Long = 1_200L) {
+    /** Brings 12MP originals over Wi-Fi Direct in the background ONLY while no Bluetooth voice mic is active. */
+    private fun scheduleIdleGallerySync(delayMs: Long = 650L) {
         bgSyncJob?.cancel()
         bgSyncJob = scope.launch {
             delay(delayMs)
-            while (_state.value.active) delay(1_500L)
-            delay(500L)
-            if (!_state.value.active &&
+            while (micJob?.isActive == true) delay(800L)
+            delay(250L)
+            if (micJob?.isActive != true &&
                 connection.state.value.link == LinkState.READY &&
                 media.fresh.value.isNotEmpty() &&
                 !media.importing.value &&
@@ -748,12 +766,10 @@ class JarvisBridge @Inject constructor(
                 val turnId = msg.optString("turnId")
                 val source = msg.optString("source", "glasses")
                 val earcon = msg.optString("earcon")
-                scope.launch {
-                    if (earcon.isNotBlank()) {
-                        playEarconSync(earcon)
-                    }
-                    startLocalMic(ws, turnId, source)
+                if (earcon.isNotBlank()) {
+                    scope.launch { playEarconSync(earcon) }
                 }
+                startLocalMic(ws, turnId, source)
             }
             "earcon.play" -> {
                 val kind = msg.optString("kind", "submit")
@@ -920,45 +936,67 @@ class JarvisBridge @Inject constructor(
         }
     }
 
-    private fun startLocalMic(ws: WebSocket, turnId: String, requestedSource: String) {
-        stopLocalMic()
+    private fun startLocalMic(
+        ws: WebSocket,
+        turnId: String,
+        requestedSource: String,
+        fromHardwareWake: Boolean = false,
+    ) {
+        stopLocalMic(keepWakePreRoll = fromHardwareWake)
         val usePhone = requestedSource == "phone" || _config.value.preferPhoneMic
         _state.update { it.copy(phase = JarvisPhase.STARTING, turnId = turnId, rolloverCount = 0, lastError = "") }
+        val preparingHudJob = if (fromHardwareWake && _config.value.hudEnabled) {
+            scope.launch {
+                delay(240L)
+                if (_state.value.phase == JarvisPhase.STARTING && _state.value.turnId == turnId) {
+                    teleprompter.show("◌ 正在开启麦克风…", PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
+                }
+            }
+        } else null
+
+        fun notifyMicLive(actualSource: String) {
+            preparingHudJob?.cancel()
+            val bridgedFrames = if (fromHardwareWake) consumeWakePreRollIfSpeech() else emptyList()
+            _state.update {
+                it.copy(
+                    phase = JarvisPhase.RECORDING,
+                    recordingStartedElapsedMs = SystemClock.elapsedRealtime(),
+                    recordingStartedWallMs = System.currentTimeMillis(),
+                )
+            }
+            if (_config.value.hudEnabled) {
+                val qn = _state.value.queuedVisualCount
+                val hudText = if (qn > 0) {
+                    "● 正在听 00:00 · 📎${qn}帧\n画面已就绪，请直接说话…"
+                } else {
+                    "● 正在听 00:00\n请直接说话…"
+                }
+                teleprompter.show(hudText, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
+            }
+            ws.send(JSONObject().put("type", "mic.started").put("turnId", turnId).put("source", actualSource).toString())
+            for (pre in bridgedFrames) {
+                ws.send(pre.toByteString())
+            }
+        }
+
         micJob = scope.launch {
             try {
                 if (usePhone) {
+                    stopWakePreRoll()
                     streamPhoneMic(
-                        onStarted = {
-                            _state.update {
-                                it.copy(
-                                    phase = JarvisPhase.RECORDING,
-                                    recordingStartedElapsedMs = SystemClock.elapsedRealtime(),
-                                    recordingStartedWallMs = System.currentTimeMillis(),
-                                )
-                            }
-                            ws.send(JSONObject().put("type", "mic.started").put("turnId", turnId).put("source", "phone").toString())
-                        },
+                        onStarted = { notifyMicLive("phone") },
                         onPcm16k = { bytes -> ws.send(bytes.toByteString()) },
                     )
                 } else {
-                        check(
-                            connection.state.value.link == LinkState.READY ||
-                                run {
-                                    runCatching { GlassesService.reconnect(context) }
-                                    withTimeoutOrNull(10_000L) { connection.state.first { it.link == LinkState.READY } } != null
-                                },
-                        ) { "GLASSES_OFFLINE" }
+                    check(
+                        connection.state.value.link == LinkState.READY ||
+                            run {
+                                runCatching { GlassesService.reconnect(context) }
+                                withTimeoutOrNull(10_000L) { connection.state.first { it.link == LinkState.READY } } != null
+                            },
+                    ) { "GLASSES_OFFLINE" }
                     assistant.wakeWord.streamContinuous(
-                        onStarted = {
-                            _state.update {
-                                it.copy(
-                                    phase = JarvisPhase.RECORDING,
-                                    recordingStartedElapsedMs = SystemClock.elapsedRealtime(),
-                                    recordingStartedWallMs = System.currentTimeMillis(),
-                                )
-                            }
-                            ws.send(JSONObject().put("type", "mic.started").put("turnId", turnId).put("source", "glasses").toString())
-                        },
+                        onStarted = { notifyMicLive("glasses") },
                         onRollover = { seg ->
                             _state.update { it.copy(rolloverCount = seg) }
                             ws.send(JSONObject().put("type", "mic.rollover").put("turnId", turnId).put("segment", seg).toString())
@@ -967,8 +1005,11 @@ class JarvisBridge @Inject constructor(
                     )
                 }
             } catch (c: CancellationException) {
+                preparingHudJob?.cancel()
                 throw c
             } catch (e: Exception) {
+                preparingHudJob?.cancel()
+                stopWakePreRoll()
                 val code = (e.message ?: "MIC_ERROR").take(40)
                 _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = code) }
                 ws.send(JSONObject().put("type", "mic.error").put("turnId", turnId).put("error", code).toString())
@@ -976,8 +1017,12 @@ class JarvisBridge @Inject constructor(
         }
     }
 
-    private fun stopLocalMic() {
-        activeWakeInteractionId = ""
+    private fun stopLocalMic(keepWakePreRoll: Boolean = false) {
+        if (!keepWakePreRoll) {
+            activeWakeInteractionId = ""
+            activeWakeTurnId = ""
+            stopWakePreRoll()
+        }
         bargePromotedTurnId = ""
         bargeMonitorJob?.cancel()
         bargeMonitorJob = null
@@ -985,54 +1030,118 @@ class JarvisBridge @Inject constructor(
         micJob = null
     }
 
-    private fun handleHardwareWakeStart(interactionId: String, customWakePhrase: String?) {
+    @SuppressLint("MissingPermission")
+    private fun startWakePreRoll() {
+        stopWakePreRoll()
+        if (_config.value.preferPhoneMic) return
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        wakePreRollJob = scope.launch {
+            val minBuf = AudioRecord.getMinBufferSize(16_000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            val rec = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    16_000,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuf, 32_000),
+                )
+            }.getOrNull() ?: return@launch
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                rec.release()
+                return@launch
+            }
+            try {
+                rec.startRecording()
+                val shorts = ShortArray(640) // 40ms @ 16kHz
+                while (scope.isActive) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    val n = rec.read(shorts, 0, shorts.size)
+                    if (n <= 0) continue
+                    var sumSq = 0.0
+                    val bb = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN)
+                    for (i in 0 until n) {
+                        val s = shorts[i]
+                        bb.putShort(s)
+                        val v = s.toDouble() / 32768.0
+                        sumSq += v * v
+                    }
+                    val rms = kotlin.math.sqrt(sumSq / n)
+                    val bytes = bb.array()
+                    synchronized(wakePreRollFrames) {
+                        wakePreRollFrames.addLast(bytes)
+                        while (wakePreRollFrames.size > 20) wakePreRollFrames.removeFirst()
+                        if (rms > wakePreRollPeakRms) wakePreRollPeakRms = rms
+                    }
+                }
+            } catch (_: CancellationException) {
+            } catch (_: Exception) {
+            } finally {
+                runCatching { rec.stop() }
+                rec.release()
+            }
+        }
+    }
+
+    private fun stopWakePreRoll() {
+        wakePreRollJob?.cancel()
+        wakePreRollJob = null
+        synchronized(wakePreRollFrames) {
+            wakePreRollFrames.clear()
+            wakePreRollPeakRms = 0.0
+        }
+    }
+
+    private fun consumeWakePreRollIfSpeech(): List<ByteArray> {
+        wakePreRollJob?.cancel()
+        wakePreRollJob = null
+        synchronized(wakePreRollFrames) {
+            val out = if (wakePreRollPeakRms >= 0.035) wakePreRollFrames.toList() else emptyList()
+            wakePreRollFrames.clear()
+            wakePreRollPeakRms = 0.0
+            return out
+        }
+    }
+
+    private fun handleHardwareWakeDetected(interactionId: String, customWakePhrase: String?) {
         val ws = socket ?: return
         stopLocalSpeaker()
-        micJob?.cancel()
-        micJob = null
+        stopLocalMic()
+        val tid = interactionId.replace("-", "").take(8).ifBlank {
+            "w${(System.currentTimeMillis() % 10_000_000L)}"
+        }
         activeWakeInteractionId = interactionId
+        activeWakeTurnId = tid
         syncLocalWakeState()
+        startWakePreRoll()
         _state.update {
             it.copy(
-                phase = JarvisPhase.RECORDING,
-                turnId = interactionId.take(8),
-                recordingStartedElapsedMs = SystemClock.elapsedRealtime(),
-                recordingStartedWallMs = System.currentTimeMillis(),
+                phase = JarvisPhase.STARTING,
+                turnId = tid,
+                recordingStartedElapsedMs = 0L,
+                recordingStartedWallMs = 0L,
                 rolloverCount = 0,
                 lastError = "",
             )
         }
         ws.send(
             JSONObject()
-                .put("type", "wake.start")
+                .put("type", "wake.detected")
                 .put("interactionId", interactionId)
+                .put("turnId", tid)
                 .put("customWakePhrase", customWakePhrase?.trim().orEmpty())
                 .toString(),
         )
     }
 
-    private fun handleHardwareWakePcm(interactionId: String, pcmBytes: ByteArray) {
-        if (interactionId != activeWakeInteractionId || pcmBytes.isEmpty()) return
-        socket?.send(pcmBytes.toByteString())
-    }
-
-    private fun handleHardwareWakeEnd(
-        interactionId: String,
-        glassesTranscript: String,
-        wakeWord: String,
-        wakeWordOnly: Boolean,
-    ) {
+    private fun handleHardwareWakeDismissedReady(interactionId: String, customWakePhrase: String?) {
+        val ws = socket ?: return
         if (interactionId != activeWakeInteractionId) return
+        val tid = activeWakeTurnId.ifBlank { interactionId.replace("-", "").take(8) }
         activeWakeInteractionId = ""
-        socket?.send(
-            JSONObject()
-                .put("type", "wake.stream_end")
-                .put("interactionId", interactionId)
-                .put("glassesTranscript", glassesTranscript)
-                .put("wakeWord", wakeWord)
-                .put("wakeWordOnly", wakeWordOnly)
-                .toString(),
-        )
+        activeWakeTurnId = ""
+        scope.launch { playEarconSync("ready") }
+        val src = if (_config.value.preferPhoneMic) "phone" else "glasses"
+        startLocalMic(ws, tid, src, fromHardwareWake = true)
     }
 
     /** Play a soft, non-intrusive 24kHz PCM earcon on the glasses over Bluetooth A2DP for pocket confirmation. */
@@ -1590,7 +1699,9 @@ class JarvisBridge @Inject constructor(
             val info = connection.state.value.info
             val isDisplay = isDisplayBuild(info?.build) || info?.model.equals("greatwhite", ignoreCase = true)
 
-            // Fast pure-Bluetooth HD AI vision path (~1.1-1.7s, 1200x1600+, zero Wi-Fi Direct, zero 240x320 blur!)
+            // When AI visual understanding needs the photo (`forAiContext`) and `mmai_onframe_killswitch` is explicitly off,
+            // try fast pure-Bluetooth `ev73` first; otherwise always snap a real 12.2MP `ROBUSTA` still and pull the crisp
+            // 1920x2560 (or 3024x4032) HD image over Wi-Fi Direct (~5s) — NEVER feeding the blurry 240x320 svc20 thumbnail to Codex!
             if (forAiContext && !highRes) {
                 val killswitchOff = glassesConfig.state.value.reported["assistant_on_sn.mmai_onframe_killswitch"] == false
                 if (killswitchOff && micJob?.isActive != true) {
@@ -1604,24 +1715,12 @@ class JarvisBridge @Inject constructor(
                                 .put("ok", true)
                                 .put("captureId", cid)
                                 .put("captureMode", "ev73_bluetooth_ai_hd")
-                                .put("isHd", false)
+                                .put("isHd", true)
                                 .put("width", bounds.first)
                                 .put("height", bounds.second)
                                 .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
                         }
                     }
-                }
-                val burstStarted = shutter.video(VideoKind.VIDEO)
-                if (burstStarted) {
-                    delay(650L)
-                    shutter.stop()
-                    return collectNativeGlassesPhotoPayload(
-                        beforeHandles = beforeHandles,
-                        highRes = false,
-                        captureMode = "agentic_isp_burst_hd",
-                        allowVideoPoster = true,
-                        deleteScratchAfterPreview = true,
-                    )
                 }
             }
 
@@ -1637,7 +1736,7 @@ class JarvisBridge @Inject constructor(
                 }
             }
 
-            // Tier 2: Proven zero-UI background Agentic ISP micro-burst (~0.85s capture + ~1.0s pure Bluetooth ISP JPEG)
+            // Tier 2: Fallback background Agentic ISP micro-burst only if still shutter did not fire
             if (triggerMode == null) {
                 val burstStarted = shutter.video(VideoKind.VIDEO)
                 if (burstStarted) {
@@ -1681,12 +1780,15 @@ class JarvisBridge @Inject constructor(
                     .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
             }
 
-            val allowWifiHd = highRes && micJob?.isActive != true
+            val allowWifiHd = (highRes || forAiContext) && micJob?.isActive != true
+            val targetMaxSide = if (highRes) 4032 else 2560
             return collectNativeGlassesPhotoPayload(
                 beforeHandles = beforeHandles,
                 highRes = allowWifiHd,
                 captureMode = triggerMode,
                 allowVideoPoster = true,
+                forAiContext = forAiContext,
+                targetMaxSide = targetMaxSide,
             )
         } finally {
             programmaticCapturesInFlight.decrementAndGet()
@@ -1694,17 +1796,22 @@ class JarvisBridge @Inject constructor(
     }
 
     /**
-     * After a native hardware ISP capture finishes on the glasses, fetch either the crisp ~1s Bluetooth ISP preview/poster
-     * (`1080x1440`, `highRes = false`) or the full original (`highRes = true`).
+     * After a native hardware ISP capture finishes on the glasses:
+     * - For AI vision (`highRes == true`, which includes `forAiContext` whenever the voice mic is idle): imports the full
+     *   12.2MP still over Wi-Fi Direct (~5s) and encodes a crisp `1920x2560` (`targetMaxSide = 2560`) or `3024x4032`
+     *   (`targetMaxSide = 4032`) JPEG, falling back to `capture.preview` only if Wi-Fi Direct is unavailable.
+     * - For pure album shutter (`!forAiContext && !highRes`, e.g. "帮我拍张照"): confirms capture listing in ~0.8s, schedules
+     *   immediate background 12.2MP gallery import + HD cache upgrade, and returns right away so voice feedback is instant!
      */
     private suspend fun collectNativeGlassesPhotoPayload(
         beforeHandles: Set<String>,
         highRes: Boolean,
         captureMode: String,
         allowVideoPoster: Boolean = false,
-        deleteScratchAfterPreview: Boolean = false,
+        forAiContext: Boolean = false,
+        targetMaxSide: Int = 2560,
     ): JSONObject {
-        delay(350)
+        delay(320)
         media.refresh()
         val created = withTimeoutOrNull(10_000) {
             while (true) {
@@ -1712,7 +1819,7 @@ class JarvisBridge @Inject constructor(
                     it.handle !in beforeHandles && (if (allowVideoPoster) it.isMedia else !it.isVideo)
                 }
                 if (newer != null) return@withTimeoutOrNull newer
-                delay(300)
+                delay(280)
                 media.refresh()
             }
             @Suppress("UNREACHABLE_CODE")
@@ -1724,34 +1831,60 @@ class JarvisBridge @Inject constructor(
         if (highRes && !created.isVideo) {
             var kept = media.index.entries.value[created.handle]
             if (kept == null) {
-                val oldKeep = media.keepOnGlasses
-                media.keepOnGlasses = { true }
-                try {
-                    media.import(listOf(created))
-                    withTimeoutOrNull(75_000) {
-                        media.imported.first { it == created.handle }
-                    }
-                } finally {
-                    media.keepOnGlasses = oldKeep
+                media.import(listOf(created))
+                withTimeoutOrNull(45_000) {
+                    media.imported.first { it == created.handle }
                 }
                 kept = media.index.entries.value[created.handle]
             }
-            if (kept == null) return JSONObject().put("ok", false).put("error", "HD_IMPORT_TIMEOUT")
-            val rawBytes = runCatching {
-                context.contentResolver.openInputStream(Uri.parse(kept.uri))?.use { stream ->
-                    val all = stream.readBytes()
-                    if (kept.clipBytes > 0 && kept.clipBytes < all.size) {
-                        all.copyOf((all.size - kept.clipBytes).toInt())
-                    } else all
+            if (kept != null) {
+                val rawBytes = runCatching {
+                    context.contentResolver.openInputStream(Uri.parse(kept.uri))?.use { stream ->
+                        val all = stream.readBytes()
+                        if (kept.clipBytes > 0 && kept.clipBytes < all.size) {
+                            all.copyOf((all.size - kept.clipBytes).toInt())
+                        } else all
+                    }
+                }.getOrNull()
+                if (rawBytes != null && rawBytes.isNotEmpty()) {
+                    val (jpeg, bounds) = decodeUprightJpeg(rawBytes, maxSide = targetMaxSide, quality = 92)
+                        ?: (rawBytes to imageBounds(rawBytes))
+                    return JSONObject()
+                        .put("ok", true)
+                        .put("captureId", created.handle)
+                        .put("captureMode", "${captureMode}_hd")
+                        .put("isHd", true)
+                        .put("width", bounds.first)
+                        .put("height", bounds.second)
+                        .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
                 }
-            }.getOrNull() ?: return JSONObject().put("ok", false).put("error", "HD_READ_FAILED")
-            val (jpeg, bounds) = decodeUprightJpeg(rawBytes, maxSide = 4032, quality = 93)
-                ?: (rawBytes to imageBounds(rawBytes))
+            }
+        }
+
+        // Pure album save ("帮我拍张照"): return immediately without blocking 6s on thumbnail if preview hasn't landed yet!
+        if (!forAiContext && !highRes) {
+            scheduleIdleGallerySync(delayMs = 450L)
+            val quickPreview = created.preview?.id?.let { pid ->
+                media.previews.value[pid]?.takeIf { it.exists() } ?: withTimeoutOrNull(900L) {
+                    media.previews.map { it[pid] }.first { it != null && it.exists() }
+                }
+            }
+            if (quickPreview == null) {
+                return JSONObject()
+                    .put("ok", true)
+                    .put("captureId", created.handle)
+                    .put("captureMode", captureMode)
+                    .put("isHd", false)
+                    .put("savedToGalleryPending", true)
+            }
+            val rawQuick = quickPreview.readBytes()
+            val (jpeg, bounds) = decodeUprightJpeg(rawQuick, maxSide = 2560, quality = 90)
+                ?: (rawQuick to imageBounds(rawQuick))
             return JSONObject()
                 .put("ok", true)
                 .put("captureId", created.handle)
-                .put("captureMode", "${captureMode}_hd")
-                .put("isHd", true)
+                .put("captureMode", captureMode)
+                .put("isHd", false)
                 .put("width", bounds.first)
                 .put("height", bounds.second)
                 .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
@@ -1763,14 +1896,11 @@ class JarvisBridge @Inject constructor(
                 media.previews.map { it[previewAssetId] }.first { it != null && it.exists() }
             }
         } else null
-        if (!deleteScratchAfterPreview && micJob?.isActive != true) {
-            scheduleIdleGallerySync(delayMs = 900L)
+        if (micJob?.isActive != true) {
+            scheduleIdleGallerySync(delayMs = 450L)
         }
 
         if (previewFile == null) {
-            if (deleteScratchAfterPreview) {
-                connection.submit { deleteCapture(it, created.handle) }
-            }
             return JSONObject()
                 .put("ok", false)
                 .put("captureId", created.handle)
@@ -1780,9 +1910,6 @@ class JarvisBridge @Inject constructor(
         seenPreviewHandles.add(created.handle)
         lastPushedPreviewHandle = created.handle
         val rawPreview = previewFile.readBytes()
-        if (deleteScratchAfterPreview) {
-            connection.submit { deleteCapture(it, created.handle) }
-        }
         val (jpeg, bounds) = decodeUprightJpeg(rawPreview, maxSide = 2560, quality = 90)
             ?: (rawPreview to imageBounds(rawPreview))
         return JSONObject()
@@ -2204,7 +2331,7 @@ class JarvisBridge @Inject constructor(
                 }
                 "take_photo" -> {
                     val highRes = msg.optBoolean("highRes", false)
-                    val payload = captureBackgroundIspPhotoPayload(highRes = highRes)
+                    val payload = captureBackgroundIspPhotoPayload(highRes = highRes, forAiContext = true)
                     sendRpcResult(ws, requestId, payload.put("band", stateJson()))
                 }
                 "video_clip" -> {
