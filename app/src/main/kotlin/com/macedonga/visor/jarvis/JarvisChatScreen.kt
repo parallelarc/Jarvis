@@ -112,7 +112,6 @@ class JarvisChatViewModel @Inject constructor(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun JarvisChatScreen(
-    onOpenSettings: () -> Unit,
     bottomBarClearance: Dp = JARVIS_BOTTOM_BAR_HEIGHT,
     model: JarvisChatViewModel = hiltViewModel(),
 ) {
@@ -183,25 +182,6 @@ fun JarvisChatScreen(
         }
     }
 
-    val micPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) {
-            GlassesService.hearInBackground(context)
-            bridge.requestToggle()
-        }
-    }
-
-    fun triggerVoiceToggle() {
-        haptics.tick(0.6f, touch = true)
-        if (!st.active && cfg.preferPhoneMic &&
-            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
-        ) {
-            micPerm.launch(Manifest.permission.RECORD_AUDIO)
-        } else {
-            GlassesService.hearInBackground(context)
-            bridge.requestToggle()
-        }
-    }
-
     fun submitTypedPrompt(prompt: String = inputText) {
         val clean = prompt.trim()
         if (clean.isEmpty()) return
@@ -239,8 +219,8 @@ fun JarvisChatScreen(
                     Box(Modifier.size(7.dp).clip(CircleShape).background(dotColor))
                     Spacer(Modifier.width(6.dp))
                     val subText = when {
-                        !cfg.configured -> "尚未配置 Mac 主控连接"
-                        !st.connected -> "未连接 Mac · 点击右侧检查设置"
+                        !cfg.configured -> "尚未配置 Mac 主控（请前往「我的」设置）"
+                        !st.connected -> "未连接 Mac jarvisd"
                         else -> "${st.masterThreadName} · 共 ${maxOf(totalTurns, turns.size)} 轮"
                     }
                     Text(subText, style = Visor.type.label, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -265,14 +245,6 @@ fun JarvisChatScreen(
                     bridge.refreshHistory()
                 },
             )
-            if (!st.connected || !cfg.configured) {
-                HeaderIconBtn(
-                    icon = VisorIcons.Settings,
-                    label = "连接设置",
-                    active = true,
-                    onClick = onOpenSettings,
-                )
-            }
         }
 
         // Expandable search bar
@@ -377,7 +349,6 @@ fun JarvisChatScreen(
                             searchQuery = ""
                         },
                         onQuickPrompt = ::submitTypedPrompt,
-                        onOpenSettings = onOpenSettings,
                     )
                 }
                 else -> {
@@ -413,10 +384,11 @@ fun JarvisChatScreen(
             }
         }
 
-        // 4. Live Voice / Visual Attachment Status Strip above Composer
+        // 4. Live Voice / Visual Attachment / Multi-Page HUD Status Strip above Composer
         AnimatedVisibility(
             visible = st.phase == JarvisPhase.RECORDING ||
                 st.phase == JarvisPhase.STARTING ||
+                (cfg.hudEnabled && st.hasMultiPageHud) ||
                 snapOnSend ||
                 st.queuedVisualCount > 0 ||
                 st.lastError.isNotBlank(),
@@ -432,6 +404,28 @@ fun JarvisChatScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                if (cfg.hudEnabled && st.hasMultiPageHud) {
+                    JarvisHudPageBar(
+                        pageIndex = st.hudPageIndex,
+                        pageCount = st.hudPageCount,
+                        onPrev = {
+                            haptics.tick(0.5f, touch = true)
+                            bridge.requestHudPage("prev")
+                        },
+                        onNext = {
+                            haptics.tick(0.5f, touch = true)
+                            bridge.requestHudPage("next")
+                        },
+                        onFirst = {
+                            haptics.tick(0.5f, touch = true)
+                            bridge.requestHudPage("first")
+                        },
+                        onClose = {
+                            haptics.tick(0.5f, touch = true)
+                            bridge.requestHudPage("close")
+                        },
+                    )
+                }
                 if (st.phase == JarvisPhase.RECORDING || st.phase == JarvisPhase.STARTING) {
                     val mm = elapsedSec / 60
                     val ss = elapsedSec % 60
@@ -439,14 +433,12 @@ fun JarvisChatScreen(
                         Box(Modifier.size(8.dp).clip(CircleShape).background(colors.signal))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            if (st.phase == JarvisPhase.STARTING) "正在开启麦克风…" else "正在听 %02d:%02d".format(mm, ss),
+                            if (st.phase == JarvisPhase.STARTING) "眼镜正在开启麦克风…" else "眼镜正在收音 %02d:%02d".format(mm, ss),
                             style = Visor.type.label,
                             color = colors.textPrimary,
                             modifier = Modifier.weight(1f),
                         )
                         ActionPill("取消", bridge::requestCancel, quiet = true)
-                        Spacer(Modifier.width(6.dp))
-                        ActionPill("完成发送", ::triggerVoiceToggle, quiet = false)
                     }
                     if (st.transcript.isNotBlank()) {
                         Text(st.transcript, style = Visor.type.label, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -488,7 +480,7 @@ fun JarvisChatScreen(
             Modifier
                 .fillMaxWidth()
                 .background(colors.canvas)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -502,15 +494,6 @@ fun JarvisChatScreen(
                     haptics.tick(0.5f, touch = true)
                     snapOnSend = !snapOnSend
                 },
-            )
-            // Voice mic toggle button right in Tab 2
-            ComposerCircleBtn(
-                icon = VisorIcons.Mic,
-                contentDesc = "语音对话",
-                active = st.phase == JarvisPhase.RECORDING || st.phase == JarvisPhase.STARTING,
-                activeColor = colors.signal,
-                enabled = st.connected && (st.active || cfg.preferPhoneMic || glassesReady),
-                onClick = ::triggerVoiceToggle,
             )
 
             // Multi-line text input field
@@ -815,7 +798,6 @@ private fun EmptyChatGuide(
     hasFilter: Boolean,
     onClearFilter: () -> Unit,
     onQuickPrompt: (String) -> Unit,
-    onOpenSettings: () -> Unit,
 ) {
     val colors = Visor.colors
     Column(
@@ -833,12 +815,10 @@ private fun EmptyChatGuide(
             Text("尚未连接到 Mac 上的 Jarvis", style = Visor.type.heading, color = colors.textPrimary)
             Spacer(Modifier.height(6.dp))
             Text(
-                "连接后可查看完整语音与文字历史对话，并支持在下方直接输入指令触发。",
+                "请在底部「我的」页面检查 Mac 主控连接设置。",
                 style = Visor.type.label,
                 color = colors.textSecondary,
             )
-            Spacer(Modifier.height(14.dp))
-            ActionPill("打开连接设置", onOpenSettings, quiet = false)
         } else {
             Text("随时语音或打字与 Jarvis 对话", style = Visor.type.heading, color = colors.textPrimary)
             Spacer(Modifier.height(6.dp))

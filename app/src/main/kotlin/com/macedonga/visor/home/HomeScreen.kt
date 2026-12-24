@@ -237,10 +237,6 @@ fun HomeScreen(
     onChangeOwner: (address: String?) -> Unit,
     onMedia: () -> Unit,
     onLive: () -> Unit,
-    onMetaAi: () -> Unit,
-    onSettings: () -> Unit,
-    onOpenChat: (() -> Unit)? = null,
-    onOpenWakeWord: (() -> Unit)? = null,
     onDisplayTool: (DisplayTool) -> Unit = {},
     model: HomeViewModel = hiltViewModel(),
 ) {
@@ -475,14 +471,7 @@ fun HomeScreen(
                 }
             } else null
             if (!elsewhere && !adding) {
-                item(key = "jarvis_talk") {
-                    JarvisHomeCard(
-                        model.jarvis,
-                        ready,
-                        onOpenWakeWord = onOpenWakeWord,
-                        onOpenChat = onOpenChat,
-                    )
-                }
+                item(key = "jarvis_talk") { JarvisHomeCard(model.jarvis, ready) }
             }
             item(key = "hero") {
                 val here = (ready && state.device != null) || importing
@@ -523,7 +512,7 @@ fun HomeScreen(
             }
             item(key = "places") {
                 val camera = elsewhere || hasCamera(productId(state.info?.build) ?: selectedProduct)
-                Places(onMedia, onLive, onMetaAi, onSettings, Modifier.appear(entrance, 5), forThisPair = !elsewhere, camera = camera)
+                Places(onMedia, onLive, Modifier.appear(entrance, 5), forThisPair = !elsewhere, camera = camera)
             }
         }
 

@@ -64,13 +64,9 @@ fun JarvisHomeCard(
     bridge: JarvisBridge,
     glassesReady: Boolean,
     modifier: Modifier = Modifier,
-    onOpenWakeWord: (() -> Unit)? = null,
-    onOpenChat: (() -> Unit)? = null,
 ) {
     val cfg by bridge.config.collectAsStateWithLifecycle()
     val st by bridge.state.collectAsStateWithLifecycle()
-    val history by bridge.history.collectAsStateWithLifecycle()
-    val totalTurns by bridge.totalMasterTurns.collectAsStateWithLifecycle()
     val vb by bridge.virtualBandState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -136,69 +132,44 @@ fun JarvisHomeCard(
         }
 
         val wakeHint = when {
-            !cfg.handsFreeWake -> "支持锁屏与手动点击开麦"
-            st.customWakePhrase.isNotBlank() -> "免掏手机：直接喊「${st.customWakePhrase}」或长按右镜腿说话（原生 Hey Meta 已移除）"
-            else -> "免掏手机：点击下方录入「Hey Jarvis」唤醒词，或长按右镜腿直接说话"
+            !cfg.handsFreeWake -> "支持锁屏与点击开麦"
+            st.customWakePhrase.isNotBlank() -> "直接喊「${st.customWakePhrase}」或长按右镜腿说话"
+            else -> "长按右镜腿直接说话（可在「我的」录入唤醒词）"
         }
         val statusLine = when {
-            !cfg.configured -> "尚未配置 Mac 服务地址与令牌（前往 Jarvis 设置配置）"
-            !st.connected -> "未连接 Mac 上的 jarvisd（${cfg.serverUrl}）" + if (st.lastError.isNotBlank()) " · ${st.lastError}" else ""
+            !cfg.configured -> "尚未配置 Mac 主控（请前往「我的」配置）"
+            !st.connected -> "未连接 Mac jarvisd" + if (st.lastError.isNotBlank()) " · ${st.lastError}" else ""
             !glassesReady && !cfg.preferPhoneMic -> "Mac 已连接 · 等待眼镜蓝牙就绪"
-            st.phase == JarvisPhase.RECORDING -> "正在听（免掏手机唤醒说完停顿 ~1.6 秒即自动发送，长口述已续接 ${st.rolloverCount} 次）"
+            st.phase == JarvisPhase.RECORDING -> "正在听（说完停顿约 1.6 秒自动发送，长口述已续接 ${st.rolloverCount} 次）"
             st.lastError.isNotBlank() -> "提示：${st.lastError}"
             else -> "已连接 ${st.masterThreadName} · $wakeHint"
         }
         Footnote(statusLine)
 
-        val latestTurn = history.lastOrNull()
-        val previewQ = st.transcript.ifBlank { latestTurn?.question.orEmpty() }
-        val previewA = st.lastAnswerSummary.ifBlank { latestTurn?.answer.orEmpty() }.replace('\n', ' ').trim()
-        if (onOpenChat != null && (previewQ.isNotBlank() || previewA.isNotBlank() || totalTurns > 0)) {
-            val colors = Visor.colors
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(CARD_RADIUS))
-                    .background(colors.raised)
-                    .clickable(onClick = onOpenChat)
-                    .padding(horizontal = 16.dp, vertical = 13.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(VisorIcons.Chat, null, Modifier.size(15.dp), tint = colors.textSecondary)
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        "最近对话" + if (totalTurns > 0) " · 共 $totalTurns 轮" else "",
-                        style = Visor.type.label,
-                        color = colors.textSecondary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text("进入对话流 ›", style = Visor.type.label, color = colors.textPrimary)
-                }
-                if (previewQ.isNotBlank()) {
-                    Text("我：$previewQ", style = Visor.type.label, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                if (previewA.isNotBlank()) {
-                    Text("Jarvis：$previewA", style = Visor.type.body, color = colors.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-            }
+        if (cfg.hudEnabled && st.hasMultiPageHud) {
+            JarvisHudPageBar(
+                pageIndex = st.hudPageIndex,
+                pageCount = st.hudPageCount,
+                onPrev = {
+                    haptics.tick(0.5f, touch = true)
+                    bridge.requestHudPage("prev")
+                },
+                onNext = {
+                    haptics.tick(0.5f, touch = true)
+                    bridge.requestHudPage("next")
+                },
+                onFirst = {
+                    haptics.tick(0.5f, touch = true)
+                    bridge.requestHudPage("first")
+                },
+                onClose = {
+                    haptics.tick(0.5f, touch = true)
+                    bridge.requestHudPage("close")
+                },
+            )
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (onOpenWakeWord != null && cfg.handsFreeWake) {
-                ActionPill(
-                    text = if (st.customWakePhrase.isNotBlank()) {
-                        "🎙 唤醒词 · ${st.customWakePhrase}"
-                    } else {
-                        "🎙 录入「Hey Jarvis」唤醒词"
-                    },
-                    onClick = {
-                        haptics.tick(0.6f, touch = true)
-                        onOpenWakeWord()
-                    },
-                    quiet = st.customWakePhrase.isNotBlank(),
-                )
-            }
             ActionPill(
                 text = when {
                     showBandPad -> "收起虚拟手环"
@@ -394,10 +365,10 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
             }) else null,
             if (cfg.enabled) ({
                 ToggleRow(
-                    title = "镜片 28sp 实时字幕与摘要",
+                    title = "镜片 28sp 实时字幕与自动分页",
                     on = cfg.hudEnabled,
                     onChange = { on -> bridge.updateConfig { it.copy(hudEnabled = on) } },
-                    sub = "通过原生提词器显示实时听写和三行回答结论",
+                    sub = "通过原生提词器显示实时听写、长回答自动分页与语音同步翻页（可说「下一页 / 上一页」或手机端翻页）",
                 )
             }) else null,
             if (cfg.enabled) ({
@@ -548,157 +519,68 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
 }
 
 /**
- * Top section of Tab 3 ("我的与设置"): Personal Profile, AI Persona/Addressing preferences,
- * live Jarvis session stats, quick voice switcher, and personal shortcuts.
+ * Top section of Tab 3 ("我的"): Purely user-personal identity, AI persona note, and linked accounts.
+ * Zero duplication with Tab 1 (glasses status/media), Tab 2 (conversation stream), or the settings list below.
  */
 @Composable
 fun JarvisMyProfileSection(
     bridge: JarvisBridge,
     fallbackOwnerName: String?,
-    glassesConnected: Boolean,
-    glassesBattery: Int?,
-    onOpenChat: () -> Unit,
-    onOpenJarvisConfig: () -> Unit,
-    onOpenWakeWord: () -> Unit,
     onOpenAccounts: () -> Unit,
-    onOpenMedia: () -> Unit,
 ) {
-    val st by bridge.state.collectAsStateWithLifecycle()
     val profile by bridge.userProfile.collectAsStateWithLifecycle()
-    val totalTurns by bridge.totalMasterTurns.collectAsStateWithLifecycle()
-    val turns by bridge.history.collectAsStateWithLifecycle()
     val colors = Visor.colors
 
     var editingName by remember { mutableStateOf(false) }
     var editingPersona by remember { mutableStateOf(false) }
-    var expandVoices by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(bridge) { bridge.ensureStarted() }
 
     val shownName = profile.displayName.ifBlank { fallbackOwnerName.orEmpty() }.ifBlank { "设置我的称呼" }
     val avatarChar = shownName.firstOrNull()?.uppercase() ?: "J"
-    val count = maxOf(totalTurns, turns.size)
 
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 18.dp, bottom = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .padding(top = 18.dp, bottom = 4.dp)
+            .clip(RoundedCornerShape(CARD_RADIUS))
+            .background(colors.raised)
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // 1. Personal Identity & AI Persona Card
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(CARD_RADIUS))
-                .background(colors.raised)
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(50.dp)
-                        .clip(CircleShape)
-                        .background(colors.control)
-                        .clickable { editingName = true },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(avatarChar, style = Visor.type.heading, color = colors.textPrimary)
-                }
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f).clickable { editingName = true }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(shownName, style = Visor.type.heading, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Spacer(Modifier.width(6.dp))
-                        Icon(VisorIcons.Rename, "修改称呼", Modifier.size(13.dp), tint = colors.textSecondary)
-                    }
-                    Text(
-                        text = profile.personaNote.ifBlank { "点击下方设置 Jarvis 对你的专属记忆与回答偏好" },
-                        style = Visor.type.label,
-                        color = colors.textSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(colors.control)
+                    .clickable { editingName = true },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(avatarChar, style = Visor.type.heading, color = colors.textPrimary)
             }
-
-            // 3 Quick Personal Stat Cells
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ProfileStatCell(
-                    label = "主控连接",
-                    value = if (st.connected) "在线" else "未连接",
-                    highlight = st.connected,
-                    onClick = onOpenJarvisConfig,
-                    modifier = Modifier.weight(1f),
-                )
-                ProfileStatCell(
-                    label = "AI 对话流",
-                    value = "${count} 轮",
-                    highlight = false,
-                    onClick = onOpenChat,
-                    modifier = Modifier.weight(1f),
-                )
-                ProfileStatCell(
-                    label = "随身眼镜",
-                    value = when {
-                        glassesConnected && glassesBattery != null -> "$glassesBattery%"
-                        glassesConnected -> "已连接"
-                        else -> "待机"
-                    },
-                    highlight = glassesConnected,
-                    onClick = onOpenMedia,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            // Quick Personal Action Pills
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionPill("偏好备注", { editingPersona = true }, quiet = true)
-                ActionPill(
-                    text = "音色 · ${st.voiceLabel.substringBefore(' ').trim()}",
-                    onClick = { expandVoices = !expandVoices },
-                    quiet = !expandVoices,
-                )
-                ActionPill("关联账号", onOpenAccounts, quiet = true)
-            }
-
-            if (expandVoices) {
-                val voices = st.availableVoices.ifEmpty { DEFAULT_JARVIS_VOICES }
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    voices.chunked(2).forEach { pair ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            pair.forEach { v ->
-                                val selected = st.voiceId == v.id
-                                ActionPill(
-                                    text = (if (selected) "✓ " else "") + v.shortLabel,
-                                    onClick = { bridge.setVoice(voiceId = v.id, preview = true) },
-                                    enabled = st.connected,
-                                    quiet = !selected,
-                                )
-                            }
-                        }
-                    }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f).clickable { editingName = true }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(shownName, style = Visor.type.heading, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Spacer(Modifier.width(6.dp))
+                    Icon(VisorIcons.Rename, "修改称呼", Modifier.size(13.dp), tint = colors.textSecondary)
                 }
+                Text(
+                    text = profile.personaNote.ifBlank { "尚未设置个人偏好备注（点击下方设置回答风格或日常背景）" },
+                    style = Visor.type.label,
+                    color = colors.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
 
-        // 2. Quick Jarvis Assistant Entry Rows right under My Profile
-        Rows(
-            {
-                ValueRow(
-                    title = "Jarvis · Mac 主控与网络配置",
-                    value = if (st.connected) "已连接" else "去配置",
-                    sub = if (st.connected) "${st.masterThreadName} · 局域网 / USB / Tailscale" else "配置服务地址、令牌、全双工打断与拍照模式",
-                    onClick = onOpenJarvisConfig,
-                )
-            },
-            {
-                ValueRow(
-                    title = "我的离线唤醒词",
-                    value = st.customWakePhrase.ifBlank { "录入 Hey Jarvis" },
-                    sub = "免掏手机唤醒眼镜直接与 Jarvis 对话",
-                    onClick = onOpenWakeWord,
-                )
-            },
-        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ActionPill("个人偏好备注", { editingPersona = true }, quiet = true)
+            ActionPill("关联账号", onOpenAccounts, quiet = true)
+        }
     }
 
     if (editingName) {
@@ -727,29 +609,33 @@ fun JarvisMyProfileSection(
 }
 
 @Composable
-private fun ProfileStatCell(
-    label: String,
-    value: String,
-    highlight: Boolean,
-    onClick: () -> Unit,
+fun JarvisHudPageBar(
+    pageIndex: Int,
+    pageCount: Int,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onFirst: () -> Unit,
+    onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = Visor.colors
-    Column(
+    Row(
         modifier
+            .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(colors.surface)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .background(colors.raised)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(label, style = Visor.type.label, color = colors.textSecondary, maxLines = 1)
-        Spacer(Modifier.height(4.dp))
         Text(
-            value,
+            text = "镜片 ${pageIndex + 1}/$pageCount 页",
             style = Visor.type.label,
-            color = if (highlight) Color(0xFF30D158) else colors.textPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            color = colors.textPrimary,
+            modifier = Modifier.weight(1f).clickable(onClick = onFirst),
         )
+        ActionPill("◀ 上页", onPrev, enabled = pageIndex > 0, quiet = true)
+        ActionPill("下页 ▶", onNext, enabled = pageIndex + 1 < pageCount, quiet = pageIndex + 1 >= pageCount)
+        ActionPill("关屏", onClose, quiet = true)
     }
 }

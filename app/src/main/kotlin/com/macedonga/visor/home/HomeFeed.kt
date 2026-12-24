@@ -578,17 +578,13 @@ private fun Fact(label: String, value: String, dim: Boolean, modifier: Modifier)
 fun Places(
     onMedia: () -> Unit,
     onLive: () -> Unit,
-    onMetaAi: () -> Unit,
-    onSettings: () -> Unit,
     modifier: Modifier,
     forThisPair: Boolean = true,
     camera: Boolean = true,
 ) {
     Column(modifier) {
         NavRow(VisorIcons.Gallery, stringResource(R.string.home_place_media), null, onMedia)
-        // The Live and Jarvis connection settings are the connected pair's: not while the home shows another.
         if (camera) NavRow(VisorIcons.Live, stringResource(R.string.home_place_live), null, onLive, enabled = forThisPair)
-        NavRow(VisorIcons.Voice, "Jarvis 连接设置", null, onMetaAi, enabled = forThisPair)
     }
 }
 

@@ -302,10 +302,6 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                                 homeReturn.toTop = true
                                 backStack.add(LiveKey)
                             },
-                            onMetaAi = { backStack.add(AssistantSettingsKey) },
-                            onSettings = { selectRootTab(SettingsKey) },
-                            onOpenChat = { selectRootTab(JarvisChatKey) },
-                            onOpenWakeWord = { backStack.add(WakeWordKey) },
                             onDisplayTool = { tool ->
                                 when (tool) {
                                     DisplayTool.TELEPROMPTER -> backStack.add(PrompterKey)
@@ -317,9 +313,7 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                         )
                     }
                     entry<JarvisChatKey>(metadata = crossFade(SETTINGS_FADE_MS)) {
-                        JarvisChatScreen(
-                            onOpenSettings = { backStack.add(AssistantSettingsKey) },
-                        )
+                        JarvisChatScreen()
                     }
                     entry<DeviceKey> { DeviceScreen() }
                     entry<OnboardingKey> { key ->
@@ -346,10 +340,7 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                     entry<RequestLogKey> { RequestLogScreen() }
                     entry<MediaKey> { GalleryScreen() }
                     entry<SettingsKey>(metadata = crossFade(SETTINGS_FADE_MS)) {
-                        SettingsScreen(
-                            open = open,
-                            onOpenChat = { selectRootTab(JarvisChatKey) },
-                        )
+                        SettingsScreen(open = open)
                     }
                     entry<TopicKey> { TopicScreen(it.name, open) }
                     entry<AdvancedKey> { AdvancedScreen(open) }

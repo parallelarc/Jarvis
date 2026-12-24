@@ -206,11 +206,10 @@ class SettingsViewModel @Inject constructor(
     val jarvis: JarvisBridge,
 ) : ViewModel()
 
-/** Settings & My Profile (Tab 3): the lit pair on the stage, personal profile & Jarvis card, search, pinned tiles and topics. */
+/** Settings & My Profile (Tab 3): the lit pair on the stage, personal profile card, search, pinned tiles and topics. */
 @Composable
 fun SettingsScreen(
     open: (NavKey) -> Unit,
-    onOpenChat: () -> Unit = {},
     model: SettingsViewModel = hiltViewModel(),
 ) = SettingsHost(seeThrough = true) {
     val context = LocalContext.current
@@ -271,18 +270,10 @@ fun SettingsScreen(
         ) {
             item(key = "stage") { Spacer(Modifier.fillMaxWidth().height(stageHeight)) }
             item(key = "my_profile") {
-                val rememberedBat by model.lastSeen.battery.collectAsStateWithLifecycle()
-                val liveBat = glasses.device?.battery?.percent?.toInt() ?: rememberedBat?.glasses
                 JarvisMyProfileSection(
                     bridge = model.jarvis,
                     fallbackOwnerName = fallbackOwner,
-                    glassesConnected = glasses.link == LinkState.READY,
-                    glassesBattery = liveBat,
-                    onOpenChat = onOpenChat,
-                    onOpenJarvisConfig = { open(AssistantSettingsKey) },
-                    onOpenWakeWord = { open(WakeWordKey) },
                     onOpenAccounts = { open(AccountsKey) },
-                    onOpenMedia = { open(MediaKey) },
                 )
             }
             item(key = "search") {
@@ -297,18 +288,18 @@ fun SettingsScreen(
                         NavRow(VisorIcons.Apps, stringResource(R.string.apps_title), appsSummary(model), onClick = { open(AppsKey) })
                     }
                 }
-                // The Display's own pages, up front rather than inside the Glasses page.
+                // The Display's own pages, up front rather than inside the Glasses page (Accounts lives in My Profile above).
                 if (isDisplayProduct(product)) item(key = "display") {
                     Column(Modifier.padding(top = 14.dp)) {
                         NavRow(VisorIcons.Wifi, stringResource(R.string.wifi_networks), null, onClick = { open(WifiNetworksKey) })
-                        NavRow(VisorIcons.People, stringResource(R.string.accounts_title), null, onClick = { open(AccountsKey) })
                     }
                 }
                 for ((i, card) in Topic.CARDS.withIndex()) {
                     item(key = "card-$i") {
                         Column(Modifier.padding(top = 14.dp)) {
                             for (topic in card.filter { it.shownOn(product) }) {
-                                NavRow(topic.icon, stringResource(topic.title), summary(topic, model, state, product), onClick = { open(placeOf(topic)) })
+                                val rowTitle = if (topic == Topic.META_AI) "Jarvis 语音助手" else stringResource(topic.title)
+                                NavRow(topic.icon, rowTitle, summary(topic, model, state, product), onClick = { open(placeOf(topic)) })
                             }
                         }
                     }
@@ -635,9 +626,19 @@ private fun summary(topic: Topic, model: SettingsViewModel, state: SettingsState
     val changed = topic.keys.count { state.changed(it, settings.catalogue[it]) }
     val base = when (topic) {
         Topic.META_AI -> {
-            val config by model.assistant.config.collectAsStateWithLifecycle()
-            val sessionVoices by model.assistant.sessionVoices.collectAsStateWithLifecycle()
-            assistantWords(config.copy(tts = if (config.tts == TtsPath.GLASSES && phoneSpeaksVoice(settings.value(VOICE_KEY), sessionVoices)) TtsPath.PHONE else config.tts))
+            val jCfg by model.jarvis.config.collectAsStateWithLifecycle()
+            val jSt by model.jarvis.state.collectAsStateWithLifecycle()
+            if (jCfg.enabled) {
+                listOfNotNull(
+                    if (jSt.connected) "在线" else "未连接",
+                    jSt.voiceLabel.substringBefore(' ').trim().takeIf { it.isNotBlank() },
+                    jSt.customWakePhrase.takeIf { it.isNotBlank() },
+                ).joinToString(" · ")
+            } else {
+                val config by model.assistant.config.collectAsStateWithLifecycle()
+                val sessionVoices by model.assistant.sessionVoices.collectAsStateWithLifecycle()
+                assistantWords(config.copy(tts = if (config.tts == TtsPath.GLASSES && phoneSpeaksVoice(settings.value(VOICE_KEY), sessionVoices)) TtsPath.PHONE else config.tts))
+            }
         }
         Topic.LANGUAGE -> {
             val voice = settings.value(VOICE_KEY)
