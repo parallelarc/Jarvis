@@ -5,6 +5,8 @@ import android.util.Base64
 import android.util.Log
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesLink
+import com.macedonga.visor.core.connection.PrompterLook
+import com.macedonga.visor.core.connection.Teleprompter
 import com.macedonga.visor.core.connection.isDisplayBuild
 import com.macedonga.visor.core.connection.productId
 import com.macedonga.visor.core.identity.ConstellationManifest
@@ -37,6 +39,8 @@ import com.macedonga.visor.core.session.SecureLink
 import com.macedonga.visor.core.session.SessionCommand
 import com.macedonga.visor.core.session.TrustExchange
 import com.macedonga.visor.core.session.TrustResult
+import com.macedonga.visor.core.settings.GlassesSettings
+import com.macedonga.visor.core.settings.asBool
 import com.macedonga.visor.core.transport.Transport
 import com.macedonga.visor.core.transport.TransportClosedException
 import com.macedonga.visor.dat.ManifestSync
@@ -54,6 +58,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 import android.os.SystemClock
 import kotlinx.coroutines.CompletableDeferred
@@ -149,6 +154,8 @@ class VirtualBand @Inject constructor(
     private val manifests: Manifests,
     private val manifestSync: ManifestSync,
     private val toolkitStore: ToolkitStore,
+    private val settings: Provider<GlassesSettings>,
+    private val teleprompter: Provider<Teleprompter>,
     private val log: EventLog,
 ) {
     private val prefs = context.getSharedPreferences("virtual_band_v1", Context.MODE_PRIVATE)
@@ -468,20 +475,7 @@ class VirtualBand @Inject constructor(
                 }
                 VirtualGesture.Kind.DOUBLE_PINCH -> {
                     if (gesture == VirtualGesture.WAKE && bandPowerMode == 1L) {
-                        // Display sent ConfigReq {6: 1} (screen asleep / wake-only detector mode):
-                        // emit dedicated EmgImu$GestureEvent.Action.WAKE (action = 10) frames.
-                        // Never follow up with emitDoublePinch here: double-pinch is ignored in mode=1, and if Display
-                        // wakes after ~300ms it would immediately put the newly woken HUD back to sleep!
-                        logBoth("sending WAKE (action=10) while Display in sleep mode (mode=1)")
-                        emitRawGesture(activeSession, finger = 3, action = ACTION_WAKE)
-                        delay(25L)
-                        emitRawGesture(activeSession, finger = 4, action = ACTION_WAKE)
-                        delay(25L)
-                        emitWakeOnlyAction(activeSession)
-                        withTimeoutOrNull(600L) {
-                            while (bandPowerMode == 1L) delay(20L)
-                        }
-                        logBoth("post-WAKE bandPowerMode=$bandPowerMode")
+                        wakeDisplayFromSleep(activeSession)
                     } else {
                         // Two physical quick pinches + doubleTap classification (sleep when awake, or assistant)
                         emitDoublePinch(activeSession, gesture.finger)
@@ -489,11 +483,17 @@ class VirtualBand @Inject constructor(
                 }
             }
         }
+        val mount = connection.state.value.device?.mount
+        val wakeOffHead = gesture == VirtualGesture.WAKE && bandPowerMode == 1L && mount != "DON"
         _state.update {
             it.copy(
                 sentCount = it.sentCount + times,
                 lastGesture = gesture.wireName,
-                lastNote = "已发送：${gesture.labelZh}" + if (times > 1) " ×$times" else "",
+                lastNote = if (wakeOffHead) {
+                    "请先戴上眼镜（脱下状态眼镜硬件禁止点亮屏幕）"
+                } else {
+                    "已发送：${gesture.labelZh}" + if (times > 1) " ×$times" else ""
+                },
             )
         }
         return Result.success(
@@ -505,6 +505,61 @@ class VirtualBand @Inject constructor(
                 .put("subscribed", _state.value.gesturesSubscribed)
                 .put("ackCount", _state.value.ackCount),
         )
+    }
+
+    /**
+     * Three-stage Display wake sequence when `bandPowerMode == 1` (`SLEEP/WAKE_ONLY`):
+     * 1. Native `svc52822` `GESTURE_EMG_MIDDLE_FINGER_IA` (`finger = 3, action = 13 [ia]`, mapped in firmware to `KEYCODE_WAKEUP`),
+     *    plus `action = 10 [wake]`.
+     * 2. If still asleep after 240 ms: non-intrusive RLDrive toggle-and-restore on `accessibility_display_daltonizer_enabled`
+     *    (which Display's settings service explicitly hooks to wake the display without opening/closing any HUD app).
+     * 3. If still asleep after 550 ms: brief `svc28` `APP_TELEPROMPTER` start/stop wake pulse.
+     */
+    private suspend fun wakeDisplayFromSleep(activeSession: GlassesSession) {
+        val mount = connection.state.value.device?.mount
+        logBoth("waking Display from sleep (mode=1, mount=$mount): stage 1 -> svc52822 ACTION_IA(13)")
+        emitRawGesture(activeSession, finger = 3, action = ACTION_IA)
+        delay(20L)
+        emitRawGesture(activeSession, finger = 4, action = ACTION_IA)
+        delay(20L)
+        emitRawGesture(activeSession, finger = 3, action = ACTION_WAKE)
+        withTimeoutOrNull(240L) {
+            while (bandPowerMode == 1L) delay(20L)
+        }
+        if (bandPowerMode != 1L) {
+            logBoth("Display woke via stage 1 (svc52822 ACTION_IA)")
+            return
+        }
+
+        // Stage 2: firmware wake hook on accessibility_display_daltonizer_enabled (preserves current HUD app)
+        val gs = settings.get()
+        val curDalton = asBool(gs.value(KEY_WAKE_DALTONIZER))
+        val wroteDalton = gs.writeQuietly(KEY_WAKE_DALTONIZER, (!curDalton).toString())
+        if (wroteDalton) {
+            logBoth("stage 2 -> RLDrive wake hook ($KEY_WAKE_DALTONIZER -> ${!curDalton}, will restore $curDalton)")
+            scope.launch {
+                delay(750L)
+                gs.writeQuietly(KEY_WAKE_DALTONIZER, curDalton.toString())
+            }
+            withTimeoutOrNull(550L) {
+                while (bandPowerMode == 1L) delay(25L)
+            }
+            if (bandPowerMode != 1L) {
+                logBoth("Display woke via stage 2 (RLDrive wake hook)")
+                return
+            }
+        }
+
+        // Stage 3: svc28 smartglasses_appmanager start/stop pulse
+        logBoth("stage 3 -> svc28 Teleprompter wake pulse")
+        val tp = teleprompter.get()
+        tp.show(" ", PrompterLook(sizeSp = 24.0, paged = true, followVoice = false))
+        withTimeoutOrNull(450L) {
+            while (bandPowerMode == 1L) delay(25L)
+        }
+        delay(40L)
+        tp.close()
+        logBoth("post-wake bandPowerMode=$bandPowerMode (mount=$mount)")
     }
 
     private suspend fun emitDoublePinch(activeSession: GlassesSession, finger: Int) {
@@ -527,15 +582,6 @@ class VirtualBand @Inject constructor(
         emitRawGesture(activeSession, finger, action = 4)
         delay(5L)
         emitDerivedGesture(activeSession, finger, derived = 2)
-    }
-
-    private fun emitWakeOnlyAction(activeSession: GlassesSession) {
-        val seqNum = gestureSeq.getAndIncrement()
-        val nowUs = SystemClock.elapsedRealtimeNanos() / 1_000L
-        val payload = Wire.fieldVarint(1, seqNum.toLong()) +
-            Wire.fieldVarint(2, nowUs) +
-            Wire.fieldVarint(4, ACTION_WAKE.toLong())
-        dispatchBandEvent(activeSession, lowType = STREAM_TYPE_GESTURE, payload = payload)
     }
 
     private fun emitRawGesture(activeSession: GlassesSession, finger: Int, action: Int) {
@@ -768,6 +814,8 @@ class VirtualBand @Inject constructor(
         private const val STREAM_HIGH_BYTE = 0x0200
         private const val STREAM_TYPE_GESTURE = 13
         private const val ACTION_WAKE = 10
+        private const val ACTION_IA = 13
+        private const val KEY_WAKE_DALTONIZER = "accessibility_display_daltonizer_enabled"
         private const val GESTURE_RECONNECT_COOLDOWN_MS = 6_000L
         private const val AUTO_RETRY_COOLDOWN_MS = 12_000L
     }
