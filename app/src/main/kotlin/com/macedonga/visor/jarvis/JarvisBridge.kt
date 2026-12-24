@@ -39,8 +39,10 @@ import com.macedonga.visor.core.connection.Teleprompter
 import com.macedonga.visor.core.connection.VideoKind
 import com.macedonga.visor.core.connection.isDisplayBuild
 import com.macedonga.visor.core.media.ConfigBusy
+import com.macedonga.visor.core.media.ConfigState
 import com.macedonga.visor.core.media.GlassesConfig
 import com.macedonga.visor.core.media.LiveStream
+import com.macedonga.visor.core.media.McParam
 import com.macedonga.visor.core.media.MediaImport
 import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.settings.GlassesSettings
@@ -62,6 +64,7 @@ import java.nio.ByteOrder
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -202,6 +205,7 @@ class JarvisBridge @Inject constructor(
     @Volatile private var lastLiveHeic: Boolean = false
     @Volatile private var lastLiveTakenAt: Long = 0L
     @Volatile private var lastLiveUri: String = ""
+    private val programmaticCapturesInFlight = AtomicInteger(0)
     @Volatile private var lastPushedPreviewHandle: String = ""
     @Volatile private var asyncVideoBeforeHandles: Set<String> = emptySet()
     @Volatile private var bgSyncJob: Job? = null
@@ -270,6 +274,7 @@ class JarvisBridge @Inject constructor(
                 }
             } else {
                 _state.update { it.copy(asyncRecordingVideo = false, asyncCapturingPhoto = true) }
+                programmaticCapturesInFlight.incrementAndGet()
                 try {
                     shutter.stop()
                     val wantFrames = if (micJob?.isActive == true) 1 else 4
@@ -291,6 +296,7 @@ class JarvisBridge @Inject constructor(
                         _state.update { it.copy(queuedVisualCount = it.queuedVisualCount + frames.length()) }
                     }
                 } finally {
+                    programmaticCapturesInFlight.decrementAndGet()
                     _state.update { it.copy(asyncCapturingPhoto = false) }
                 }
             }
@@ -367,14 +373,14 @@ class JarvisBridge @Inject constructor(
                     .map { it.device?.camera }
                     .distinctUntilChanged()
                     .collect { cam ->
-                        if (cam == CAMERA_PHOTO_STARTED || cam == CAMERA_PREVIEW_PHOTO_STARTED) {
+                        if ((cam == CAMERA_PHOTO_STARTED || cam == CAMERA_PREVIEW_PHOTO_STARTED) && programmaticCapturesInFlight.get() == 0) {
                             delay(650)
                             media.refresh()
                             scheduleIdleGallerySync()
                         }
                     }
             }
-            // As soon as any new photo OR video's ~1s Bluetooth preview JPEG arrives on the phone, proactively push it to Mac jarvisd!
+            // As soon as any new physical-shutter photo OR video's ~1s Bluetooth preview JPEG arrives on the phone, proactively push it to Mac jarvisd!
             scope.launch {
                 var seeded = false
                 combine(media.captures, media.previews) { list, prevs ->
@@ -389,6 +395,7 @@ class JarvisBridge @Inject constructor(
                         lastPushedPreviewHandle = capture.handle
                         return@collect
                     }
+                    if (programmaticCapturesInFlight.get() > 0) return@collect
                     if (capture.handle == lastPushedPreviewHandle) return@collect
                     lastPushedPreviewHandle = capture.handle
                     val ws = socket ?: return@collect
@@ -1040,8 +1047,9 @@ class JarvisBridge @Inject constructor(
     /**
      * 100% Zero-HUD-Hijack Asynchronous Background Photo Capture:
      * Never opens the App Drawer or switches away from an active conversation HUD.
-     * 1. Probes fast native still shutter (`shutter.photo` + `virtualBand.triggerAsyncInstantCapture`).
-     * 2. Immediately executes `AGENTIC_START_RECORDING` (0.85s silent background ISP burst) -> `CLOSE_APP_CAPTURE`,
+     * 1. Fires native 12MP still shutter (`shutter.photo` via `action.robusta.capture`, ~0.25s on Display with `ROBUSTA` active)
+     *    + `virtualBand.triggerAsyncInstantCapture` fallback.
+     * 2. Falls back to `AGENTIC_START_RECORDING` (0.85s silent background ISP burst) -> `CLOSE_APP_CAPTURE` if needed,
      *    pulling the crisp `1080x1440` native hardware-ISP JPEG over pure Bluetooth `svc20` Airship in ~1.0s
      *    (zero Wi-Fi Direct delay, zero voice-recording drop!).
      * 3. Falls back to `live.snapOverBluetooth()` only if background shutter is unavailable and mic is idle.
@@ -1058,72 +1066,78 @@ class JarvisBridge @Inject constructor(
         if (connection.state.value.link != LinkState.READY) {
             return JSONObject().put("ok", false).put("error", "GLASSES_OFFLINE")
         }
-        val beforeHandles = media.captures.value.map { it.handle }.toSet()
-        val info = connection.state.value.info
-        val isDisplay = isDisplayBuild(info?.build) || info?.model.equals("greatwhite", ignoreCase = true)
+        programmaticCapturesInFlight.incrementAndGet()
+        try {
+            val beforeHandles = media.captures.value.map { it.handle }.toSet()
+            val info = connection.state.value.info
+            val isDisplay = isDisplayBuild(info?.build) || info?.model.equals("greatwhite", ignoreCase = true)
 
-        var triggerMode: String? = null
-        // Tier 1: Zero-UI direct still shutter probe (<1.2s max)
-        if (shutter.photo(timeoutMs = 550L)) {
-            triggerMode = "robusta_shutter"
-        } else if (isDisplay && connection.state.value.device?.mount == "DON") {
-            val bandInstant = virtualBand.triggerAsyncInstantCapture(timeoutMs = 650L)
-            if (bandInstant.isSuccess) {
-                triggerMode = bandInstant.getOrNull() ?: "band_instant_action_capture"
+            var triggerMode: String? = null
+            // Tier 1: Zero-UI direct 12MP native still shutter (~0.25s on Display when ROBUSTA is active)
+            val shutterBudgetMs = if (glassesConfig.state.value.values[ROBUSTA] == true) 1_800L else 600L
+            if (shutter.photo(timeoutMs = shutterBudgetMs)) {
+                triggerMode = "robusta_shutter"
+            } else if (isDisplay && connection.state.value.device?.mount == "DON") {
+                val bandInstant = virtualBand.triggerAsyncInstantCapture(timeoutMs = 650L)
+                if (bandInstant.isSuccess) {
+                    triggerMode = bandInstant.getOrNull() ?: "band_instant_action_capture"
+                }
             }
+
+            // Tier 2: Proven zero-UI background Agentic ISP micro-burst (~0.85s capture + ~1.0s pure Bluetooth ISP JPEG)
+            if (triggerMode == null) {
+                val burstStarted = shutter.video(VideoKind.VIDEO)
+                if (burstStarted) {
+                    delay(850L)
+                    shutter.stop()
+                    triggerMode = "agentic_isp_burst"
+                }
+            }
+
+            // Tier 3: LiveStream fallback ONLY when voice mic is idle (Wi-Fi Direct would interrupt Bluetooth mic)
+            if (triggerMode == null) {
+                if (micJob?.isActive == true) {
+                    return JSONObject().put("ok", false).put("error", "CAMERA_BUSY_DURING_VOICE")
+                }
+                val snap = live.snapOverBluetooth()
+                if (snap == null) {
+                    val foldedInCase = connection.state.value.device?.let { it.battery?.charging == true && it.hinge != "OPEN" } == true
+                    return JSONObject().put("ok", false).put("error", if (foldedInCase) "GLASSES_IN_CASE" else "CAMERA_SNAP_FAILED")
+                }
+                val now = System.currentTimeMillis()
+                val savedUri = runCatching { live.outputs.savePhoto(snap.bytes, now, heic = snap.heic) }.getOrNull()
+                val captureId = "live-$now"
+                lastLiveCaptureId = captureId
+                lastLiveRawBytes = snap.bytes
+                lastLiveHeic = snap.heic
+                lastLiveTakenAt = now
+                lastLiveUri = savedUri?.toString().orEmpty()
+
+                val maxSide = if (highRes) 4032 else 2560
+                val quality = if (highRes) 95 else 92
+                val (jpeg, bounds) = decodeUprightJpeg(snap.bytes, maxSide = maxSide, quality = quality)
+                    ?: (snap.bytes to imageBounds(snap.bytes))
+                return JSONObject()
+                    .put("ok", true)
+                    .put("captureId", captureId)
+                    .put("captureMode", if (snap.heic) "bluetooth_live_heic" else "bluetooth_live_frame")
+                    .put("isHd", highRes || !snap.heic)
+                    .put("savedToGallery", savedUri != null)
+                    .put("width", bounds.first)
+                    .put("height", bounds.second)
+                    .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
+            }
+
+            val allowWifiHd = highRes && micJob?.isActive != true
+            return collectNativeGlassesPhotoPayload(
+                beforeHandles = beforeHandles,
+                highRes = allowWifiHd,
+                captureMode = triggerMode,
+                allowVideoPoster = true,
+            )
+        } finally {
+            programmaticCapturesInFlight.decrementAndGet()
         }
-
-        // Tier 2: Proven zero-UI background Agentic ISP micro-burst (~0.85s capture + ~1.0s pure Bluetooth ISP JPEG)
-        if (triggerMode == null) {
-            val burstStarted = shutter.video(VideoKind.VIDEO)
-            if (burstStarted) {
-                delay(850L)
-                shutter.stop()
-                triggerMode = "agentic_isp_burst"
-            }
-        }
-
-        // Tier 3: LiveStream fallback ONLY when voice mic is idle (Wi-Fi Direct would interrupt Bluetooth mic)
-        if (triggerMode == null) {
-            if (micJob?.isActive == true) {
-                return JSONObject().put("ok", false).put("error", "CAMERA_BUSY_DURING_VOICE")
-            }
-            val snap = live.snapOverBluetooth()
-            if (snap == null) {
-                val foldedInCase = connection.state.value.device?.let { it.battery?.charging == true && it.hinge != "OPEN" } == true
-                return JSONObject().put("ok", false).put("error", if (foldedInCase) "GLASSES_IN_CASE" else "CAMERA_SNAP_FAILED")
-            }
-            val now = System.currentTimeMillis()
-            val savedUri = runCatching { live.outputs.savePhoto(snap.bytes, now, heic = snap.heic) }.getOrNull()
-            val captureId = "live-$now"
-            lastLiveCaptureId = captureId
-            lastLiveRawBytes = snap.bytes
-            lastLiveHeic = snap.heic
-            lastLiveTakenAt = now
-            lastLiveUri = savedUri?.toString().orEmpty()
-
-            val maxSide = if (highRes) 4032 else 2560
-            val quality = if (highRes) 95 else 92
-            val (jpeg, bounds) = decodeUprightJpeg(snap.bytes, maxSide = maxSide, quality = quality)
-                ?: (snap.bytes to imageBounds(snap.bytes))
-            return JSONObject()
-                .put("ok", true)
-                .put("captureId", captureId)
-                .put("captureMode", if (snap.heic) "bluetooth_live_heic" else "bluetooth_live_frame")
-                .put("isHd", highRes || !snap.heic)
-                .put("savedToGallery", savedUri != null)
-                .put("width", bounds.first)
-                .put("height", bounds.second)
-                .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
-        }
-
-        val allowWifiHd = highRes && micJob?.isActive != true
-        return collectNativeGlassesPhotoPayload(
-            beforeHandles = beforeHandles,
-            highRes = allowWifiHd,
-            captureMode = triggerMode,
-            allowVideoPoster = true,
-        )
     }
 
     /**
@@ -1150,6 +1164,7 @@ class JarvisBridge @Inject constructor(
             @Suppress("UNREACHABLE_CODE")
             null
         } ?: return JSONObject().put("ok", false).put("error", "CAPTURE_NOT_LISTED")
+        lastPushedPreviewHandle = created.handle
 
         if (highRes && !created.isVideo) {
             var kept = media.index.entries.value[created.handle]
@@ -1230,21 +1245,26 @@ class JarvisBridge @Inject constructor(
         }
         val cleanSec = durationSec.coerceIn(2, 15)
         val beforeHandles = media.captures.value.map { it.handle }.toSet()
-        val started = if (shutter.recording.first()) true else shutter.video(VideoKind.VIDEO)
-        if (!started) {
-            sendCameraError(ws, requestId, "VIDEO_START_NO_ACK")
-            return
+        programmaticCapturesInFlight.incrementAndGet()
+        try {
+            val started = if (shutter.recording.first()) true else shutter.video(VideoKind.VIDEO)
+            if (!started) {
+                sendCameraError(ws, requestId, "VIDEO_START_NO_ACK")
+                return
+            }
+            delay(cleanSec * 1_000L)
+            shutter.stop()
+            val wantFrames = if (micJob?.isActive == true) 1 else extractFrames.coerceIn(1, 6)
+            val payload = collectFinishedVideoClipPayload(beforeHandles, extractFrames = wantFrames)
+                .put("durationSec", cleanSec)
+            if (!payload.optBoolean("ok", false)) {
+                sendCameraError(ws, requestId, payload.optString("error", "VIDEO_CLIP_PULL_FAILED"))
+                return
+            }
+            ws.send(payload.put("type", "camera.result").put("requestId", requestId).toString())
+        } finally {
+            programmaticCapturesInFlight.decrementAndGet()
         }
-        delay(cleanSec * 1_000L)
-        shutter.stop()
-        val wantFrames = if (micJob?.isActive == true) 1 else extractFrames.coerceIn(1, 6)
-        val payload = collectFinishedVideoClipPayload(beforeHandles, extractFrames = wantFrames)
-            .put("durationSec", cleanSec)
-        if (!payload.optBoolean("ok", false)) {
-            sendCameraError(ws, requestId, payload.optString("error", "VIDEO_CLIP_PULL_FAILED"))
-            return
-        }
-        ws.send(payload.put("type", "camera.result").put("requestId", requestId).toString())
     }
 
     private suspend fun collectFinishedVideoClipPayload(
@@ -1909,11 +1929,110 @@ class JarvisBridge @Inject constructor(
                     for (line in eventLog.lines.value.takeLast(limit)) arr.put(line)
                     sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("lines", arr))
                 }
+                "config_get", "config_read", "config_set" -> sendRpcResult(ws, requestId, handleConfigControl(action, msg))
                 else -> sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", "UNKNOWN_GLASSES_ACTION: $action"))
             }
         } catch (e: Exception) {
             sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", e.message ?: "GLASSES_CONTROL_ERROR"))
         }
+    }
+
+    /**
+     * The glasses' MobileConfig (Meta's server-side switches). `config_get` answers from what Visor last read or wrote;
+     * `config_read` pulls a fresh bug report over Wi-Fi Direct (Bluetooth fallback) unless `force` is false and
+     * something was read before; `config_set` writes `values` (param name to bool, int, double or string) over the
+     * current table and, with `confirm`, reads the glasses again so `landed` says whether their report shows them.
+     * Most switches apply after the glasses restart.
+     */
+    private suspend fun handleConfigControl(action: String, msg: JSONObject): JSONObject = withContext(Dispatchers.IO) {
+        val names: List<String> = msg.optJSONArray("names")?.let { a -> List(a.length()) { a.getString(it) } }.orEmpty()
+        fun picked(map: Map<String, Any>): JSONObject {
+            val out = JSONObject()
+            for (n in names) out.put(n, map[n] ?: JSONObject.NULL)
+            return out
+        }
+        fun summary(s: ConfigState): JSONObject = JSONObject()
+            .put("paramsCount", s.params.size)
+            .put("boot", s.boot ?: JSONObject.NULL)
+            .put("readAt", s.readAt ?: JSONObject.NULL)
+            .put("reportedAt", s.reportedAt ?: JSONObject.NULL)
+            .put("unserved", s.unserved)
+            .put("busy", s.busy?.name ?: JSONObject.NULL)
+            .put("note", s.note?.let { JSONObject().put("kind", it.kind.name).put("why", it.why) } ?: JSONObject.NULL)
+        suspend fun readFresh(): Boolean {
+            if (media.importing.value) runCatching { media.stop() }
+            val loaded = glassesConfig.readOverWifi(live, force = true)
+            withTimeoutOrNull(15_000L) { connection.state.first { it.link == LinkState.READY } }
+            return loaded && glassesConfig.state.value.params.isNotEmpty()
+        }
+        // What tables() accepts per param type: 1 bool, 2 int64, 3 string, 4 double; it silently drops the rest.
+        fun fits(p: McParam, v: Any) = when (p.type) {
+            1 -> v is Boolean
+            2 -> v is Long || v is Int
+            3 -> v is String
+            4 -> v is Number
+            else -> false
+        }
+        fun same(a: Any?, b: Any) = a == b || (a is Number && b is Number && a.toDouble() == b.toDouble())
+
+        if (!awaitGlassesReady()) return@withContext JSONObject().put("ok", false).put("error", "GLASSES_NOT_CONNECTED")
+        when (action) {
+            "config_get" -> {
+                val s = glassesConfig.state.value
+                JSONObject().put("ok", true).put("summary", summary(s))
+                    .put("values", if (names.isEmpty()) JSONObject(s.values) else picked(s.values))
+                    .put("reported", if (names.isEmpty()) JSONObject(s.reported) else picked(s.reported))
+            }
+            "config_read" -> {
+                val fresh = if (msg.optBoolean("force", true) || glassesConfig.state.value.params.isEmpty()) readFresh() else true
+                val s = glassesConfig.state.value
+                JSONObject().put("ok", fresh).put("summary", summary(s)).put("values", picked(s.values)).put("reported", picked(s.reported))
+            }
+            "config_set" -> {
+                val changes = LinkedHashMap<String, Any>()
+                msg.optJSONObject("values")?.let { v ->
+                    for (k in v.keys()) {
+                        val x = v.get(k)
+                        if (x != JSONObject.NULL) changes[k] = if (x is Int) x.toLong() else x
+                    }
+                }
+                if (changes.isEmpty()) return@withContext JSONObject().put("ok", false).put("error", "NO_VALUES")
+                if ((msg.optBoolean("refresh") || glassesConfig.state.value.params.isEmpty()) && !readFresh()) {
+                    return@withContext JSONObject().put("ok", false).put("error", "CONFIG_NOT_READ")
+                }
+                val params = glassesConfig.state.value.params
+                val unknown = changes.keys.filter { it !in params }
+                if (unknown.isNotEmpty()) return@withContext JSONObject().put("ok", false).put("error", "UNKNOWN_PARAMS: ${unknown.joinToString()}")
+                val mistyped = changes.filter { (k, v) -> !fits(params.getValue(k), v) }.keys
+                if (mistyped.isNotEmpty()) return@withContext JSONObject().put("ok", false).put("error", "TYPE_MISMATCH: ${mistyped.joinToString()}")
+                val why = glassesConfig.send(changes)
+                val out = JSONObject().put("summary", summary(glassesConfig.state.value)).put("values", picked(glassesConfig.state.value.values))
+                if (why != null) {
+                    out.put("ok", false).put("error", "NOT_SENT: $why")
+                } else {
+                    out.put("ok", true)
+                    if (msg.optBoolean("confirm")) {
+                        val fresh = readFresh()
+                        val s = glassesConfig.state.value
+                        out.put("confirmed", fresh)
+                            .put("landed", fresh && changes.all { (k, v) -> same(s.reported[k], v) })
+                            .put("reported", picked(s.reported))
+                            .put("summary", summary(s))
+                    }
+                }
+                out
+            }
+            else -> JSONObject().put("ok", false).put("error", "UNKNOWN_CONFIG_ACTION: $action")
+        }
+    }
+
+    /** The link READY, reconnected once when it is not; false when the glasses stay unreachable. */
+    private suspend fun awaitGlassesReady(): Boolean {
+        if (connection.state.value.link != LinkState.READY) {
+            runCatching { GlassesService.reconnect(context) }
+            withTimeoutOrNull(20_000L) { connection.state.first { it.link == LinkState.READY } }
+        }
+        return connection.state.value.link == LinkState.READY
     }
 
     private suspend fun handlePhoneControl(ws: WebSocket, requestId: String, msg: JSONObject) {

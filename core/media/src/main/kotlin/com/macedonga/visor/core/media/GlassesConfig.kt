@@ -2,6 +2,7 @@ package com.macedonga.visor.core.media
 
 import android.content.Context
 import com.macedonga.visor.core.connection.GlassesConnection
+import com.macedonga.visor.core.session.LinkState
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
@@ -135,29 +136,35 @@ class GlassesConfig(
 
     /**
      * Reads the glasses' MobileConfig over Wi-Fi Direct (~10-20s even for 5 MB AirShield 16 full reports),
-     * falling back to Bluetooth if Wi-Fi Direct cannot be opened.
+     * falling back to Bluetooth if Wi-Fi Direct cannot be opened. Without [force], what was read before is kept.
      */
-    suspend fun readOverWifi(live: LiveStream): Boolean {
-        if (_state.value.params.isNotEmpty()) return true
+    suspend fun readOverWifi(live: LiveStream, force: Boolean = false): Boolean {
+        if (!force && _state.value.params.isNotEmpty()) return true
         reading?.takeIf { it.isActive }?.let { return it.await() }
-        val done = CompletableDeferred<Boolean>().also { waiting = it }
+        var done = CompletableDeferred<Boolean>().also { waiting = it }
         _state.update { it.copy(busy = ConfigBusy.READING_FULL, note = null) }
+        var succeeded = false
         return try {
+            var wifiGot = false
             val wifiErr = live.overWifi { mux ->
                 media.requestBugReportOn(mux, mode = null)
-                val ok = withTimeoutOrNull(90_000L) { done.await() } == true
-                if (ok) null else "bug_report_timeout"
+                wifiGot = withTimeoutOrNull(90_000L) { done.await() } == true
+                if (wifiGot) null else "bug_report_timeout"
             }
-            if (wifiErr == null && _state.value.params.isNotEmpty()) {
+            succeeded = if (wifiErr == null && wifiGot && _state.value.params.isNotEmpty()) {
                 true
             } else {
+                if (done.isCompleted) {
+                    done = CompletableDeferred<Boolean>().also { waiting = it }
+                }
+                withTimeoutOrNull(15_000L) { connection.state.first { it.link == LinkState.READY } }
                 media.requestBugReport(null)
-                withTimeoutOrNull(READ_TIMEOUT_MS) { done.await() } == true
+                withTimeoutOrNull(READ_TIMEOUT_MS) { done.await() } == true && _state.value.params.isNotEmpty()
             }
+            succeeded
         } finally {
             waiting = null
-            val ok = _state.value.params.isNotEmpty()
-            _state.update { it.copy(busy = null, note = if (ok) it.note else ConfigNote(ConfigNote.Kind.NOT_READ)) }
+            _state.update { it.copy(busy = null, note = if (succeeded) it.note else ConfigNote(ConfigNote.Kind.NOT_READ)) }
         }
     }
 

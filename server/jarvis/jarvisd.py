@@ -239,6 +239,7 @@ class JarvisHubState:
         self.pending_rpc: dict[str, asyncio.Future] = {}
         self.latest_pushed_photo: dict[str, Any] | None = None
         self.visual_context_queue: list[dict[str, Any]] = []
+        self.last_steered_capture_id: str = ""
         PHOTO_CACHE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def _fresh_visual_queue(self, ttl_sec: float = 180.0) -> list[dict[str, Any]]:
@@ -531,6 +532,12 @@ class JarvisHubState:
 
     async def ingest_async_visual_context(self, ev: dict[str, Any], *, default_kind: str = "photo") -> int:
         """Persist asynchronous photo/video frames and either hot-steer an active Codex turn or queue for the next utterance."""
+        raw_cid = str(ev.get("captureId") or "").strip()
+        if raw_cid and (
+            raw_cid == self.last_steered_capture_id
+            or any(item.get("captureId") == raw_cid for item in self._fresh_visual_queue())
+        ):
+            return self.queued_visual_frame_count()
         kind = str(ev.get("kind") or default_kind)
         persisted = self._persist_multi_frame_result(dict(ev), default_prefix=f"async_{kind}")
         saved_paths: list[str] = list(persisted.get("savedPaths") or [])
@@ -557,6 +564,8 @@ class JarvisHubState:
                 else f"[用户在你思考期间异步补拍了 {len(saved_paths)} 张眼镜第一视角画面（captureId={cid}），请结合最新画面继续回答。]"
             )
             if await self.codex.steer_master_images(note, saved_paths):
+                if cid:
+                    self.last_steered_capture_id = cid
                 await self.push_hud(f"◐ 已注入 {len(saved_paths)} 帧新画面\nJarvis 正在结合画面思考…")
                 await self.send_json("state.sync", state=self.snapshot())
                 print(f"[camera] Hot-steered {len(saved_paths)} async {kind} frame(s) into active Codex turn ({cid})", flush=True)
@@ -874,13 +883,16 @@ class JarvisHubState:
     # ---------------- Android Bridge Event Ingestion ----------------
 
     async def on_pcm_frame(self, pcm_bytes: bytes) -> None:
-        if self.phase != "recording" or self.speech_turn is None:
+        turn = self.speech_turn
+        if self.phase != "recording" or turn is None:
             return
-        live_text = await asyncio.to_thread(self.speech_turn.accept_pcm16, pcm_bytes)
+        live_text = await asyncio.to_thread(turn.accept_pcm16, pcm_bytes)
+        if self.phase != "recording" or self.speech_turn is not turn:
+            return
         now = time.monotonic()
         if now - self.last_hud_push >= 0.65:
             self.last_hud_push = now
-            secs = int(self.speech_turn.duration_sec)
+            secs = int(turn.duration_sec)
             mm, ss = divmod(secs, 60)
             qn = self.queued_visual_frame_count()
             tag = f" · 📎{qn}帧" if qn > 0 else ""
@@ -1089,7 +1101,9 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         if err := require_localhost(request):
             return err
         body = await request.json()
-        timeout = float(body.pop("_timeout", 15.0))
+        action = str(body.get("action", ""))
+        default_timeout = 180.0 if action in ("config_read", "config_set") else 15.0
+        timeout = float(body.pop("_timeout", default_timeout))
         try:
             res = await state.call_bridge_rpc("glasses.control", timeout=timeout, **body)
             return JSONResponse(res)

@@ -496,6 +496,16 @@ class JarvisHubTests(unittest.TestCase):
                     if state.queued_visual_frame_count() == 3:
                         break
                     time.sleep(0.02)
+                # Duplicate push with the same captureId must be deduplicated
+                ws.send_json(
+                    {
+                        "type": "camera.context_queued",
+                        "kind": "photo",
+                        "captureId": "async-p1",
+                        "frames": [{"index": 0, "timeMs": 0, "width": 1080, "height": 1440, "jpegBase64": fake_b64_1}],
+                    }
+                )
+                time.sleep(0.05)
                 st = client.get("/api/v1/status", headers=headers).json()
                 self.assertEqual(st["queuedVisualCount"], 3)
 
