@@ -194,8 +194,13 @@ data class JarvisState(
     val availableVoices: List<JarvisVoiceOption> = DEFAULT_JARVIS_VOICES,
     val customWakePhrase: String = "",
     val customWakeEnabled: Boolean = false,
+    val hudActive: Boolean = false,
+    val hudShowingDeck: Boolean = false,
+    val hudPageIndex: Int = 0,
+    val hudPageCount: Int = 0,
 ) {
     val active: Boolean get() = phase != JarvisPhase.IDLE
+    val hasMultiPageHud: Boolean get() = hudShowingDeck && hudPageCount > 1
 }
 
 /** Normalize an HTTP(S) or WS(S) base address into the WebSocket bridge endpoint URL. */
@@ -308,7 +313,18 @@ class JarvisBridge @Inject constructor(
 
     suspend fun connectVirtualBand() = virtualBand.connect()
     suspend fun disconnectVirtualBand() = virtualBand.disconnect()
-    suspend fun triggerVirtualGesture(gesture: VirtualGesture, repeat: Int = 1) = virtualBand.sendGesture(gesture, repeat)
+    suspend fun triggerVirtualGesture(gesture: VirtualGesture, repeat: Int = 1): Result<JSONObject> {
+        val cur = _state.value
+        if (cur.hasMultiPageHud) {
+            when (gesture) {
+                VirtualGesture.SCROLL_DOWN, VirtualGesture.SCROLL_RIGHT -> requestHudPage("next")
+                VirtualGesture.SCROLL_UP, VirtualGesture.SCROLL_LEFT -> requestHudPage("prev")
+                VirtualGesture.BACK -> requestHudPage("close")
+                else -> Unit
+            }
+        }
+        return virtualBand.sendGesture(gesture, repeat)
+    }
     suspend fun openCameraViaVirtualBand() = virtualBand.openCameraViewfinder()
 
     /**
@@ -594,12 +610,20 @@ class JarvisBridge @Inject constructor(
         socket?.send(JSONObject().put("type", "chat.speak").put("text", clean).toString())
     }
 
-    /** Show any chat bubble's 3-line summary on the glasses 28sp Teleprompter HUD. */
+    /** Show any chat bubble's full paginated document on the glasses 28sp Teleprompter HUD. */
     fun pushMessageToHud(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
         ensureStarted()
         socket?.send(JSONObject().put("type", "chat.hud").put("text", clean).toString())
+    }
+
+    /** Navigate or close the active multi-page glasses HUD (`next`, `prev`, `first`, `last`, `goto`, `close`). */
+    fun requestHudPage(action: String, page: Int? = null) {
+        ensureStarted()
+        val msg = JSONObject().put("type", "hud.page").put("action", action)
+        if (page != null) msg.put("page", page)
+        socket?.send(msg.toString())
     }
 
     /** Load and LRU-cache an attached turn photo from `jarvisd` (`/api/v1/photos/{filename}`). */
@@ -1316,6 +1340,7 @@ class JarvisBridge @Inject constructor(
         val err = remote.optString("lastError")
         val transcript = remote.optString("transcript")
         val summary = remote.optString("lastAnswerSummary")
+        val hudObj = remote.optJSONObject("hud")
         val voiceObj = remote.optJSONObject("voice")
         val parsedVoices = buildList {
             val arr = voiceObj?.optJSONArray("availableVoices")
@@ -1351,6 +1376,10 @@ class JarvisBridge @Inject constructor(
                 macLanUrl = lanUrl.ifBlank { cur.macLanUrl },
                 macTailscaleUrl = tsUrl.ifBlank { cur.macTailscaleUrl },
                 queuedVisualCount = remote.optInt("queuedVisualCount", cur.queuedVisualCount),
+                hudActive = hudObj?.optBoolean("active", cur.hudActive) ?: cur.hudActive,
+                hudShowingDeck = hudObj?.optBoolean("showingDeck", cur.hudShowingDeck) ?: cur.hudShowingDeck,
+                hudPageIndex = hudObj?.optInt("pageIndex", cur.hudPageIndex) ?: cur.hudPageIndex,
+                hudPageCount = hudObj?.optInt("pageCount", cur.hudPageCount) ?: cur.hudPageCount,
                 voiceId = voiceObj?.optString("voiceId")?.takeIf { it.isNotBlank() } ?: cur.voiceId,
                 voiceLabel = voiceObj?.optString("voiceLabel")?.takeIf { it.isNotBlank() } ?: cur.voiceLabel,
                 ttsMode = voiceObj?.optString("ttsMode")?.takeIf { it.isNotBlank() } ?: cur.ttsMode,

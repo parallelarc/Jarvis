@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 import os
+import socket
 import threading
 import time
 from typing import Callable
@@ -125,18 +126,21 @@ def list_voice_dicts() -> list[dict[str, str]]:
 
 
 def detect_tts_proxies() -> list[str | None]:
-    """Return ordered proxy candidates (system/env HTTP proxy first if configured, then direct)."""
-    candidates: list[str | None] = []
-    explicit = (
-        os.getenv("JARVIS_TTS_PROXY")
-        or os.getenv("HTTPS_PROXY")
+    """Return ordered proxy candidates: explicit `JARVIS_TTS_PROXY` first, otherwise direct (`None`) before system proxies."""
+    explicit = (os.getenv("JARVIS_TTS_PROXY") or "").strip()
+    if explicit:
+        return [explicit, None]
+
+    candidates: list[str | None] = [None]
+    env_p = (
+        os.getenv("HTTPS_PROXY")
         or os.getenv("https_proxy")
         or os.getenv("HTTP_PROXY")
         or os.getenv("http_proxy")
         or ""
     ).strip()
-    if explicit:
-        candidates.append(explicit)
+    if env_p and env_p not in candidates:
+        candidates.append(env_p)
     try:
         sys_proxies = urllib.request.getproxies()
         sys_p = (sys_proxies.get("https") or sys_proxies.get("http") or "").strip()
@@ -147,7 +151,6 @@ def detect_tts_proxies() -> list[str | None]:
                 candidates.append(sys_p)
     except Exception:
         pass
-    candidates.append(None)
     return candidates
 
 
@@ -213,53 +216,25 @@ def compute_utterance_gain(samples_f32: np.ndarray, *, target_rms: float = 0.155
     return float(np.clip(gain, 0.75, max_gain))
 
 
-class _WarmEdgeSocket:
-    """A pre-connected 96kbps ReadAloud WebSocket ready for immediate SSML dispatch."""
-
-    def __init__(
-        self,
-        session: aiohttp.ClientSession,
-        ws: aiohttp.ClientWebSocketResponse,
-        proxy: str | None,
-    ) -> None:
-        self.session = session
-        self.ws = ws
-        self.proxy = proxy
-        self.last_used = time.monotonic()
-
-    @property
-    def usable(self) -> bool:
-        return not self.ws.closed and (time.monotonic() - self.last_used) < 14.0
-
-    async def close(self) -> None:
-        try:
-            if not self.ws.closed:
-                await self.ws.close()
-        except Exception:
-            pass
-        try:
-            if not self.session.closed:
-                await self.session.close()
-        except Exception:
-            pass
-
-
 class NeuralVoice:
-    """High-naturalness 96kbps streaming neural TTS with a hot pre-warmed WebSocket pool."""
+    """High-naturalness streaming neural TTS over persistent IPv4 TLS session + atomic SSML dispatch."""
 
-    POOL_TARGET = 2
-    FIRST_CHUNK_TIMEOUT_SEC = 3.8
+    CONNECT_TIMEOUT_SEC = 2.4
+    FIRST_CHUNK_TIMEOUT_SEC = 3.2
     STREAM_CHUNK_TIMEOUT_SEC = 5.0
+    PROXY_COOLDOWN_SEC = 300.0
+    MAX_ATTEMPTS = 3
 
     def __init__(self, *, prewarm_on_init: bool = True) -> None:
         self._loop = asyncio.new_event_loop()
         self._ready = threading.Event()
         self._closed = False
-        self._pool: list[_WarmEdgeSocket] = []
-        self._pool_lock: asyncio.Lock | None = None
+        self._connector: aiohttp.TCPConnector | None = None
+        self._session: aiohttp.ClientSession | None = None
         self._warming = False
         self._preferred_proxy: str | None = None
         self._proxy_initialized = False
+        self._proxy_cooldown_until: dict[str | None, float] = {}
         self._thread = threading.Thread(target=self._run_loop, name="visor-neural-tts", daemon=True)
         self._thread.start()
         self._ready.wait(timeout=3.0)
@@ -268,18 +243,51 @@ class NeuralVoice:
 
     def _run_loop(self) -> None:
         asyncio.set_event_loop(self._loop)
-        self._pool_lock = asyncio.Lock()
         self._ready.set()
         self._loop.run_forever()
 
+    async def _ensure_session(self) -> aiohttp.ClientSession:
+        if self._session is not None and not self._session.closed:
+            return self._session
+        self._connector = aiohttp.TCPConnector(
+            family=socket.AF_INET,
+            limit=8,
+            ttl_dns_cache=600,
+            keepalive_timeout=75.0,
+            ssl=SSL_CTX,
+        )
+        timeout = aiohttp.ClientTimeout(
+            total=None,
+            connect=self.CONNECT_TIMEOUT_SEC,
+            sock_connect=self.CONNECT_TIMEOUT_SEC,
+        )
+        self._session = aiohttp.ClientSession(
+            connector=self._connector,
+            trust_env=False,
+            timeout=timeout,
+        )
+        return self._session
+
     def prewarm(self) -> None:
-        """Asynchronously ensure 2 warm 96kbps WebSocket sessions are ready before Codex finishes thinking."""
+        """Asynchronously warm IPv4 DNS cache and session before Codex finishes thinking."""
         if self._closed:
             return
         try:
-            self._loop.call_soon_threadsafe(lambda: asyncio.create_task(self._replenish_pool()))
+            self._loop.call_soon_threadsafe(lambda: asyncio.create_task(self._warm_dns_and_session()))
         except Exception:
             pass
+
+    async def _warm_dns_and_session(self) -> None:
+        if self._closed or self._warming:
+            return
+        self._warming = True
+        try:
+            await self._ensure_session()
+            await self._loop.getaddrinfo("speech.platform.bing.com", 443, family=socket.AF_INET, type=socket.SOCK_STREAM)
+        except Exception:
+            pass
+        finally:
+            self._warming = False
 
     def close(self) -> None:
         if self._closed:
@@ -296,132 +304,28 @@ class NeuralVoice:
             pass
 
     async def _close_all(self) -> None:
-        assert self._pool_lock is not None
-        async with self._pool_lock:
-            sockets, self._pool = self._pool, []
-        for s in sockets:
-            await s.close()
+        if self._session is not None and not self._session.closed:
+            with_suppress = self._session.close()
+            try:
+                await with_suppress
+            except Exception:
+                pass
+        self._session = None
+        if self._connector is not None and not self._connector.closed:
+            try:
+                await self._connector.close()
+            except Exception:
+                pass
+        self._connector = None
 
     def _proxy_candidates(self) -> list[str | None]:
         detected = detect_tts_proxies()
-        if self._proxy_initialized and self._preferred_proxy in detected:
-            rest = [p for p in detected if p != self._preferred_proxy]
-            return [self._preferred_proxy, *rest]
-        return detected
-
-    async def _open_warm_socket(self, timeout_sec: float = 4.5) -> _WarmEdgeSocket:
-        last_err: Exception | None = None
-        for proxy in self._proxy_candidates():
-            session: aiohttp.ClientSession | None = None
-            try:
-                timeout = aiohttp.ClientTimeout(total=None, connect=timeout_sec, sock_connect=timeout_sec)
-                session = aiohttp.ClientSession(trust_env=False, timeout=timeout)
-                url = (
-                    f"{WSS_URL}&ConnectionId={connect_id()}"
-                    f"&Sec-MS-GEC={DRM.generate_sec_ms_gec()}"
-                    f"&Sec-MS-GEC-Version={SEC_MS_GEC_VERSION}"
-                )
-                ws = await asyncio.wait_for(
-                    session.ws_connect(
-                        url,
-                        compress=15,
-                        proxy=proxy,
-                        headers=DRM.headers_with_muid(WSS_HEADERS),
-                        ssl=SSL_CTX,
-                        heartbeat=22.0,
-                    ),
-                    timeout=timeout_sec,
-                )
-                await ws.send_str(
-                    f"X-Timestamp:{date_to_string()}\r\n"
-                    "Content-Type:application/json; charset=utf-8\r\n"
-                    "Path:speech.config\r\n\r\n"
-                    '{"context":{"synthesis":{"audio":{"metadataoptions":{'
-                    '"sentenceBoundaryEnabled":"true","wordBoundaryEnabled":"false"},'
-                    '"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n'
-                )
-                self._preferred_proxy = proxy
-                self._proxy_initialized = True
-                return _WarmEdgeSocket(session=session, ws=ws, proxy=proxy)
-            except Exception as exc:
-                last_err = exc
-                if session is not None:
-                    try:
-                        await session.close()
-                    except Exception:
-                        pass
-                if isinstance(exc, aiohttp.ClientResponseError) and exc.status == 403:
-                    try:
-                        DRM.handle_client_response_error(exc)
-                    except Exception:
-                        pass
-        raise ConnectionError(f"Neural TTS connect failed: {last_err}")
-
-    async def _acquire_socket(self, *, force_fresh: bool = False) -> tuple[_WarmEdgeSocket, bool]:
-        """Return `(socket, was_pooled)`."""
-        assert self._pool_lock is not None
-        stale: list[_WarmEdgeSocket] = []
-        chosen: _WarmEdgeSocket | None = None
-        async with self._pool_lock:
-            if force_fresh:
-                stale.extend(self._pool)
-                self._pool = []
-            else:
-                while self._pool:
-                    cand = self._pool.pop(0)
-                    if cand.usable:
-                        chosen = cand
-                        break
-                    stale.append(cand)
-        for s in stale:
-            asyncio.create_task(s.close())
-        if chosen is not None:
-            return chosen, True
-        fresh = await self._open_warm_socket(timeout_sec=self.FIRST_CHUNK_TIMEOUT_SEC)
-        return fresh, False
-
-    async def _release_socket(self, sock: _WarmEdgeSocket) -> None:
-        assert self._pool_lock is not None
-        sock.last_used = time.monotonic()
-        if not sock.usable or self._closed:
-            await sock.close()
-            return
-        extra: _WarmEdgeSocket | None = None
-        async with self._pool_lock:
-            if len(self._pool) < self.POOL_TARGET:
-                self._pool.append(sock)
-            else:
-                extra = sock
-        if extra is not None:
-            await extra.close()
-
-    async def _replenish_pool(self) -> None:
-        if self._closed or self._warming or self._pool_lock is None:
-            return
-        self._warming = True
-        try:
-            stale: list[_WarmEdgeSocket] = []
-            async with self._pool_lock:
-                kept: list[_WarmEdgeSocket] = []
-                for s in self._pool:
-                    if s.usable:
-                        kept.append(s)
-                    else:
-                        stale.append(s)
-                self._pool = kept
-                needed = self.POOL_TARGET - len(self._pool)
-            for s in stale:
-                await s.close()
-            for _ in range(max(0, needed)):
-                if self._closed:
-                    break
-                try:
-                    sock = await self._open_warm_socket(timeout_sec=6.0)
-                    await self._release_socket(sock)
-                except Exception:
-                    break
-        finally:
-            self._warming = False
+        now = time.monotonic()
+        ordered = list(detected)
+        if self._proxy_initialized and self._preferred_proxy in ordered:
+            ordered = [self._preferred_proxy, *[p for p in ordered if p != self._preferred_proxy]]
+        healthy = [p for p in ordered if self._proxy_cooldown_until.get(p, 0.0) <= now]
+        return healthy if healthy else ordered
 
     def render(
         self,
@@ -448,32 +352,42 @@ class NeuralVoice:
         emit: Callable[[bytes], None],
         cancelled: threading.Event,
     ) -> None:
+        session = await self._ensure_session()
         last_exc: Exception | None = None
-        for attempt in range(2):
+        for attempt in range(self.MAX_ATTEMPTS):
             if cancelled.is_set():
                 raise InterruptedError
-            sock, was_pooled = await self._acquire_socket(force_fresh=(attempt > 0))
             emitted_any = False
-            try:
-                emitted_any = await self._stream_on_socket(sock, text, spec, emit, cancelled)
-                await self._release_socket(sock)
-                asyncio.create_task(self._replenish_pool())
-                return
-            except InterruptedError:
-                await sock.close()
-                asyncio.create_task(self._replenish_pool())
-                raise
-            except Exception as exc:
-                last_exc = exc
-                await sock.close()
-                if emitted_any or (attempt == 1 and not was_pooled):
-                    break
-        asyncio.create_task(self._replenish_pool())
+            for proxy in self._proxy_candidates():
+                if cancelled.is_set():
+                    raise InterruptedError
+                try:
+                    emitted_any = await self._stream_once(session, proxy, text, spec, emit, cancelled)
+                    self._preferred_proxy = proxy
+                    self._proxy_initialized = True
+                    self._proxy_cooldown_until.pop(proxy, None)
+                    return
+                except InterruptedError:
+                    raise
+                except Exception as exc:
+                    last_exc = exc
+                    if isinstance(exc, aiohttp.ClientResponseError) and exc.status == 403:
+                        try:
+                            DRM.handle_client_response_error(exc)
+                        except Exception:
+                            pass
+                    if proxy is not None and not emitted_any:
+                        self._proxy_cooldown_until[proxy] = time.monotonic() + self.PROXY_COOLDOWN_SEC
+                    if emitted_any:
+                        raise RuntimeError(f"NeuralVoice interrupted mid-stream: {last_exc}") from last_exc
+            if attempt + 1 < self.MAX_ATTEMPTS:
+                await asyncio.sleep(0.10 * (attempt + 1))
         raise RuntimeError(f"NeuralVoice failed: {last_exc}") from last_exc
 
-    async def _stream_on_socket(
+    async def _stream_once(
         self,
-        sock: _WarmEdgeSocket,
+        session: aiohttp.ClientSession,
+        proxy: str | None,
         text: str,
         spec: VoiceSpec,
         emit: Callable[[bytes], None],
@@ -483,8 +397,22 @@ class NeuralVoice:
         escaped_text = b" ".join(comm.texts)
         if not escaped_text.strip():
             return False
+
+        url = (
+            f"{WSS_URL}&ConnectionId={connect_id()}"
+            f"&Sec-MS-GEC={DRM.generate_sec_ms_gec()}"
+            f"&Sec-MS-GEC-Version={SEC_MS_GEC_VERSION}"
+        )
         req_id = connect_id()
-        await sock.ws.send_str(ssml_headers_plus_data(req_id, date_to_string(), mkssml(comm.tts_config, escaped_text)))
+        config_frame = (
+            f"X-Timestamp:{date_to_string()}\r\n"
+            "Content-Type:application/json; charset=utf-8\r\n"
+            "Path:speech.config\r\n\r\n"
+            '{"context":{"synthesis":{"audio":{"metadataoptions":{'
+            '"sentenceBoundaryEnabled":"true","wordBoundaryEnabled":"false"},'
+            '"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n'
+        )
+        ssml_frame = ssml_headers_plus_data(req_id, date_to_string(), mkssml(comm.tts_config, escaped_text))
 
         mp3_acc = bytearray()
         last_decoded_bytes = 0
@@ -494,66 +422,93 @@ class NeuralVoice:
         gain: float | None = None
         turn_ended = False
 
-        # Bit-exact cumulative miniaudio decoding: decode every ~1.7 KB (~288ms @ 48kbps)
+        # Bit-exact cumulative miniaudio decoding: decode every ~960B (~160ms @ 48kbps)
         # while holding back 1,152 samples (2 MP3 frames = 48ms MDCT overlap tail) until turn.end.
-        decode_step_bytes = 1728
+        decode_step_bytes = 960
         tail_holdback_samples = 1152
 
-        while True:
-            if cancelled.is_set():
-                raise InterruptedError
-            timeout = self.FIRST_CHUNK_TIMEOUT_SEC if not mp3_acc else self.STREAM_CHUNK_TIMEOUT_SEC
-            msg = await asyncio.wait_for(sock.ws.receive(), timeout=timeout)
+        ws = await asyncio.wait_for(
+            session.ws_connect(
+                url,
+                compress=15,
+                proxy=proxy,
+                headers=DRM.headers_with_muid(WSS_HEADERS),
+                ssl=SSL_CTX,
+                heartbeat=22.0,
+            ),
+            timeout=self.CONNECT_TIMEOUT_SEC,
+        )
+        try:
+            # Send speech.config and ssml atomically back-to-back so Edge ReadAloud never hits its ~2.5s idle-config close!
+            await ws.send_str(config_frame)
+            await ws.send_str(ssml_frame)
 
-            if msg.type == aiohttp.WSMsgType.TEXT:
-                raw = msg.data.encode("utf-8")
-                params, _ = get_headers_and_data(raw, raw.find(b"\r\n\r\n"))
-                if params.get(b"Path") == b"turn.end":
-                    turn_ended = True
+            while True:
+                if cancelled.is_set():
+                    raise InterruptedError
+                timeout = self.FIRST_CHUNK_TIMEOUT_SEC if not mp3_acc else self.STREAM_CHUNK_TIMEOUT_SEC
+                msg = await asyncio.wait_for(ws.receive(), timeout=timeout)
+
+                if msg.type == aiohttp.WSMsgType.TEXT:
+                    raw = msg.data.encode("utf-8")
+                    params, _ = get_headers_and_data(raw, raw.find(b"\r\n\r\n"))
+                    if params.get(b"Path") == b"turn.end":
+                        turn_ended = True
+                        break
+                elif msg.type == aiohttp.WSMsgType.BINARY:
+                    if len(msg.data) < 2:
+                        continue
+                    hlen = int.from_bytes(msg.data[:2], "big")
+                    if hlen > len(msg.data):
+                        continue
+                    params, data = get_headers_and_data(msg.data, hlen)
+                    if params.get(b"Path") == b"audio" and data:
+                        mp3_acc.extend(data)
+                        if len(mp3_acc) - last_decoded_bytes >= decode_step_bytes:
+                            last_decoded_bytes = len(mp3_acc)
+                            dec = miniaudio.decode(
+                                bytes(mp3_acc),
+                                output_format=miniaudio.SampleFormat.SIGNED16,
+                                nchannels=1,
+                                sample_rate=24_000,
+                            )
+                            pcm_i16 = np.frombuffer(dec.samples, dtype="<i2")
+                            safe_end = max(emitted_samples, len(pcm_i16) - tail_holdback_samples)
+                            if safe_end - emitted_samples >= 2400:  # >= 100ms ready
+                                f32_all = pcm_i16[:safe_end].astype(np.float32) / 32768.0
+                                if gain is None:
+                                    gain = compute_utterance_gain(f32_all, target_rms=0.16, max_gain=2.8)
+                                seg = f32_all[emitted_samples:safe_end]
+                                # Trim leading silence on very first chunk for snappy perceptual onset
+                                if first_chunk:
+                                    nz = np.flatnonzero(np.abs(seg) > 0.004)
+                                    if len(nz) == 0:
+                                        emitted_samples = safe_end
+                                        continue
+                                    trim_idx = max(0, int(nz[0]) - 360)  # keep 15ms natural breath onset
+                                    seg = seg[trim_idx:]
+                                emitted_samples = safe_end
+                                out_bytes = master_float_to_pcm24k(seg, gain=gain, fade_in=first_chunk, fade_out=False)
+                                first_chunk = False
+                                if out_bytes:
+                                    emitted_any = True
+                                    for off in range(0, len(out_bytes), 3840):
+                                        if cancelled.is_set():
+                                            raise InterruptedError
+                                        emit(out_bytes[off : off + 3840])
+                elif msg.type in (
+                    aiohttp.WSMsgType.CLOSE,
+                    aiohttp.WSMsgType.CLOSING,
+                    aiohttp.WSMsgType.CLOSED,
+                    aiohttp.WSMsgType.ERROR,
+                ):
                     break
-            elif msg.type == aiohttp.WSMsgType.BINARY:
-                if len(msg.data) < 2:
-                    continue
-                hlen = int.from_bytes(msg.data[:2], "big")
-                if hlen > len(msg.data):
-                    continue
-                params, data = get_headers_and_data(msg.data, hlen)
-                if params.get(b"Path") == b"audio" and data:
-                    mp3_acc.extend(data)
-                    if len(mp3_acc) - last_decoded_bytes >= decode_step_bytes:
-                        last_decoded_bytes = len(mp3_acc)
-                        dec = miniaudio.decode(
-                            bytes(mp3_acc),
-                            output_format=miniaudio.SampleFormat.SIGNED16,
-                            nchannels=1,
-                            sample_rate=24_000,
-                        )
-                        pcm_i16 = np.frombuffer(dec.samples, dtype="<i2")
-                        safe_end = max(emitted_samples, len(pcm_i16) - tail_holdback_samples)
-                        if safe_end - emitted_samples >= 2400:  # >= 100ms ready
-                            f32_all = pcm_i16[:safe_end].astype(np.float32) / 32768.0
-                            if gain is None:
-                                gain = compute_utterance_gain(f32_all, target_rms=0.16, max_gain=2.8)
-                            seg = f32_all[emitted_samples:safe_end]
-                            # Trim leading silence on very first chunk for snappy perceptual onset
-                            if first_chunk:
-                                nz = np.flatnonzero(np.abs(seg) > 0.004)
-                                if len(nz) == 0:
-                                    emitted_samples = safe_end
-                                    continue
-                                trim_idx = max(0, int(nz[0]) - 360)  # keep 15ms natural breath onset
-                                seg = seg[trim_idx:]
-                            emitted_samples = safe_end
-                            out_bytes = master_float_to_pcm24k(seg, gain=gain, fade_in=first_chunk, fade_out=False)
-                            first_chunk = False
-                            if out_bytes:
-                                emitted_any = True
-                                for off in range(0, len(out_bytes), 3840):
-                                    if cancelled.is_set():
-                                        raise InterruptedError
-                                    emit(out_bytes[off : off + 3840])
-            elif msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.ERROR):
-                break
+        finally:
+            if not ws.closed:
+                try:
+                    await ws.close()
+                except Exception:
+                    pass
 
         if not turn_ended or not mp3_acc:
             raise ConnectionError("WebSocket closed before completing audio stream")
@@ -574,10 +529,10 @@ class NeuralVoice:
                 nz = np.flatnonzero(np.abs(seg) > 0.004)
                 if len(nz) > 0:
                     seg = seg[max(0, int(nz[0]) - 360) :]
-            # Trim excess trailing silence beyond 80ms so consecutive sentences flow tightly
+            # Trim excess trailing silence beyond 45ms so consecutive batches stitch seamlessly
             nz_tail = np.flatnonzero(np.abs(seg) > 0.0035)
             if len(nz_tail) > 0:
-                keep_end = min(len(seg), int(nz_tail[-1]) + 1920)
+                keep_end = min(len(seg), int(nz_tail[-1]) + 1080)
                 seg = seg[:keep_end]
             out_bytes = master_float_to_pcm24k(seg, gain=gain, fade_in=first_chunk, fade_out=True)
             if out_bytes:

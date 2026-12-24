@@ -110,21 +110,33 @@ def is_genuine_barge_in(candidate_text: str, active_tts_text: str = "") -> bool:
     return True
 
 
+def count_speakable_chars(text: str) -> int:
+    """Count CJK and alphanumeric characters for voice-to-HUD page progress alignment."""
+    return len(_SPEECH_CHARS_RE.findall(text or ""))
+
+
 def phrase_boundary(pending: str, *, first_chunk: bool = False) -> int:
     """Return a natural speakable sentence prefix length, or 0 if waiting for more tokens.
 
     Preserves full sentence prosody instead of chopping every short 16-char comma clause,
-    while allowing an earlier clause split on the very first chunk of a turn for snappy TTFA.
+    while ensuring the first spoken chunk has enough substance (~10+ chars when more text follows)
+    so it never underruns before the second coalesced batch arrives.
     """
     if not pending:
         return 0
+    min_sent = 10 if first_chunk else 1
     for idx, ch in enumerate(pending):
-        if ch in "。！？!?\n":
-            return idx + 1
+        if ch in "。！？!?":
+            if idx + 1 >= min_sent:
+                return idx + 1
+        elif ch == "\n":
+            # Avoid splitting short markdown headings or bullet intros ("主要有三点：\n") into orphan TTS jobs
+            if idx >= (12 if first_chunk else 16):
+                return idx + 1
 
     semi_min = 16 if first_chunk else 30
     comma_min = 22 if first_chunk else 46
-    hard_cap = 48 if first_chunk else 74
+    hard_cap = 48 if first_chunk else 84
 
     if len(pending) >= semi_min and pending[-1] in "；;：:":
         return len(pending)
@@ -157,12 +169,102 @@ def clean_for_tts(text: str) -> str:
     return s
 
 
-def summarize_for_hud(text: str, max_lines: int = 3, line_chars: int = 16) -> str:
-    """Format an answer into a crisp 28sp Teleprompter HUD card."""
-    cleaned = re.sub(r"```[\s\S]*?```", "[代码详见电脑]", text)
+def _clean_hud_markdown(text: str) -> str:
+    cleaned = re.sub(r"```[\s\S]*?```", "[代码详见电脑]", text or "")
     cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
     cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
-    cleaned = re.sub(r"[#*_>]+", "", cleaned)
+    cleaned = re.sub(r"(?m)^\s*[-*•]\s+", "• ", cleaned)
+    cleaned = re.sub(r"[#*_>~]+", "", cleaned)
+    return cleaned.strip()
+
+
+def _visual_cols(ch: str) -> int:
+    return 1 if ord(ch) < 128 else 2
+
+
+def _wrap_hud_lines(cleaned: str, *, line_width_cols: int = 30) -> list[str]:
+    """Wrap text into visual-column-bounded lines (30 cols = 15 CJK or 30 ASCII chars) for Display's 600x600 waveguide."""
+    wrapped: list[str] = []
+    break_chars = set(" ，。！？,.!?、；;：:/)）】」-")
+    for raw_line in cleaned.splitlines():
+        line = re.sub(r"\s+", " ", raw_line).strip()
+        if not line:
+            continue
+        while line:
+            cols = 0
+            idx = 0
+            last_break = 0
+            while idx < len(line):
+                w = _visual_cols(line[idx])
+                if cols + w > line_width_cols:
+                    break
+                cols += w
+                idx += 1
+                if cols >= max(10, line_width_cols - 10) and line[idx - 1] in break_chars:
+                    # Don't split decimals like 3.14 or versions like 1.2
+                    if line[idx - 1] == "." and idx < len(line) and line[idx].isdigit():
+                        continue
+                    last_break = idx
+            if idx >= len(line):
+                wrapped.append(line)
+                break
+            cut = last_break if last_break > 0 else max(1, idx)
+            # Kinsoku: absorb a single trailing sentence/closing punctuation mark so the next HUD line never starts with "。"
+            if cut < len(line) and line[cut] in "，。！？,.!?、；;：:）)】」":
+                cut += 1
+            piece = line[:cut].rstrip()
+            if piece:
+                wrapped.append(piece)
+            line = line[cut:].lstrip()
+    return wrapped
+
+
+def paginate_for_hud(
+    text: str,
+    *,
+    lines_per_page: int = 6,
+    single_page_max_lines: int = 7,
+    line_width_cols: int = 30,
+) -> tuple[list[str], list[int]]:
+    """Split long answers into readable 28sp Display HUD pages + cumulative speakable-character start offsets."""
+    cleaned = _clean_hud_markdown(text)
+    wrapped = _wrap_hud_lines(cleaned, line_width_cols=line_width_cols)
+    if not wrapped:
+        return ["✓ 已完成"], [0]
+    if len(wrapped) <= single_page_max_lines:
+        return ["\n".join(wrapped)], [0]
+
+    pages: list[str] = []
+    offsets: list[int] = []
+    cum_spoken = 0
+    for start in range(0, len(wrapped), lines_per_page):
+        chunk_lines = wrapped[start : start + lines_per_page]
+        pages.append("\n".join(chunk_lines))
+        offsets.append(cum_spoken)
+        cum_spoken += sum(count_speakable_chars(ln) for ln in chunk_lines)
+    return pages, offsets
+
+
+def format_hud_page(pages: list[str], page_index: int = 0, *, speaking: bool = False) -> str:
+    """Render page `page_index` with a compact page header when `len(pages) > 1`."""
+    if not pages:
+        return "✓ 已完成"
+    total = len(pages)
+    idx = max(0, min(page_index, total - 1))
+    if total == 1:
+        return pages[0]
+    if speaking:
+        header = f"▶ 贾维斯 {idx + 1}/{total}"
+    elif idx + 1 < total:
+        header = f"▸ 贾维斯 {idx + 1}/{total} · 说下一页"
+    else:
+        header = f"▸ 贾维斯 {idx + 1}/{total} · 已到末页"
+    return f"{header}\n{pages[idx]}"
+
+
+def summarize_for_hud(text: str, max_lines: int = 3, line_chars: int = 16) -> str:
+    """Format a compact 3-line summary preview for phone cards & turn summaries."""
+    cleaned = _clean_hud_markdown(text)
     lines: list[str] = []
     for raw_line in cleaned.splitlines():
         line = raw_line.strip()

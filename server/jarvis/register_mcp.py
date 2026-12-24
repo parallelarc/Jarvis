@@ -18,6 +18,7 @@ PYTHON_BIN = Path.home() / "Library/Caches/visor-build/p1/venv/bin/python"
 GLASSES_TOOLS = [
     "glasses_status",
     "glasses_hud_show",
+    "glasses_hud_page",
     "glasses_hud_close",
     "glasses_speak",
     "glasses_take_photo",

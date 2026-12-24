@@ -110,7 +110,7 @@ class QwenVoice:
             top_p=0.9,
             repetition_penalty=1.08,
             stream=True,
-            streaming_interval=0.80,
+            streaming_interval=0.34,
             max_tokens=768,
             verbose=False,
         )
@@ -145,8 +145,12 @@ class QwenVoice:
             if gain is None:
                 gain = compute_utterance_gain(raw, target_rms=0.155, max_gain=4.0)
 
-            if pending_chunk is not None:
-                pcm = master_float_to_pcm24k(pending_chunk, gain=gain, fade_in=first_chunk, fade_out=False)
+            combined = np.concatenate((pending_chunk, raw)) if pending_chunk is not None else raw
+            # Hold back only 50ms (1,200 samples @ 24 kHz) so trailing silence can be trimmed cleanly on the final frame
+            # without delaying first-audio onset by an entire chunk!
+            if len(combined) > 3600:
+                emit_part, pending_chunk = combined[:-1200], combined[-1200:]
+                pcm = master_float_to_pcm24k(emit_part, gain=gain, fade_in=first_chunk, fade_out=False)
                 first_chunk = False
                 if pcm:
                     emitted_any = True
@@ -154,14 +158,15 @@ class QwenVoice:
                         if cancelled.is_set():
                             raise InterruptedError
                         emit(pcm[off : off + 3840])
-            pending_chunk = raw
+            else:
+                pending_chunk = combined
 
         if pending_chunk is not None:
             if gain is None:
                 gain = compute_utterance_gain(pending_chunk, target_rms=0.155, max_gain=4.0)
             nz_tail = np.flatnonzero(np.abs(pending_chunk) > 0.0035)
             if len(nz_tail) > 0:
-                pending_chunk = pending_chunk[: min(len(pending_chunk), int(nz_tail[-1]) + 1920)]
+                pending_chunk = pending_chunk[: min(len(pending_chunk), int(nz_tail[-1]) + 1080)]
             pcm = master_float_to_pcm24k(pending_chunk, gain=gain, fade_in=first_chunk, fade_out=True)
             if pcm:
                 emitted_any = True

@@ -36,8 +36,11 @@ from codex_hub import CodexHub
 from speech_engine import (
     SpeechEngine,
     SpeechTurnSession,
+    count_speakable_chars,
+    format_hud_page,
     is_genuine_barge_in,
     is_voice_cancel_phrase,
+    paginate_for_hud,
     phrase_boundary,
     strip_wake_prefix,
     summarize_for_hud,
@@ -90,7 +93,15 @@ _PURE_MEDIA_PAUSE_CMDS = {"暂停", "暂停播放", "暂停音乐", "把歌停�
 _PURE_MEDIA_RESUME_CMDS = {"继续播放", "恢复播放", "接着放"}
 _PURE_MEDIA_NEXT_CMDS = {"下一首", "切歌", "换一首", "下一曲"}
 _PURE_MEDIA_PREV_CMDS = {"上一首", "上一曲"}
-_PURE_HUD_CLOSE_CMDS = {"关闭字幕", "关闭提词器", "清屏", "关掉屏幕显示"}
+_PURE_HUD_CLOSE_CMDS = {"关闭字幕", "关闭提词器", "清屏", "关掉屏幕显示", "关闭屏幕", "关屏"}
+_PURE_HUD_NEXT_CMDS = {
+    "下一页", "下页", "翻页", "往后翻", "向下翻", "往下翻", "翻到下一页", "看下一页", "后面内容", "后面的内容", "下一屏",
+}
+_PURE_HUD_PREV_CMDS = {
+    "上一页", "上页", "往前翻", "向上翻", "往上翻", "翻到上一页", "看上一页", "回上一页", "上一屏",
+}
+_PURE_HUD_FIRST_CMDS = {"第一页", "回到第一页", "回到开头", "从头看", "第一屏"}
+_PURE_HUD_LAST_CMDS = {"最后一页", "末页", "跳到最后一页", "最后那页", "最后一屏"}
 
 _PAST_PHOTO_RE = re.compile(
     r"(?:刚才|刚刚|刚拍|上一张|前一张|最新一张|最新那张|最近那张|最后一张|手机里那张|相册里|已经拍|拍的那张|这张照片|那张照片|这张图)"
@@ -177,6 +188,14 @@ def classify_fast_hardware_command(transcript: str) -> str | None:
         return "media_next"
     if core in _PURE_MEDIA_PREV_CMDS:
         return "media_prev"
+    if core in _PURE_HUD_NEXT_CMDS:
+        return "hud_next"
+    if core in _PURE_HUD_PREV_CMDS:
+        return "hud_prev"
+    if core in _PURE_HUD_FIRST_CMDS:
+        return "hud_first"
+    if core in _PURE_HUD_LAST_CMDS:
+        return "hud_last"
     if core in _PURE_HUD_CLOSE_CMDS:
         return "hud_close"
     return None
@@ -318,6 +337,8 @@ class JarvisHubState:
         self.tts_cancel = Event()
         self.tts_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="visor-tts")
         self.active_tts_text: str = ""
+        self.tts_done_turn_id: str = ""
+        self.tts_done_event: asyncio.Event | None = None
         self.barge_turn: SpeechTurnSession | None = None
         self.barge_speaking_tid: str = ""
         self.active_turn_task: asyncio.Task | None = None
@@ -325,6 +346,15 @@ class JarvisHubState:
         self.latest_pushed_photo: dict[str, Any] | None = None
         self.visual_context_queue: list[dict[str, Any]] = []
         self.last_steered_capture_id: str = ""
+
+        # Multi-page Display HUD state (persists across transient "正在听" prompts so voice "下一页" works hands-free!)
+        self.hud_active: bool = False
+        self.hud_showing_deck: bool = False
+        self.hud_pages: list[str] = []
+        self.hud_page_offsets: list[int] = [0]
+        self.hud_page_index: int = 0
+        self.hud_size_sp: int = 28
+        self.hud_manual_override: bool = False
         PHOTO_CACHE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def _fresh_visual_queue(self, ttl_sec: float = 180.0) -> list[dict[str, Any]]:
@@ -371,6 +401,12 @@ class JarvisHubState:
             "lastAnswerSummary": summarize_for_hud(self.last_answer) if self.last_answer else "",
             "lastError": self.last_error,
             "queuedVisualCount": self.queued_visual_frame_count(),
+            "hud": {
+                "active": self.hud_active,
+                "showingDeck": self.hud_showing_deck,
+                "pageIndex": self.hud_page_index,
+                "pageCount": len(self.hud_pages),
+            },
             "voice": self.speech.get_voice_config(),
             "device": dict(self.device),
             "endpoints": detect_mac_endpoints(PORT),
@@ -405,7 +441,100 @@ class JarvisHubState:
                 return False
 
     async def push_hud(self, text: str, *, size_sp: int = 28, paged: bool = True) -> bool:
+        self.hud_active = True
+        self.hud_showing_deck = False
         return await self.send_json("hud.show", text=text, sizeSp=size_sp, paged=paged)
+
+    async def present_hud_document(
+        self,
+        text: str,
+        *,
+        size_sp: int = 28,
+        page_index: int = 0,
+        speaking: bool = False,
+    ) -> dict[str, Any]:
+        """Paginate `text` for Display's 28sp waveguide and render `page_index` without clipping long answers."""
+        pages, offsets = paginate_for_hud(text)
+        self.hud_pages = pages
+        self.hud_page_offsets = offsets
+        self.hud_size_sp = max(24, min(int(size_sp), 56))
+        self.hud_page_index = max(0, min(int(page_index), len(pages) - 1))
+        self.hud_active = True
+        self.hud_showing_deck = True
+        rendered = format_hud_page(self.hud_pages, self.hud_page_index, speaking=speaking)
+        ok = await self.send_json("hud.show", text=rendered, sizeSp=self.hud_size_sp, paged=True)
+        return {
+            "ok": ok,
+            "active": self.hud_active,
+            "pageIndex": self.hud_page_index,
+            "pageCount": len(self.hud_pages),
+            "shown": rendered,
+        }
+
+    async def navigate_hud_page(
+        self,
+        action: str = "next",
+        *,
+        page: int | None = None,
+        speaking: bool = False,
+        manual: bool = True,
+        sync_state: bool = True,
+    ) -> dict[str, Any]:
+        """Flip or close the multi-page Display HUD deck (`next`|`prev`|`first`|`last`|`goto`|`refresh`|`close`)."""
+        act = (action or "next").strip().lower()
+        if act == "close":
+            self.hud_active = False
+            self.hud_showing_deck = False
+            self.hud_pages = []
+            self.hud_page_offsets = [0]
+            self.hud_page_index = 0
+            ok = await self.send_json("hud.close")
+            if sync_state:
+                await self.send_json("state.sync", state=self.snapshot())
+            return {"ok": ok, "active": False, "changed": True, "pageIndex": 0, "pageCount": 0, "shown": ""}
+
+        if not self.hud_pages and self.last_answer.strip():
+            pages, offsets = paginate_for_hud(self.last_answer)
+            self.hud_pages = pages
+            self.hud_page_offsets = offsets
+            self.hud_page_index = 0
+
+        total = len(self.hud_pages)
+        if total == 0:
+            return {"ok": False, "error": "NO_HUD_CONTENT", "active": self.hud_active, "changed": False, "pageIndex": 0, "pageCount": 0}
+
+        cur = max(0, min(self.hud_page_index, total - 1))
+        if act == "next":
+            nxt = min(total - 1, cur + 1)
+        elif act == "prev":
+            nxt = max(0, cur - 1)
+        elif act == "first":
+            nxt = 0
+        elif act == "last":
+            nxt = total - 1
+        elif act == "goto" and page is not None:
+            nxt = max(0, min(int(page), total - 1))
+        else:
+            nxt = cur
+
+        changed = (nxt != cur) or (not self.hud_showing_deck)
+        self.hud_page_index = nxt
+        self.hud_active = True
+        self.hud_showing_deck = True
+        if manual:
+            self.hud_manual_override = True
+        rendered = format_hud_page(self.hud_pages, nxt, speaking=speaking)
+        ok = await self.send_json("hud.show", text=rendered, sizeSp=self.hud_size_sp, paged=True)
+        if sync_state:
+            await self.send_json("state.sync", state=self.snapshot())
+        return {
+            "ok": ok,
+            "active": True,
+            "changed": changed,
+            "pageIndex": nxt,
+            "pageCount": total,
+            "shown": rendered,
+        }
 
     # ---------------- Voice Turn Lifecycle ----------------
 
@@ -998,8 +1127,38 @@ class JarvisHubState:
                 act_ms = int((time.monotonic() - t_act) * 1000)
                 answer = ok_ans if res.get("ok") else "当前没有正在播放的媒体。"
                 hud = ok_hud if res.get("ok") else "○ 无播放媒体"
+            elif cmd in ("hud_next", "hud_prev", "hud_first", "hud_last"):
+                act_map = {
+                    "hud_next": "next",
+                    "hud_prev": "prev",
+                    "hud_first": "first",
+                    "hud_last": "last",
+                }
+                nav = await self.navigate_hud_page(act_map[cmd], manual=True, sync_state=False)
+                act_ms = int((time.monotonic() - t_act) * 1000)
+                total_p = int(nav.get("pageCount") or 0)
+                idx_p = int(nav.get("pageIndex") or 0)
+                if total_p <= 0:
+                    answer = "当前屏幕上没有可翻页的内容。"
+                    hud = "○ 当前无分页内容"
+                    if push_to_hud:
+                        await self.push_hud(hud)
+                elif total_p == 1:
+                    answer = "当前内容只有一页。"
+                    hud = str(nav.get("shown") or "")
+                elif not nav.get("changed") and cmd == "hud_next":
+                    answer = f"已经是最后一页，共{total_p}页。"
+                    hud = str(nav.get("shown") or "")
+                elif not nav.get("changed") and cmd == "hud_prev":
+                    answer = "已经是第一页。"
+                    hud = str(nav.get("shown") or "")
+                else:
+                    answer = f"第{idx_p + 1}页，共{total_p}页。"
+                    hud = str(nav.get("shown") or "")
+                # navigate_hud_page already sent the exact formatted page to glasses HUD
+                push_to_hud = False
             elif cmd == "hud_close":
-                await self.send_json("hud.close")
+                await self.navigate_hud_page("close", sync_state=False)
                 act_ms = int((time.monotonic() - t_act) * 1000)
                 answer = "好的。"
                 hud = ""
@@ -1232,40 +1391,150 @@ class JarvisHubState:
 
         t_codex = time.monotonic()
         self.active_tts_text = ""
+        self.hud_manual_override = False
+        done_ev = asyncio.Event()
+        self.tts_done_turn_id = turn_id
+        self.tts_done_event = done_ev
 
         async def tts_worker() -> None:
             nonlocal first_tts_ms
             started_audio = False
+            play_t0: float | None = None
+            total_audio_sec = 0.0
+            # Audio-to-character timeline segments: [audio_start_sec, audio_end_sec, char_start, char_end]
+            timeline: list[list[float]] = []
             loop = asyncio.get_running_loop()
-            job_q: asyncio.Queue[tuple[float, asyncio.Queue[bytes | None], asyncio.Future] | None] = asyncio.Queue(maxsize=2)
+            job_q: asyncio.Queue[tuple[float, int, int, asyncio.Queue[bytes | None], asyncio.Future] | None] = (
+                asyncio.Queue(maxsize=2)
+            )
+
+            def spoken_chars_at(play_sec: float) -> int:
+                if not timeline:
+                    return 0
+                for a0, a1, c0, c1 in timeline:
+                    if play_sec <= a1:
+                        dur = max(0.02, a1 - a0)
+                        ratio = max(0.0, min(1.0, (play_sec - a0) / dur))
+                        return int(c0 + (c1 - c0) * ratio)
+                return int(timeline[-1][3])
+
+            async def hud_voice_follower() -> None:
+                while not self.tts_cancel.is_set() and not done_ev.is_set():
+                    await asyncio.sleep(0.18)
+                    if (
+                        not push_to_hud
+                        or play_t0 is None
+                        or self.hud_manual_override
+                        or self.turn_id != turn_id
+                        or len(self.hud_pages) <= 1
+                    ):
+                        continue
+                    # 100ms A2DP prebuffer compensation + 350ms natural reading lookahead before speech crosses page break
+                    played_sec = max(0.0, time.monotonic() - play_t0 - 0.10) + 0.35
+                    cur_chars = spoken_chars_at(played_sec)
+                    target_idx = 0
+                    for p_idx, off in enumerate(self.hud_page_offsets):
+                        if cur_chars >= off:
+                            target_idx = p_idx
+                    if target_idx > self.hud_page_index:
+                        await self.navigate_hud_page(
+                            "goto",
+                            page=target_idx,
+                            speaking=True,
+                            manual=False,
+                            sync_state=True,
+                        )
 
             async def prefetch_producer() -> None:
+                cum_spoken_chars = 0
+                batch_idx = 0
+                carry: str | None = None
+                eof = False
                 try:
-                    while not self.tts_cancel.is_set():
-                        sentence = await phrase_queue.get()
-                        if sentence is None:
+                    while not self.tts_cancel.is_set() and not eof:
+                        if carry is not None:
+                            first_piece, carry = carry, None
+                        else:
+                            first_piece = await phrase_queue.get()
+                        if first_piece is None:
                             break
+
+                        parts = [first_piece]
+                        char_len = len(first_piece)
+                        # Batch 0 stays compact (~12..38 chars) with 0ms wait for instant TTFA;
+                        # Subsequent batches coalesce queued sentences up to ~165 chars so already-generated answers
+                        # synthesize smoothly in 1-2 rich batches with ZERO inter-sentence stalls!
+                        max_batch_chars = 38 if batch_idx == 0 else 165
+
+                        def drain_ready() -> None:
+                            nonlocal char_len, carry, eof
+                            while not eof and carry is None:
+                                try:
+                                    nxt = phrase_queue.get_nowait()
+                                except asyncio.QueueEmpty:
+                                    break
+                                if nxt is None:
+                                    eof = True
+                                    break
+                                if char_len + len(nxt) <= max_batch_chars or char_len < 12:
+                                    parts.append(nxt)
+                                    char_len += len(nxt)
+                                else:
+                                    carry = nxt
+                                    break
+
+                        drain_ready()
+                        if batch_idx > 0 and char_len < 48 and not eof and carry is None:
+                            try:
+                                nxt = await asyncio.wait_for(phrase_queue.get(), timeout=0.065)
+                                if nxt is None:
+                                    eof = True
+                                elif char_len + len(nxt) <= max_batch_chars:
+                                    parts.append(nxt)
+                                    char_len += len(nxt)
+                                    drain_ready()
+                                else:
+                                    carry = nxt
+                            except TimeoutError:
+                                pass
+
+                        merged = " ".join(p.strip() for p in parts if p.strip())
+                        if not merged:
+                            continue
+                        batch_spoken = max(1, count_speakable_chars(merged))
+                        c_start = cum_spoken_chars
+                        c_end = cum_spoken_chars + batch_spoken
+                        cum_spoken_chars = c_end
+                        batch_idx += 1
+
                         t_tts = time.monotonic()
                         chunk_q: asyncio.Queue[bytes | None] = asyncio.Queue()
 
-                        def synth(s: str = sentence, q: asyncio.Queue[bytes | None] = chunk_q) -> None:
+                        def synth(s: str = merged, q: asyncio.Queue[bytes | None] = chunk_q) -> None:
                             try:
-                                self.speech.synthesize_stream(s, lambda b: loop.call_soon_threadsafe(q.put_nowait, b), self.tts_cancel)
+                                self.speech.synthesize_stream(
+                                    s,
+                                    lambda b: loop.call_soon_threadsafe(q.put_nowait, b),
+                                    self.tts_cancel,
+                                )
                             finally:
                                 loop.call_soon_threadsafe(q.put_nowait, None)
 
                         fut = loop.run_in_executor(self.tts_executor, synth)
-                        await job_q.put((t_tts, chunk_q, fut))
+                        await job_q.put((t_tts, c_start, c_end, chunk_q, fut))
                 finally:
                     await job_q.put(None)
 
             producer_task = asyncio.create_task(prefetch_producer())
+            follower_task = asyncio.create_task(hud_voice_follower())
             try:
                 while not self.tts_cancel.is_set():
                     item = await job_q.get()
                     if item is None:
                         break
-                    t_tts, chunk_q, fut = item
+                    t_tts, c_start, c_end, chunk_q, fut = item
+                    batch_audio_start = total_audio_sec
+                    seg_entry: list[float] | None = None
                     while True:
                         pcm = await chunk_q.get()
                         if pcm is None:
@@ -1274,12 +1543,28 @@ class JarvisHubState:
                             break
                         if not started_audio:
                             started_audio = True
+                            play_t0 = time.monotonic()
                             if self.turn_id == turn_id:
                                 self.phase = "speaking"
+                                await self.send_json("state.sync", state=self.snapshot())
                             await self.send_json("tts.start", turnId=turn_id, sampleRate=24000)
                         if first_tts_ms < 0:
                             first_tts_ms = int((time.monotonic() - t_tts) * 1000)
+                        total_audio_sec += len(pcm) / 48_000.0
+                        est_c_end = min(
+                            float(c_end),
+                            float(c_start) + (total_audio_sec - batch_audio_start) * 4.8,
+                        )
+                        if seg_entry is None:
+                            seg_entry = [batch_audio_start, total_audio_sec, float(c_start), est_c_end]
+                            timeline.append(seg_entry)
+                        else:
+                            seg_entry[1] = total_audio_sec
+                            seg_entry[3] = est_c_end
                         await self.send_bytes(pcm)
+                    if seg_entry is not None:
+                        seg_entry[1] = max(seg_entry[0] + 0.02, total_audio_sec)
+                        seg_entry[3] = float(c_end)
                     await fut
             finally:
                 if not producer_task.done():
@@ -1288,14 +1573,28 @@ class JarvisHubState:
                         await producer_task
                 if started_audio and not self.tts_cancel.is_set():
                     await self.send_json("tts.end", turnId=turn_id)
+                    if play_t0 is not None:
+                        est_finish = play_t0 + total_audio_sec + 0.25
+                        while not self.tts_cancel.is_set() and not done_ev.is_set():
+                            rem = est_finish - time.monotonic()
+                            if rem <= 0:
+                                break
+                            with contextlib.suppress(TimeoutError):
+                                await asyncio.wait_for(done_ev.wait(), timeout=min(0.18, rem))
+                done_ev.set()
+                if not follower_task.done():
+                    follower_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await follower_task
 
         speaker_task = asyncio.create_task(tts_worker()) if speak_tts else None
         try:
             emitted_first_phrase = False
             last_delta_push = 0.0
+            last_hud_stream_push = 0.0
 
             async def on_delta(delta: str) -> None:
-                nonlocal pending_buf, first_delta_ms, emitted_first_phrase, last_delta_push
+                nonlocal pending_buf, first_delta_ms, emitted_first_phrase, last_delta_push, last_hud_stream_push
                 if first_delta_ms < 0:
                     first_delta_ms = int((time.monotonic() - t_codex) * 1000)
                 self.streaming_answer += delta
@@ -1303,6 +1602,21 @@ class JarvisHubState:
                 if now_m - last_delta_push >= 0.12:
                     last_delta_push = now_m
                     await self.send_json("chat.delta", turnId=turn_id, text=self.streaming_answer)
+                if push_to_hud and self.turn_id == turn_id and len(self.streaming_answer.strip()) >= 16:
+                    if now_m - last_hud_stream_push >= 0.90:
+                        last_hud_stream_push = now_m
+                        pages_now, offsets_now = paginate_for_hud(self.streaming_answer)
+                        self.hud_pages = pages_now
+                        self.hud_page_offsets = offsets_now
+                        if self.phase == "thinking":
+                            tag = f" 1/{len(pages_now)}" if len(pages_now) > 1 else ""
+                            await self.send_json(
+                                "hud.show",
+                                text=f"◐ 生成中{tag}…\n{pages_now[0]}",
+                                sizeSp=self.hud_size_sp,
+                                paged=True,
+                            )
+                            self.hud_active = True
                 if not speak_tts:
                     return
                 pending_buf += delta
@@ -1319,7 +1633,7 @@ class JarvisHubState:
             async def on_activity(label: str) -> None:
                 self.active_activity = label
                 await self.send_json("chat.activity", turnId=turn_id, label=label)
-                if push_to_hud and self.turn_id == turn_id and self.phase == "thinking":
+                if push_to_hud and self.turn_id == turn_id and self.phase == "thinking" and not self.streaming_answer.strip():
                     await self.push_hud(f"◐ Jarvis {label}…")
 
             answer = await self.codex.ask_master(
@@ -1340,17 +1654,41 @@ class JarvisHubState:
             self.active_activity = ""
             hud_card = summarize_for_hud(answer)
             if push_to_hud:
-                await self.push_hud(hud_card)
+                init_page = self.hud_page_index if self.phase == "speaking" else 0
+                await self.present_hud_document(
+                    answer,
+                    page_index=init_page,
+                    speaking=bool(speak_tts and not self.tts_cancel.is_set()),
+                )
+            else:
+                # Still keep paginated deck ready in memory so phone/voice "投屏 / 下一页" works anytime
+                self.hud_pages, self.hud_page_offsets = paginate_for_hud(answer)
+                self.hud_page_index = 0
             await self.send_json(
                 "turn.summary",
                 turnId=turn_id,
                 transcript=transcript,
                 answer=answer,
                 hud=hud_card,
+                hudPageCount=len(self.hud_pages),
                 images=attached_images,
             )
+            await self.send_json("state.sync", state=self.snapshot())
             if speaker_task is not None:
                 await speaker_task
+                if (
+                    push_to_hud
+                    and not self.tts_cancel.is_set()
+                    and self.turn_id == turn_id
+                    and self.hud_showing_deck
+                    and len(self.hud_pages) > 1
+                ):
+                    await self.navigate_hud_page(
+                        "refresh",
+                        speaking=False,
+                        manual=False,
+                        sync_state=False,
+                    )
             if hands_free and speak_tts and not self.tts_cancel.is_set() and _ANSWER_ASKS_QUESTION_RE.search((answer or "").strip()):
                 self.awaiting_followup_for_turn = turn_id
             total_ms = int((time.monotonic() - t0) * 1000)
@@ -1409,6 +1747,8 @@ class JarvisHubState:
             self.phase = "idle"
             await self.send_json("mic.cancel", turnId=tid)
             await self.send_json("hud.close")
+            self.hud_active = False
+            self.hud_showing_deck = False
             await self.send_json("state.sync", state=self.snapshot())
 
     async def ingest_barge_pcm(self, pcm_bytes: bytes) -> bool:
@@ -1661,19 +2001,39 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         )
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
 
+    async def hud_page_endpoint(request: Request) -> JSONResponse:
+        if err := require_auth(request):
+            return err
+        body: dict[str, Any] = {}
+        with contextlib.suppress(Exception):
+            body = await request.json()
+        action = str(body.get("action") or "next")
+        page = body.get("page")
+        res = await state.navigate_hud_page(action, page=int(page) if page is not None else None, manual=True)
+        return JSONResponse(res, status_code=200 if res.get("ok") or action == "close" else 400)
+
     # ---------------- Localhost Internal Endpoints for visor_glasses MCP ----------------
 
     async def internal_hud(request: Request) -> JSONResponse:
         if err := require_localhost(request):
             return err
         body = await request.json()
-        if body.get("close"):
-            ok = await state.send_json("hud.close")
-            return JSONResponse({"ok": ok})
+        if body.get("close") or body.get("action") == "close":
+            res = await state.navigate_hud_page("close")
+            return JSONResponse(res)
+        if body.get("action") in ("next", "prev", "first", "last", "goto", "refresh"):
+            raw_p = body.get("page")
+            res = await state.navigate_hud_page(
+                str(body["action"]),
+                page=int(raw_p) if raw_p is not None else None,
+                manual=True,
+            )
+            return JSONResponse(res)
         text = str(body.get("text", "")).strip()
         size_sp = int(body.get("sizeSp", 28))
-        ok = await state.push_hud(text, size_sp=size_sp, paged=bool(body.get("paged", True)))
-        return JSONResponse({"ok": ok, "shown": text})
+        res = await state.present_hud_document(text, size_sp=size_sp, page_index=int(body.get("page", 0)))
+        await state.send_json("state.sync", state=state.snapshot())
+        return JSONResponse(res)
 
     async def internal_speak(request: Request) -> JSONResponse:
         if err := require_localhost(request):
@@ -1947,6 +2307,8 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                             )
                 elif kind == "tts.done":
                     done_tid = str(ev.get("turnId") or "")
+                    if done_tid and done_tid == state.tts_done_turn_id and state.tts_done_event is not None:
+                        state.tts_done_event.set()
                     if done_tid and done_tid == state.awaiting_followup_for_turn:
                         state.awaiting_followup_for_turn = ""
 
@@ -2034,7 +2396,17 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                 elif kind == "chat.hud":
                     hud_txt = str(ev.get("text") or "").strip()
                     if hud_txt:
-                        await state.push_hud(summarize_for_hud(hud_txt))
+                        await state.present_hud_document(hud_txt)
+                        await state.send_json("state.sync", state=state.snapshot())
+                elif kind == "hud.page":
+                    act = str(ev.get("action") or "next")
+                    raw_p = ev.get("page")
+                    await state.navigate_hud_page(
+                        act,
+                        page=int(raw_p) if raw_p is not None else None,
+                        manual=True,
+                        sync_state=True,
+                    )
                 elif kind == "camera.context_queued":
                     await state.ingest_async_visual_context(ev, default_kind=str(ev.get("kind") or "photo"))
                 elif kind == "camera.preview_pushed":
@@ -2107,6 +2479,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         Route("/api/v1/history", history_endpoint, methods=["GET"]),
         Route("/api/v1/photos/{name}", photo_endpoint, methods=["GET"]),
         Route("/api/v1/chat/send", chat_send_endpoint, methods=["POST"]),
+        Route("/api/v1/hud/page", hud_page_endpoint, methods=["POST"]),
         Route("/internal/glasses/hud", internal_hud, methods=["POST"]),
         Route("/internal/glasses/speak", internal_speak, methods=["POST"]),
         Route("/internal/glasses/camera", internal_camera, methods=["POST"]),

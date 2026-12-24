@@ -22,8 +22,10 @@ from jarvisd import (
 from speech_engine import (
     SpeechEngine,
     clean_for_tts,
+    format_hud_page,
     is_genuine_barge_in,
     is_voice_cancel_phrase,
+    paginate_for_hud,
     phrase_boundary,
     strip_wake_prefix,
     summarize_for_hud,
@@ -1010,6 +1012,109 @@ class JarvisHubTests(unittest.TestCase):
                     self.assertEqual(client.get("/api/v1/photos/unit_test_chat_shot.jpg").status_code, 401)
         finally:
             sample_photo.unlink(missing_ok=True)
+
+    def test_hud_pagination_coalesced_tts_and_voice_page_controls(self) -> None:
+        long_answer = (
+            "拍好了！这次能清楚地看到桌面和周围环境的完整细节：\n"
+            "- 第一，你的右手正在握着连接蓝色数据线的小米手机，屏幕上是 Jarvis 实时对话流界面。\n"
+            "- 第二，桌面正中央摆着机械键盘和一台超宽曲面显示器，正在打开终端与代码编辑器。\n"
+            "- 第三，左前方放着一个水杯和笔记本，室内光线均匀充足，没有任何模糊重影。\n"
+            "- 第四，后台双链路同步已经在零点五秒内完成了千兆原图传输。"
+        )
+        pages, offsets = paginate_for_hud(long_answer)
+        self.assertGreaterEqual(len(pages), 2)
+        self.assertEqual(offsets[0], 0)
+        self.assertGreater(offsets[1], 20)
+        # Ensure zero content truncation across pages and zero orphan leading punctuation lines
+        joined_all = "\n".join(pages)
+        flat_all = joined_all.replace("\n", "")
+        self.assertIn("机械键盘", flat_all)
+        self.assertIn("千兆原图传输", flat_all)
+        self.assertFalse(any(ln.startswith("。") for ln in joined_all.splitlines()))
+        p1_speaking = format_hud_page(pages, 0, speaking=True)
+        self.assertIn(f"▶ 贾维斯 1/{len(pages)}", p1_speaking)
+        p1_idle = format_hud_page(pages, 0, speaking=False)
+        self.assertIn("说下一页", p1_idle)
+
+        # Fast voice commands for HUD pagination
+        self.assertEqual(classify_fast_hardware_command("下一页"), "hud_next")
+        self.assertEqual(classify_fast_hardware_command("贾维斯，帮我翻到下一页吧"), "hud_next")
+        self.assertEqual(classify_fast_hardware_command("上一页"), "hud_prev")
+        self.assertEqual(classify_fast_hardware_command("回到第一页"), "hud_first")
+        self.assertEqual(classify_fast_hardware_command("最后一页"), "hud_last")
+        self.assertEqual(classify_fast_hardware_command("关屏"), "hud_close")
+
+        class LongStreamingCodex(FakeCodexHub):
+            async def ask_master(self, text: str, *, local_image_path=None, local_image_paths=None, on_delta=None, on_activity=None) -> str:
+                self.asked.append(text)
+                if on_delta:
+                    # Emit all lines rapidly (just like full answer appearing on screen ahead of TTS playback)
+                    for line in long_answer.splitlines(keepends=True):
+                        await on_delta(line)
+                return long_answer
+
+        class TimedSpeechEngine(FakeSpeechEngine):
+            def synthesize_stream(self, text: str, emit_pcm24k, cancelled, *, voice_id: str | None = None) -> None:
+                self.synthesized.append(text)
+                if not cancelled.is_set():
+                    # Emit ~0.26s of 24kHz PCM16 per batch so voice-synced HUD follower advances cleanly in test
+                    emit_pcm24k(b"\x10\x00" * 6240)
+
+        speech = TimedSpeechEngine()
+        codex = LongStreamingCodex()
+        state = JarvisHubState(token="test-secret-token-1234567890", speech=speech, codex=codex)
+        app = create_app(state)
+        headers = {"Authorization": "Bearer test-secret-token-1234567890"}
+
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
+                ws.receive_json()  # welcome
+
+                send_res = client.post(
+                    "/api/v1/chat/send",
+                    headers=headers,
+                    json={"text": "详细描述一下桌面", "speak": True, "pushHud": True},
+                ).json()
+                self.assertTrue(send_res["ok"])
+
+                hud_shows: list[str] = []
+                for _ in range(60):
+                    raw = ws.receive()
+                    if raw.get("bytes"):
+                        continue
+                    msg = json.loads(raw["text"])
+                    if msg["type"] == "hud.show":
+                        hud_shows.append(msg["text"])
+                    elif msg["type"] == "state.sync" and msg["state"]["phase"] == "idle" and hud_shows:
+                        break
+
+                # Coalescing verification: 5 lines should coalesce into <= 3 synthesis batches (not 5+ separate jobs!)
+                self.assertLessEqual(len(speech.synthesized), 3)
+                self.assertGreaterEqual(len(speech.synthesized), 1)
+                # Voice-synced HUD verification: started on 1/N and automatically advanced to final page!
+                self.assertTrue(any(f"1/{len(pages)}" in h for h in hud_shows), hud_shows)
+                self.assertEqual(state.hud_page_count if hasattr(state, "hud_page_count") else len(state.hud_pages), len(pages))
+                self.assertEqual(state.hud_page_index, len(pages) - 1)
+
+                # Now test hands-free voice/button/REST page navigation back to Page 1 and next to Page 2
+                r_first = client.post("/api/v1/hud/page", headers=headers, json={"action": "first"}).json()
+                self.assertTrue(r_first["ok"])
+                self.assertEqual(r_first["pageIndex"], 0)
+
+                # Simulate transient "正在听" HUD banner followed by voice command "下一页" -> deck survives & flips to page 2!
+                ws.send_json({"type": "chat.send", "text": "下一页", "speak": False, "pushHud": True})
+                flipped_to_p2 = False
+                for _ in range(20):
+                    raw = ws.receive()
+                    if raw.get("bytes"):
+                        continue
+                    msg = json.loads(raw["text"])
+                    if msg["type"] == "hud.show" and f"2/{len(pages)}" in msg["text"]:
+                        flipped_to_p2 = True
+                    if flipped_to_p2 and msg["type"] == "state.sync" and msg["state"]["phase"] == "idle":
+                        break
+                self.assertTrue(flipped_to_p2)
+                self.assertEqual(state.hud_page_index, 1)
 
 
 if __name__ == "__main__":
