@@ -208,6 +208,11 @@ class JarvisBridge @Inject constructor(
     suspend fun connectVirtualBand() = virtualBand.connect()
     suspend fun disconnectVirtualBand() = virtualBand.disconnect()
     suspend fun triggerVirtualGesture(gesture: VirtualGesture, repeat: Int = 1) = virtualBand.sendGesture(gesture, repeat)
+    suspend fun openCameraViaVirtualBand() = virtualBand.openCameraViewfinder()
+    suspend fun takePhotoViaVirtualBand(): Result<String> =
+        virtualBand.triggerNativePhotoShutter(closeViewfinderAfter = true).also {
+            if (it.isSuccess) scheduleIdleGallerySync(1_500L)
+        }
 
     private fun loadConfig(): JarvisConfig {
         val savedUrl = prefs.getString("server_url", null)
@@ -949,18 +954,28 @@ class JarvisBridge @Inject constructor(
         val info = connection.state.value.info
         val isDisplay = isDisplayBuild(info?.build) || info?.model.equals("greatwhite", ignoreCase = true)
 
-        // On Display ('greatwhite'): first test Display's SystemUI local "Take a photo" intent (2.5s budget) for native 12MP shutter;
-        // on non-Display: try Robusta hardware shutter if enabled. Otherwise go straight into Wi-Fi Direct LiveStream.
+        // On Display ('greatwhite') while worn ('DON'): prioritize Virtual Neural Band native 12MP ISP hardware shutter!
+        // Fallback to SystemUI local query, Robusta shutter (non-Display), or Bluetooth LiveStream capture (e.g. off-head).
         val mcState = glassesConfig.state.value
-        val shutterFired = if (isDisplay) {
-            shutter.photoByDisplayQuery("Take a photo", timeoutMs = 2_500L)
-        } else {
-            val tryRobusta = mcState.reported[ROBUSTA] == true || mcState.values[ROBUSTA] == true
-            val shutterTimeout = if (mcState.reported[ROBUSTA] == true) 3_500L else 1_500L
-            if (tryRobusta) shutter.photo(timeoutMs = shutterTimeout) else false
+        var triggerMode: String? = null
+        if (isDisplay && connection.state.value.device?.mount == "DON") {
+            val bandTrigger = virtualBand.triggerNativePhotoShutter(closeViewfinderAfter = true)
+            if (bandTrigger.isSuccess) {
+                triggerMode = bandTrigger.getOrNull() ?: "band_native_shutter"
+            }
+        }
+        if (triggerMode == null) {
+            val fired = if (isDisplay) {
+                shutter.photoByDisplayQuery("Take a photo", timeoutMs = 2_000L)
+            } else {
+                val tryRobusta = mcState.reported[ROBUSTA] == true || mcState.values[ROBUSTA] == true
+                val shutterTimeout = if (mcState.reported[ROBUSTA] == true) 3_500L else 1_500L
+                if (tryRobusta) shutter.photo(timeoutMs = shutterTimeout) else false
+            }
+            if (fired) triggerMode = "robusta_shutter"
         }
 
-        if (!shutterFired) {
+        if (triggerMode == null) {
             if (_config.value.hudEnabled) {
                 teleprompter.show("◎ 正在对焦拍照\n请保持视线稳定…", PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
             }
@@ -998,7 +1013,24 @@ class JarvisBridge @Inject constructor(
             return
         }
 
-        delay(600)
+        val payload = collectNativeGlassesPhotoPayload(beforeHandles, highRes = highRes, captureMode = triggerMode)
+        if (!payload.optBoolean("ok", true)) {
+            sendCameraError(ws, requestId, payload.optString("error", "NATIVE_PHOTO_PULL_FAILED"))
+            return
+        }
+        ws.send(payload.put("type", "camera.result").put("requestId", requestId).toString())
+    }
+
+    /**
+     * After a native hardware ISP shutter fires on the glasses, fetch either the crisp ~1s Bluetooth ISP preview
+     * (`1080x1440`, `highRes = false`) or the full `3024x4032` 12MP original (`highRes = true`).
+     */
+    private suspend fun collectNativeGlassesPhotoPayload(
+        beforeHandles: Set<String>,
+        highRes: Boolean,
+        captureMode: String,
+    ): JSONObject {
+        delay(500)
         media.refresh()
         val created = withTimeoutOrNull(12_000) {
             while (true) {
@@ -1009,44 +1041,71 @@ class JarvisBridge @Inject constructor(
             }
             @Suppress("UNREACHABLE_CODE")
             null
-        }
-        if (created == null) {
-            ws.send(
-                JSONObject().put("type", "camera.result").put("requestId", requestId)
-                    .put("ok", true).put("captureMode", "robusta_shutter").put("status", "shutter_only").toString(),
-            )
-            return
-        }
+        } ?: return JSONObject().put("ok", true).put("captureMode", captureMode).put("status", "shutter_only")
+
         if (highRes) {
-            handleCameraFetchHd(ws, requestId, created.handle)
-            return
+            var kept = media.index.entries.value[created.handle]
+            if (kept == null) {
+                val oldKeep = media.keepOnGlasses
+                media.keepOnGlasses = { true }
+                try {
+                    media.import(listOf(created))
+                    withTimeoutOrNull(75_000) {
+                        media.imported.first { it == created.handle }
+                    }
+                } finally {
+                    media.keepOnGlasses = oldKeep
+                }
+                kept = media.index.entries.value[created.handle]
+            }
+            if (kept == null) return JSONObject().put("ok", false).put("error", "HD_IMPORT_TIMEOUT")
+            val rawBytes = runCatching {
+                context.contentResolver.openInputStream(Uri.parse(kept.uri))?.use { stream ->
+                    val all = stream.readBytes()
+                    if (kept.clipBytes > 0 && kept.clipBytes < all.size) {
+                        all.copyOf((all.size - kept.clipBytes).toInt())
+                    } else all
+                }
+            }.getOrNull() ?: return JSONObject().put("ok", false).put("error", "HD_READ_FAILED")
+            val (jpeg, bounds) = decodeUprightJpeg(rawBytes, maxSide = 4032, quality = 93)
+                ?: (rawBytes to imageBounds(rawBytes))
+            return JSONObject()
+                .put("ok", true)
+                .put("captureId", created.handle)
+                .put("captureMode", "${captureMode}_hd")
+                .put("isHd", true)
+                .put("width", bounds.first)
+                .put("height", bounds.second)
+                .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
         }
+
         val previewAssetId = created.preview?.id
         val previewFile = if (previewAssetId != null) {
-            withTimeoutOrNull(6_000) {
+            media.previews.value[previewAssetId]?.takeIf { it.exists() } ?: withTimeoutOrNull(6_000) {
                 media.previews.map { it[previewAssetId] }.first { it != null && it.exists() }
             }
         } else null
         scheduleIdleGallerySync()
 
         if (previewFile == null) {
-            ws.send(
-                JSONObject().put("type", "camera.result").put("requestId", requestId)
-                    .put("ok", true).put("captureId", created.handle).put("captureMode", "robusta_shutter")
-                    .put("isHd", false).put("status", "captured_no_preview").toString(),
-            )
-            return
+            return JSONObject()
+                .put("ok", true)
+                .put("captureId", created.handle)
+                .put("captureMode", captureMode)
+                .put("isHd", false)
+                .put("status", "captured_no_preview")
         }
         val rawPreview = previewFile.readBytes()
-        val (jpeg, bounds) = decodeUprightJpeg(rawPreview, maxSide = 1600, quality = 86)
+        val (jpeg, bounds) = decodeUprightJpeg(rawPreview, maxSide = 2560, quality = 90)
             ?: (rawPreview to imageBounds(rawPreview))
-        ws.send(
-            JSONObject().put("type", "camera.result").put("requestId", requestId)
-                .put("ok", true).put("captureId", created.handle).put("captureMode", "robusta_shutter")
-                .put("isHd", false)
-                .put("width", bounds.first).put("height", bounds.second)
-                .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg)).toString(),
-        )
+        return JSONObject()
+            .put("ok", true)
+            .put("captureId", created.handle)
+            .put("captureMode", captureMode)
+            .put("isHd", false)
+            .put("width", bounds.first)
+            .put("height", bounds.second)
+            .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
     }
 
     private suspend fun handleCameraFetchHd(ws: WebSocket, requestId: String, captureId: String) {
@@ -1265,6 +1324,35 @@ class JarvisBridge @Inject constructor(
                     } else {
                         sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", res.exceptionOrNull()?.message ?: "GESTURE_FAILED").put("band", stateJson()))
                     }
+                }
+                "open_camera" -> {
+                    val res = virtualBand.openCameraViewfinder()
+                    if (res.isSuccess) {
+                        sendRpcResult(ws, requestId, res.getOrThrow().put("band", stateJson()))
+                    } else {
+                        sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", res.exceptionOrNull()?.message ?: "OPEN_CAMERA_FAILED").put("band", stateJson()))
+                    }
+                }
+                "take_photo" -> {
+                    bgSyncJob?.cancel()
+                    if (media.importing.value) runCatching { media.stop() }
+                    val beforeHandles = media.captures.value.map { it.handle }.toSet()
+                    val highRes = msg.optBoolean("highRes", false)
+                    val closeViewfinder = msg.optBoolean("closeViewfinder", true)
+                    val res = virtualBand.triggerNativePhotoShutter(closeViewfinderAfter = closeViewfinder)
+                    if (res.isFailure) {
+                        sendRpcResult(
+                            ws, requestId,
+                            JSONObject()
+                                .put("ok", false)
+                                .put("error", res.exceptionOrNull()?.message ?: "BAND_SHUTTER_FAILED")
+                                .put("band", stateJson()),
+                        )
+                        return
+                    }
+                    val triggerMode = res.getOrThrow()
+                    val payload = collectNativeGlassesPhotoPayload(beforeHandles, highRes = highRes, captureMode = triggerMode)
+                    sendRpcResult(ws, requestId, payload.put("band", stateJson()))
                 }
                 else -> sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", "UNKNOWN_BAND_ACTION: $action"))
             }

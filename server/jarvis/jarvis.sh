@@ -73,8 +73,8 @@ case "${1:-status}" in
     echo "Stopped $LABEL"
     ;;
   restart)
-    "$0" stop
-    "$0" start
+    "./$(basename "$0")" stop
+    "./$(basename "$0")" start
     ;;
   status)
     ensure_ready

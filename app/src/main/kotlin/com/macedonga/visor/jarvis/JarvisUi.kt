@@ -171,6 +171,30 @@ fun JarvisHomeCard(bridge: JarvisBridge, glassesReady: Boolean, modifier: Modifi
                         quiet = true,
                     )
                 }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ActionPill(
+                        text = "📷 手环原生拍照",
+                        onClick = {
+                            if (glassesReady) {
+                                haptics.tick(0.8f, touch = true)
+                                scope.launch { bridge.takePhotoViaVirtualBand() }
+                            }
+                        },
+                        enabled = glassesReady,
+                        quiet = false,
+                    )
+                    ActionPill(
+                        text = "取景器",
+                        onClick = {
+                            if (glassesReady) {
+                                haptics.tick(0.6f, touch = true)
+                                scope.launch { bridge.openCameraViaVirtualBand() }
+                            }
+                        },
+                        enabled = glassesReady,
+                        quiet = true,
+                    )
+                }
                 val bandTip = when {
                     !glassesReady -> "等待眼镜蓝牙就绪…"
                     vb.lastNote.isNotBlank() -> vb.lastNote

@@ -965,9 +965,20 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         if err := require_localhost(request):
             return err
         body = await request.json()
-        timeout = float(body.pop("_timeout", 20.0))
+        action = body.get("action", "status")
+        default_timeout = (
+            95.0
+            if (action == "take_photo" and body.get("highRes"))
+            else (35.0 if action == "take_photo" else 20.0)
+        )
+        timeout = float(body.pop("_timeout", default_timeout))
         try:
             res = await state.call_bridge_rpc("band.control", timeout=timeout, **body)
+            if action == "take_photo" and res.get("jpegBase64"):
+                res = state._persist_photo_result(
+                    res,
+                    default_suffix="band_hd" if res.get("isHd") else "band_preview",
+                )
             return JSONResponse(res)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)

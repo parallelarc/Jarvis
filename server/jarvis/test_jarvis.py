@@ -371,27 +371,35 @@ class JarvisHubTests(unittest.TestCase):
                 ws.receive_json()
 
                 def responder() -> None:
-                    for _ in range(3):
+                    for _ in range(5):
                         req = ws.receive_json()
-                        ws.send_json(
-                            {
-                                "type": "rpc.result",
-                                "requestId": req["requestId"],
-                                "ok": True,
-                                "echoType": req["type"],
-                                "echoAction": req.get("action"),
-                            }
-                        )
+                        payload = {
+                            "type": "rpc.result",
+                            "requestId": req["requestId"],
+                            "ok": True,
+                            "echoType": req["type"],
+                            "echoAction": req.get("action"),
+                        }
+                        if req["type"] == "band.control" and req.get("action") == "take_photo":
+                            payload["captureId"] = "band-native-01"
+                            payload["captureMode"] = "band_keycode_capture_photo"
+                            payload["jpegBase64"] = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
+                        ws.send_json(payload)
 
                 t = threading.Thread(target=responder, daemon=True)
                 t.start()
                 r1 = client.post("/internal/glasses/control", headers=headers, json={"action": "volume_set", "percent": 65}).json()
                 r2 = client.post("/internal/glasses/band", headers=headers, json={"action": "gesture", "gesture": "select"}).json()
                 r3 = client.post("/internal/phone/control", headers=headers, json={"action": "location"}).json()
+                r4 = client.post("/internal/glasses/band", headers=headers, json={"action": "open_camera"}).json()
+                r5 = client.post("/internal/glasses/band", headers=headers, json={"action": "take_photo"}).json()
                 t.join(timeout=3)
                 self.assertEqual((r1["ok"], r1["echoType"], r1["echoAction"]), (True, "glasses.control", "volume_set"))
                 self.assertEqual((r2["ok"], r2["echoType"], r2["echoAction"]), (True, "band.control", "gesture"))
                 self.assertEqual((r3["ok"], r3["echoType"], r3["echoAction"]), (True, "phone.control", "location"))
+                self.assertEqual((r4["ok"], r4["echoType"], r4["echoAction"]), (True, "band.control", "open_camera"))
+                self.assertEqual(r5["captureMode"], "band_keycode_capture_photo")
+                self.assertTrue(r5.get("savedPath", "").endswith("_band_preview.jpg"))
 
         # Test mcp_phone tool execution over MockTransport
         def mock_phone_handler(request: httpx.Request) -> httpx.Response:

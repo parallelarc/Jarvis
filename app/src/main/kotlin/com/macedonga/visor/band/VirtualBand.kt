@@ -3,6 +3,9 @@ package com.macedonga.visor.band
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import com.macedonga.visor.core.assistant.Assistant
+import com.macedonga.visor.core.connection.CAMERA_PHOTO_STARTED
+import com.macedonga.visor.core.connection.CAMERA_PREVIEW_PHOTO_STARTED
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.GlassesLink
 import com.macedonga.visor.core.connection.PrompterLook
@@ -63,23 +66,28 @@ import javax.inject.Singleton
 import android.os.SystemClock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
@@ -156,12 +164,14 @@ class VirtualBand @Inject constructor(
     private val toolkitStore: ToolkitStore,
     private val settings: Provider<GlassesSettings>,
     private val teleprompter: Provider<Teleprompter>,
+    private val assistant: Provider<Assistant>,
     private val log: EventLog,
 ) {
     private val prefs = context.getSharedPreferences("virtual_band_v1", Context.MODE_PRIVATE)
     private val sealer = KeystoreSealer(alias = "visor.virtual_band")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutex = Mutex()
+    private val cameraActionMutex = Mutex()
 
     private val _state = MutableStateFlow(VirtualBandState(enabled = prefs.getBoolean("enabled", true)))
     val state: StateFlow<VirtualBandState> = _state.asStateFlow()
@@ -507,6 +517,221 @@ class VirtualBand @Inject constructor(
         )
     }
 
+    /** Ensure Virtual Neural Band sub-stream 1 is READY, stream channel is open, and Display HUD is awake (`mode = 2`). */
+    private suspend fun ensureAwakeAndReady(): Result<GlassesSession> {
+        if (!_state.value.ready) {
+            val conn = connect()
+            if (conn.isFailure) {
+                return Result.failure(conn.exceptionOrNull() ?: IllegalStateException("VIRTUAL_BAND_CONNECT_FAILED"))
+            }
+        }
+        val activeSession = session
+        if (activeSession == null || !_state.value.ready) {
+            return Result.failure(IllegalStateException(_state.value.lastNote.ifBlank { "虚拟手环未就绪，请先佩戴眼镜" }))
+        }
+        if (gestureStreamChannel == null && bandReplyChannel == null) {
+            withTimeoutOrNull(1_500L) {
+                while (gestureStreamChannel == null && bandReplyChannel == null && _state.value.ready) {
+                    delay(40L)
+                }
+            }
+        }
+        if (gestureStreamChannel == null && bandReplyChannel == null) {
+            return Result.failure(IllegalStateException("眼镜尚未激活手环输入通道（请先将眼镜戴到头上）"))
+        }
+        if (bandPowerMode == 1L) {
+            wakeDisplayFromSleep(activeSession)
+            delay(120L)
+        }
+        return Result.success(activeSession)
+    }
+
+    private suspend fun emitSwipeLeft(activeSession: GlassesSession) {
+        emitRawGesture(activeSession, finger = 1, action = 8)
+        delay(20L)
+        emitDerivedGesture(activeSession, finger = 1, derived = 7)
+    }
+
+    private suspend fun emitSinglePinch(activeSession: GlassesSession, finger: Int) {
+        emitRawGesture(activeSession, finger, action = 1)
+        delay(6L)
+        emitDerivedGesture(activeSession, finger, derived = 9)
+        delay(55L)
+        emitRawGesture(activeSession, finger, action = 2)
+        delay(6L)
+        emitDerivedGesture(activeSession, finger, derived = 4)
+        delay(6L)
+        emitDerivedGesture(activeSession, finger, derived = 1)
+    }
+
+    private suspend fun openViewfinderLocked(activeSession: GlassesSession): Pair<Boolean, String> {
+        val currentCam = connection.state.value.device?.camera
+        if (currentCam in PREVIEW_STATES) return true to "already_open"
+
+        val gs = settings.get()
+        val origLeft = gs.value(KEY_BAND_SWIPE_LEFT) ?: DEFAULT_SWIPE_LEFT
+        var wrote = false
+        var opened = false
+        try {
+            wrote = gs.writeDriveAwait(KEY_BAND_SWIPE_LEFT, "KEYCODE_OPEN_CAMERA")
+            if (wrote) {
+                delay(60L)
+                opened = coroutineScope {
+                    val seen = async(start = CoroutineStart.UNDISPATCHED) {
+                        withTimeoutOrNull(1_500L) {
+                            connection.state.map { it.device?.camera }.distinctUntilChanged().drop(1).first { it in PREVIEW_STATES }
+                        }
+                    }
+                    emitSwipeLeft(activeSession)
+                    seen.await() != null
+                }
+            }
+        } finally {
+            if (wrote) {
+                withContext(NonCancellable) {
+                    gs.writeDriveAwait(KEY_BAND_SWIPE_LEFT, origLeft)
+                }
+            }
+        }
+        if (opened) return true to "band_keycode_open_camera"
+
+        for (pkg in CAMERA_PACKAGES) {
+            val started = coroutineScope {
+                val seen = async(start = CoroutineStart.UNDISPATCHED) {
+                    withTimeoutOrNull(1_500L) {
+                        connection.state.map { it.device?.camera }.distinctUntilChanged().drop(1).first { it in PREVIEW_STATES }
+                    }
+                }
+                val res = runCatching {
+                    assistant.get().callDisplayTool("startApp", JSONObject().put("packageName", pkg), timeoutMs = 2_500L)
+                }.getOrNull()
+                val camSeen = seen.await() != null
+                camSeen || (res != null && !res.isError)
+            }
+            if (started) return true to "display_mcp_start_app:$pkg"
+        }
+        return (connection.state.value.device?.camera in PREVIEW_STATES) to "band_keycode_open_camera_sent"
+    }
+
+    /**
+     * Wake the Display HUD and open its native lens Camera viewfinder via Virtual Neural Band (`KEYCODE_OPEN_CAMERA`),
+     * so the wearer (or subsequent `SELECT` / `SCROLL_UP` / `BACK` band gestures) can frame, zoom, and shoot 12MP photos.
+     */
+    suspend fun openCameraViewfinder(): Result<JSONObject> = cameraActionMutex.withLock {
+        val activeSession = ensureAwakeAndReady().getOrElse { return@withLock Result.failure(it) }
+        val (opened, method) = openViewfinderLocked(activeSession)
+        val camState = connection.state.value.device?.camera.orEmpty()
+        _state.update {
+            it.copy(
+                sentCount = it.sentCount + 1,
+                lastGesture = "open_camera",
+                lastNote = if (opened) "已打开镜片相机取景器（点「确认」拍照，「返回」退出）" else "已发送打开相机取景器指令",
+            )
+        }
+        Result.success(
+            JSONObject()
+                .put("ok", true)
+                .put("viewfinderOpen", opened)
+                .put("method", method)
+                .put("cameraState", camState),
+        )
+    }
+
+    /**
+     * Trigger a true native 12MP hardware ISP photo capture via the Virtual Neural Band:
+     * 1. If the lens Camera viewfinder is already open, fires `SELECT` (`KEYCODE_DPAD_CENTER` pinch shutter).
+     * 2. Otherwise atomically maps `GESTURE_EMG_THUMB_FINGER_SWIPE_LEFT` -> `KEYCODE_CAPTURE_PHOTO` (fallback `KEYCODE_CAPTURE_BUTTON`),
+     *    injects `SCROLL_LEFT` over `svc52822`, awaits `svc28` `CAPTURE_PHOTO_STARTED`, and restores `KEYCODE_DPAD_LEFT`.
+     * 3. If the glasses require an active viewfinder first, opens the viewfinder, fires `SELECT`, and optionally exits via `BACK`.
+     */
+    suspend fun triggerNativePhotoShutter(closeViewfinderAfter: Boolean = true): Result<String> = cameraActionMutex.withLock {
+        val activeSession = ensureAwakeAndReady().getOrElse { return@withLock Result.failure(it) }
+
+        suspend fun awaitPhotoState(timeoutMs: Long, trigger: suspend () -> Unit): Boolean = coroutineScope {
+            val waiter = async(start = CoroutineStart.UNDISPATCHED) {
+                withTimeoutOrNull(timeoutMs) {
+                    connection.state.map { it.device?.camera }.distinctUntilChanged().drop(1).first { it in PHOTO_CAPTURE_STATES }
+                }
+            }
+            trigger()
+            waiter.await() != null
+        }
+
+        // Stage 1: Viewfinder already active -> direct index-thumb SELECT pinch shutter
+        if (connection.state.value.device?.camera in PREVIEW_STATES) {
+            val hit = awaitPhotoState(2_000L) { emitSinglePinch(activeSession, finger = 2) }
+            if (hit) {
+                if (closeViewfinderAfter) {
+                    delay(450L)
+                    emitSinglePinch(activeSession, finger = 3)
+                }
+                _state.update {
+                    it.copy(sentCount = it.sentCount + 1, lastGesture = "take_photo", lastNote = "已通过手环取景器触发原生快门")
+                }
+                logBoth("native photo shutter fired via active viewfinder SELECT")
+                return@withLock Result.success("band_viewfinder_select")
+            }
+        }
+
+        // Stage 2: Direct RLDrive transient keymap override -> VirtualBand swipe trigger -> guaranteed restore
+        val gs = settings.get()
+        val origLeft = gs.value(KEY_BAND_SWIPE_LEFT) ?: DEFAULT_SWIPE_LEFT
+        var touched = false
+        var winningMethod: String? = null
+        try {
+            for ((keycode, tag) in listOf(
+                "KEYCODE_CAPTURE_PHOTO" to "band_keycode_capture_photo",
+                "KEYCODE_CAPTURE_BUTTON" to "band_keycode_capture_button",
+            )) {
+                val ok = gs.writeDriveAwait(KEY_BAND_SWIPE_LEFT, keycode)
+                if (!ok) continue
+                touched = true
+                delay(60L)
+                val hit = awaitPhotoState(1_500L) { emitSwipeLeft(activeSession) }
+                if (hit) {
+                    winningMethod = tag
+                    break
+                }
+            }
+        } finally {
+            if (touched) {
+                withContext(NonCancellable) {
+                    gs.writeDriveAwait(KEY_BAND_SWIPE_LEFT, origLeft)
+                }
+            }
+        }
+        if (winningMethod != null) {
+            _state.update {
+                it.copy(sentCount = it.sentCount + 1, lastGesture = "take_photo", lastNote = "已通过虚拟手环触发原生硬件快门")
+            }
+            logBoth("native photo shutter fired via $winningMethod")
+            return@withLock Result.success(winningMethod!!)
+        }
+
+        // Stage 3: Open lens Camera viewfinder + SELECT pinch shutter + optional BACK exit
+        val (opened, openMethod) = openViewfinderLocked(activeSession)
+        if (opened) {
+            delay(450L)
+            val hit = awaitPhotoState(2_200L) { emitSinglePinch(activeSession, finger = 2) }
+            if (closeViewfinderAfter) {
+                delay(450L)
+                emitSinglePinch(activeSession, finger = 3)
+            }
+            if (hit) {
+                _state.update {
+                    it.copy(sentCount = it.sentCount + 1, lastGesture = "take_photo", lastNote = "已打开取景器并通过手环触发原生快门")
+                }
+                logBoth("native photo shutter fired via $openMethod + SELECT")
+                return@withLock Result.success("band_open_viewfinder_select")
+            }
+        }
+
+        val mount = connection.state.value.device?.mount
+        val errMsg = if (mount != "DON") "请先戴上眼镜以激活手环原生快门" else "眼镜未响应手环原生快门"
+        note(errMsg)
+        Result.failure(IllegalStateException(errMsg))
+    }
+
     /**
      * Three-stage Display wake sequence when `bandPowerMode == 1` (`SLEEP/WAKE_ONLY`):
      * 1. Native `svc52822` `GESTURE_EMG_MIDDLE_FINGER_IA` (`finger = 3, action = 13 [ia]`, mapped in firmware to `KEYCODE_WAKEUP`),
@@ -816,6 +1041,18 @@ class VirtualBand @Inject constructor(
         private const val ACTION_WAKE = 10
         private const val ACTION_IA = 13
         private const val KEY_WAKE_DALTONIZER = "accessibility_display_daltonizer_enabled"
+        private const val KEY_BAND_SWIPE_LEFT = "GESTURE_EMG_THUMB_FINGER_SWIPE_LEFT"
+        private const val DEFAULT_SWIPE_LEFT = "KEYCODE_DPAD_LEFT"
+        private val PREVIEW_STATES = setOf("CAPTURE_PREVIEW_STARTED", "CAPTURE_READY_PREVIEW_ON")
+        private val PHOTO_CAPTURE_STATES = setOf(
+            CAMERA_PHOTO_STARTED,
+            CAMERA_PREVIEW_PHOTO_STARTED,
+            "CAPTURE_COMPLETED",
+        )
+        private val CAMERA_PACKAGES = listOf(
+            "com.meta.smartglass.app.capture",
+            "com.meta.smartglass.app.camera",
+        )
         private const val GESTURE_RECONNECT_COOLDOWN_MS = 6_000L
         private const val AUTO_RETRY_COOLDOWN_MS = 12_000L
     }

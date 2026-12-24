@@ -80,7 +80,7 @@ async def glasses_speak(text: str) -> str:
 
 @mcp.tool()
 async def glasses_take_photo(high_res: bool = False) -> list[TextContent | ImageContent]:
-    """触发眼镜远程抓拍（Display 自动优先走快速蓝牙捕获，回退 Wi-Fi Direct 实时抓拍并存入手机相册），返回当前视角图像与 captureId。"""
+    """触发眼镜远程拍照（佩戴 Display 时优先通过虚拟手环触发原生 12MP ISP 硬件快门并经蓝牙秒传预览图，未佩戴时自动回退实时抓拍），返回当前视角图像与 captureId。"""
     data = await _post_json(
         "/internal/glasses/camera",
         {"action": "snap", "highRes": high_res},
@@ -296,9 +296,9 @@ async def glasses_band_gesture(gesture: str, repeat: int = 1) -> str:
     gesture 可选值：
     - 'wake'：双击唤醒或休眠镜片屏幕
     - 'apps'：长按打开应用抽屉
-    - 'select'：单击确认当前选中项
-    - 'back'：返回上一级
-    - 'scroll_up' / 'scroll_down' / 'scroll_left' / 'scroll_right'：四向滑动浏览菜单
+    - 'select'：单击确认当前选中项（在相机取景器内为按下快门）
+    - 'back'：返回上一级（在相机取景器内为退出相机）
+    - 'scroll_up' / 'scroll_down' / 'scroll_left' / 'scroll_right'：四向滑动浏览菜单（在取景器内上下滑为变焦）
     - 'assistant'：唤醒眼镜机内助手
     """
     data = await _post_json(
@@ -307,6 +307,41 @@ async def glasses_band_gesture(gesture: str, repeat: int = 1) -> str:
         timeout=22.0,
     )
     return json.dumps(data, ensure_ascii=False)
+
+
+@mcp.tool()
+async def glasses_band_open_camera() -> str:
+    """通过软件虚拟手环唤醒 Display 镜片屏幕并直接拉起原生相机实时取景器（Viewfinder），方便佩戴者在镜片上取景构图，或配合 glasses_band_gesture('scroll_up'/'select'/'back') 变焦与按快门。"""
+    data = await _post_json(
+        "/internal/glasses/band",
+        {"action": "open_camera", "_timeout": 18.0},
+        timeout=20.0,
+    )
+    return json.dumps(data, ensure_ascii=False)
+
+
+@mcp.tool()
+async def glasses_band_take_photo(high_res: bool = False, close_viewfinder: bool = True) -> list[TextContent | ImageContent]:
+    """通过软件虚拟手环触发眼镜原生 12MP ISP 硬件拍照快门（自动完成瞬时键值重映射 KEYCODE_CAPTURE_PHOTO / 取景器快门击发与映射恢复），无需建立慢速视频流即可经蓝牙秒级回传高锐度实拍照片。若需 3024×4032 原图辨认极小文字可设 high_res=True。"""
+    timeout_s = 95.0 if high_res else 35.0
+    data = await _post_json(
+        "/internal/glasses/band",
+        {
+            "action": "take_photo",
+            "highRes": bool(high_res),
+            "closeViewfinder": bool(close_viewfinder),
+            "_timeout": timeout_s,
+        },
+        timeout=timeout_s + 5.0,
+    )
+    b64 = data.pop("jpegBase64", None)
+    summary = json.dumps(data, ensure_ascii=False)
+    if b64:
+        return [
+            TextContent(type="text", text=summary),
+            Image(data=base64.b64decode(b64), format="jpeg").to_image_content(),
+        ]
+    return [TextContent(type="text", text=summary)]
 
 
 if __name__ == "__main__":

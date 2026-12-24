@@ -42,6 +42,8 @@ GLASSES_TOOLS = [
     "glasses_open_url",
     "glasses_band_status",
     "glasses_band_gesture",
+    "glasses_band_open_camera",
+    "glasses_band_take_photo",
 ]
 
 PHONE_TOOLS = [

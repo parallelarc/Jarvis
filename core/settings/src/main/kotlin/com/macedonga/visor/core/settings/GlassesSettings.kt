@@ -246,6 +246,46 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
     }
 
     /**
+     * Synchronously push a single KV setting into its target RLDrive namespace and await Round 3 (`terminated = true`)
+     * confirmation from the glasses (~100-250 ms over BLE). Ideal for atomic transient keymap overrides.
+     */
+    suspend fun writeDriveAwait(
+        key: String,
+        value: String,
+        namespaceName: String? = null,
+        timeoutMs: Long = 3_500L,
+    ): Boolean {
+        if (key in PROTECTED) return false
+        val base = namespaceName ?: catalogue[key]?.driveNamespace ?: return false
+        val uuid = connection.state.value.info?.deviceUuid.orEmpty()
+        if (connection.state.value.link != LinkState.READY || _state.value.unserved) return false
+        val namespace = if (base in SCOPED_NAMESPACES && uuid.isNotEmpty()) "$uuid@$base" else base
+        writtenAt[key] = System.currentTimeMillis()
+        _state.update { it.copy(pending = it.pending + (key to value), kept = it.kept - key, quiet = it.quiet + key) }
+        return reads.withLock {
+            if (connection.state.value.link != LinkState.READY || _state.value.unserved) return@withLock false
+            val id = UUID.randomUUID().toString()
+            val pushObj = PushObject(key, TYPE_KV, value.toByteArray())
+            val s = Sync(ConcurrentHashMap(mapOf(id to namespace)), push = mapOf(namespace to listOf(pushObj)))
+            sync = s
+            connection.submit {
+                it.sendOnService(SVC_RLDRIVE, MT_SYNC_MESSAGE, buildSync(namespace, id, 0, versions[namespace].orEmpty()))
+            }
+            val finished = withTimeoutOrNull(timeoutMs) { s.done.await() } != null && !s.refused
+            sync = null
+            if (finished) {
+                val now = System.currentTimeMillis()
+                val objects = s.objects.mapValues { (_, list) -> synchronized(list) { list.toList() } }
+                merge(objects, s.versions, full = false) { it.copy(reading = false, readAt = now) }
+                val updatedNs = byNamespace[namespace].orEmpty() + (key to value)
+                byNamespace = byNamespace + (namespace to updatedNs)
+                _state.update { st -> st.copy(stored = st.stored + (key to value), pending = st.pending - key) }
+            }
+            finished
+        }
+    }
+
+    /**
      * Every object the glasses hold in [namespace], read once, handing them [objects] on the way as
      * another replica would; for namespaces beyond the settings ones (contacts). Null when the glasses do not answer.
      */
