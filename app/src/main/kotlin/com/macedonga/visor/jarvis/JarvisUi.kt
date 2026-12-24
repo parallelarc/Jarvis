@@ -338,10 +338,10 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
             }) else null,
             if (cfg.enabled && cfg.handsFreeWake) ({
                 ToggleRow(
-                    title = "禁用原生 Hey Meta 唤醒与提示音",
+                    title = "静音并秒关原生 Meta 浮层",
                     on = cfg.disableNativeHeyMeta,
                     onChange = { on -> bridge.updateConfig { it.copy(disableNativeHeyMeta = on) } },
-                    sub = "默认开启：关闭眼镜原生 Hey Meta 唤醒词与原生叮咚提示音，仅保留自定义 Hey Jarvis 与长按镜腿",
+                    sub = "默认开启：保持底层离线唤醒芯片常驻监听 Hey Jarvis，同时关闭原生唤醒叮咚音、停用旧版 Meta AI 并在 0ms 秒关原生浮层",
                 )
             }) else null,
             if (cfg.enabled) ({

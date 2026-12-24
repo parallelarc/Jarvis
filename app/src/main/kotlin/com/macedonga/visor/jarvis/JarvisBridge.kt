@@ -55,9 +55,11 @@ import com.macedonga.visor.gallery.AutoImport
 import com.macedonga.visor.gallery.ImportChoice
 import com.macedonga.visor.log.EventLog
 import com.macedonga.visor.outside.ROBUSTA
+import com.macedonga.visor.pairs.pairPrefs
 import com.macedonga.visor.phone.OpenMeteo
 import com.macedonga.visor.phone.PhoneActions
 import com.macedonga.visor.phone.PhoneLine
+import com.macedonga.visor.settings.WakeWordModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -386,6 +388,22 @@ class JarvisBridge @Inject constructor(
         if (reconnectNeeded) restartConnection()
     }
 
+    private fun closeStaleWakeEnrollmentSessions() {
+        val serial = connection.pair.value
+        val wwPrefs = runCatching { pairPrefs(context, WakeWordModel.PREFS, serial) }.getOrNull() ?: return
+        val lingering = wwPrefs.getStringSet("open_sessions", null).orEmpty().toSet()
+        if (lingering.isEmpty()) return
+        scope.launch {
+            val remaining = lingering.toMutableSet()
+            for (sid in lingering) {
+                if (runCatching { assistant.wakeWord.end(sid) }.getOrDefault(false)) {
+                    remaining.remove(sid)
+                }
+            }
+            wwPrefs.edit().putStringSet("open_sessions", remaining).apply()
+        }
+    }
+
     private fun ensureGlassesWakeArmed(force: Boolean = false) {
         if (connection.state.value.link != LinkState.READY) {
             lastArmedWakeSig = ""
@@ -393,27 +411,35 @@ class JarvisBridge @Inject constructor(
         }
         if (glassesSettings.state.value.readAt == null) return
         val devId = connection.state.value.info?.deviceUuid.orEmpty()
-        val hasCustomWake = glassesSettings.value("custom_wake_word_enabled") == "true" ||
-            !assistant.customWakePhrase.isNullOrBlank()
-        val sig = "$devId:${_config.value.disableNativeHeyMeta}:$hasCustomWake"
+        val hasEnrolledPhrase = !assistant.customWakePhrase.isNullOrBlank()
+        val sig = "$devId:${_config.value.disableNativeHeyMeta}:$hasEnrolledPhrase"
         if (!force && sig == lastArmedWakeSig) return
         lastArmedWakeSig = sig
 
-        // Write at most once per connection/toggle change so unserved svc31 (0xc001 on v131) never triggers a retry storm!
+        closeStaleWakeEnrollmentSessions()
+
+        // On v131 firmware, `wakeword_enabled` powers the entire Qualcomm hardware wake-word DSP HAL (including custom
+        // "Hey Jarvis"), so keep `wakeword_enabled = true` + `custom_wake_word_enabled = true` + `hatch_enabled = true`,
+        // while muting Meta's native wake chime (`wakeword_sound_enabled = false`) when `disableNativeHeyMeta` is on!
         if (glassesSettings.value("assistant_enabled") == "false") {
             glassesSettings.writeQuietly("assistant_enabled", "true")
         }
-        if (glassesSettings.value("wakeword_sound_enabled") == "true") {
-            glassesSettings.writeQuietly("wakeword_sound_enabled", "false")
+        if (glassesSettings.value("wakeword_enabled") == "false") {
+            glassesSettings.writeQuietly("wakeword_enabled", "true")
         }
-        if (_config.value.disableNativeHeyMeta && hasCustomWake) {
-            if (glassesSettings.value("wakeword_enabled") == "true") {
-                glassesSettings.writeQuietly("wakeword_enabled", "false")
+        if (hasEnrolledPhrase) {
+            if (glassesSettings.value("custom_wake_word_enabled") == "false") {
+                glassesSettings.writeQuietly("custom_wake_word_enabled", "true")
             }
-        } else if (!_config.value.disableNativeHeyMeta) {
-            if (glassesSettings.value("wakeword_enabled") == "false") {
-                glassesSettings.writeQuietly("wakeword_enabled", "true")
+            if (glassesSettings.value("hatch_enabled") == "false") {
+                glassesSettings.writeQuietly("hatch_enabled", "true")
             }
+        }
+        val wantSound = if (_config.value.disableNativeHeyMeta) "false" else "true"
+        if (glassesSettings.value("wakeword_sound_enabled") != null &&
+            glassesSettings.value("wakeword_sound_enabled") != wantSound
+        ) {
+            glassesSettings.writeQuietly("wakeword_sound_enabled", wantSound)
         }
     }
 
