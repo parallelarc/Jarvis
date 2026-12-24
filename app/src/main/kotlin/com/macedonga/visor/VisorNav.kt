@@ -1,22 +1,55 @@
 package com.macedonga.visor
 
 import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
@@ -37,6 +70,9 @@ import com.macedonga.visor.features.HearingTestScreen
 import com.macedonga.visor.gallery.GalleryScreen
 import com.macedonga.visor.home.HomeReturn
 import com.macedonga.visor.home.HomeScreen
+import com.macedonga.visor.jarvis.JARVIS_BOTTOM_BAR_HEIGHT
+import com.macedonga.visor.jarvis.JarvisChatScreen
+import com.macedonga.visor.jarvis.JarvisChatViewModel
 import com.macedonga.visor.language.LanguageScreen
 import com.macedonga.visor.log.EventLogScreen
 import com.macedonga.visor.log.RequestLogScreen
@@ -71,6 +107,7 @@ import com.macedonga.visor.stage.MarkOverlay
 import com.macedonga.visor.stage.SETTLE_EASE
 import com.macedonga.visor.stage.SharedStage
 import com.macedonga.visor.stage.rememberStageHolder
+import com.macedonga.visor.ui.VisorIcons
 import com.macedonga.visor.ui.rememberHaptics
 import java.io.File
 import kotlinx.coroutines.flow.Flow
@@ -78,6 +115,9 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data object HomeKey : NavKey
+
+@Serializable
+data object JarvisChatKey : NavKey
 
 @Serializable
 data object DeviceKey : NavKey
@@ -216,10 +256,24 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
     val open: (NavKey) -> Unit = { backStack.add(it) }
     // Keeps the last screen: a second tap on back during the pop fade must not empty the stack.
     val back: () -> Unit = { if (backStack.size > 1) backStack.removeLastOrNull() }
+    val selectRootTab: (NavKey) -> Unit = { target ->
+        if (backStack.lastOrNull() != target) {
+            haptics.tick(0.45f, touch = true)
+            backStack.retainAll { it == HomeKey }
+            if (backStack.isEmpty()) backStack.add(HomeKey)
+            if (target != HomeKey) backStack.add(target)
+        }
+    }
+    val navChatModel: JarvisChatViewModel = hiltViewModel()
+    val jarvisNavState by navChatModel.jarvis.state.collectAsStateWithLifecycle()
+    val currentKey = backStack.lastOrNull()
+    val isRootTab = currentKey == HomeKey || currentKey == JarvisChatKey || currentKey == SettingsKey
+    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+
     CompositionLocalProvider(LocalStage provides stage, LocalBack provides back) {
         // The one stage under every screen: those that show the pair leave it a hole and say where it goes.
         Box(Modifier.fillMaxSize().background(Visor.colors.canvas)) {
-            SharedStage(stage, shown = backStack.lastOrNull().let { it == HomeKey || it == SettingsKey || it == LiveKey || it == HearingTestKey || it == WakeWordKey || it is OnboardingKey })
+            SharedStage(stage, shown = currentKey.let { it == HomeKey || it == SettingsKey || it == LiveKey || it == HearingTestKey || it == WakeWordKey || it is OnboardingKey })
             NavDisplay(
                 backStack = backStack,
                 onBack = back,
@@ -238,7 +292,7 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                         .apply { targetContentZIndex = -1f }
                 },
                 entryProvider = entryProvider {
-                    entry<HomeKey> {
+                    entry<HomeKey>(metadata = crossFade(SETTINGS_FADE_MS)) {
                         HomeScreen(
                             returning = homeReturn,
                             onSetUp = { backStack.add(OnboardingKey()) },
@@ -249,7 +303,8 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                                 backStack.add(LiveKey)
                             },
                             onMetaAi = { backStack.add(AssistantSettingsKey) },
-                            onSettings = { backStack.add(SettingsKey) },
+                            onSettings = { selectRootTab(SettingsKey) },
+                            onOpenChat = { selectRootTab(JarvisChatKey) },
                             onOpenWakeWord = { backStack.add(WakeWordKey) },
                             onDisplayTool = { tool ->
                                 when (tool) {
@@ -259,6 +314,11 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                                     DisplayTool.MIRROR -> backStack.add(MirrorKey)
                                 }
                             },
+                        )
+                    }
+                    entry<JarvisChatKey>(metadata = crossFade(SETTINGS_FADE_MS)) {
+                        JarvisChatScreen(
+                            onOpenSettings = { backStack.add(AssistantSettingsKey) },
                         )
                     }
                     entry<DeviceKey> { DeviceScreen() }
@@ -285,7 +345,12 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                     entry<EventLogKey> { EventLogScreen() }
                     entry<RequestLogKey> { RequestLogScreen() }
                     entry<MediaKey> { GalleryScreen() }
-                    entry<SettingsKey>(metadata = crossFade(SETTINGS_FADE_MS)) { SettingsScreen(open) }
+                    entry<SettingsKey>(metadata = crossFade(SETTINGS_FADE_MS)) {
+                        SettingsScreen(
+                            open = open,
+                            onOpenChat = { selectRootTab(JarvisChatKey) },
+                        )
+                    }
                     entry<TopicKey> { TopicScreen(it.name, open) }
                     entry<AdvancedKey> { AdvancedScreen(open) }
                     entry<AppsKey> { AppsScreen() }
@@ -343,8 +408,116 @@ fun VisorNav(opens: Flow<String>, markAtLaunch: Boolean) {
                     }
                 },
             )
+            AnimatedVisibility(
+                visible = isRootTab && !imeVisible,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 2 },
+                exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 },
+            ) {
+                JarvisBottomBar(
+                    current = currentKey,
+                    chatActive = jarvisNavState.active,
+                    onSelect = selectRootTab,
+                )
+            }
             MarkOverlay(stage)
         }
+    }
+}
+
+@Composable
+private fun JarvisBottomBar(
+    current: NavKey?,
+    chatActive: Boolean,
+    onSelect: (NavKey) -> Unit,
+) {
+    val colors = Visor.colors
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .background(colors.canvas.copy(alpha = 0.94f))
+            .border(width = 0.5.dp, color = Color(0xFF252528))
+            .navigationBarsPadding()
+            .height(JARVIS_BOTTOM_BAR_HEIGHT)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Row(
+            Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BottomTabItem(
+                icon = VisorIcons.Glasses,
+                label = "主界面",
+                selected = current == HomeKey,
+                badgeDot = false,
+                onClick = { onSelect(HomeKey) },
+                modifier = Modifier.weight(1f),
+            )
+            BottomTabItem(
+                icon = VisorIcons.Chat,
+                label = "对话",
+                selected = current == JarvisChatKey,
+                badgeDot = chatActive,
+                onClick = { onSelect(JarvisChatKey) },
+                modifier = Modifier.weight(1f),
+            )
+            BottomTabItem(
+                icon = VisorIcons.People,
+                label = "我的",
+                selected = current == SettingsKey,
+                badgeDot = false,
+                onClick = { onSelect(SettingsKey) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BottomTabItem(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    badgeDot: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Visor.colors
+    val pillBg by animateColorAsState(
+        if (selected) colors.raised else Color.Transparent,
+        tween(180),
+        label = "tab_bg",
+    )
+    val tint by animateColorAsState(
+        if (selected) colors.textPrimary else colors.textSecondary,
+        tween(180),
+        label = "tab_tint",
+    )
+    Column(
+        modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(pillBg)
+            .clickable(role = Role.Tab, onClick = onClick)
+            .semantics { this.selected = selected }
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box {
+            Icon(icon, label, Modifier.size(21.dp), tint = tint)
+            if (badgeDot) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(colors.signal),
+                )
+            }
+        }
+        Spacer(Modifier.height(3.dp))
+        Text(label, style = Visor.type.label, color = tint, maxLines = 1)
     }
 }
 

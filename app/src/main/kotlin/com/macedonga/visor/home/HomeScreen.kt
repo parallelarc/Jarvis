@@ -1,7 +1,6 @@
 package com.macedonga.visor.home
 
 import android.Manifest
-import android.app.Activity
 import android.content.Context
 import android.provider.ContactsContract
 import androidx.activity.compose.LocalActivity
@@ -25,7 +24,6 @@ import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -34,11 +32,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.tappableElementIgnoringVisibility
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -59,12 +55,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -90,6 +82,7 @@ import com.macedonga.visor.core.transport.LeKeeper
 import com.macedonga.visor.display.DisplayShelf
 import com.macedonga.visor.display.DisplayTool
 import com.macedonga.visor.gallery.rememberImportGate
+import com.macedonga.visor.jarvis.JARVIS_BOTTOM_BAR_HEIGHT
 import com.macedonga.visor.jarvis.JarvisBridge
 import com.macedonga.visor.jarvis.JarvisHomeCard
 import com.macedonga.visor.pairs.Looks
@@ -246,6 +239,7 @@ fun HomeScreen(
     onLive: () -> Unit,
     onMetaAi: () -> Unit,
     onSettings: () -> Unit,
+    onOpenChat: (() -> Unit)? = null,
     onOpenWakeWord: (() -> Unit)? = null,
     onDisplayTool: (DisplayTool) -> Unit = {},
     model: HomeViewModel = hiltViewModel(),
@@ -292,7 +286,6 @@ fun HomeScreen(
     val variant by StageDebug.variant.collectAsStateWithLifecycle()
     val haptics = rememberHaptics()
     val stage = LocalStage.current
-    HideGestureHandle()
     // Only the launch gets an entrance: coming back from another screen, the home is simply there as it was.
     val firstVisit = remember { !returning.entered }
     LaunchedEffect(Unit) { returning.entered = true }
@@ -468,7 +461,7 @@ fun HomeScreen(
                     shape = sheetShape(restTop, SHEET_RADIUS.toPx())
                 }
                 .drawBehind { drawRect(colors.surface) },
-            contentPadding = PaddingValues(bottom = bottom + 24.dp),
+            contentPadding = PaddingValues(bottom = bottom + JARVIS_BOTTOM_BAR_HEIGHT + 24.dp),
         ) {
             // The open stage's room as the first item, so the feed moves only with the finger, never with the fold.
             item(key = "stage") { Spacer(Modifier.fillMaxWidth().height(stageHeight)) }
@@ -482,7 +475,14 @@ fun HomeScreen(
                 }
             } else null
             if (!elsewhere && !adding) {
-                item(key = "jarvis_talk") { JarvisHomeCard(model.jarvis, ready, onOpenWakeWord = onOpenWakeWord) }
+                item(key = "jarvis_talk") {
+                    JarvisHomeCard(
+                        model.jarvis,
+                        ready,
+                        onOpenWakeWord = onOpenWakeWord,
+                        onOpenChat = onOpenChat,
+                    )
+                }
             }
             item(key = "hero") {
                 val here = (ready && state.device != null) || importing
@@ -632,27 +632,6 @@ fun HomeScreen(
         )
     }
 }
-
-/** Under gesture navigation the home runs to the bottom edge with no handle; leaving it brings the handle back. */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun HideGestureHandle() {
-    val view = LocalView.current
-    val density = LocalDensity.current
-    // A bar at the bottom that takes no taps is the gesture handle; the 3-button bar takes them.
-    val gestures = WindowInsets.navigationBarsIgnoringVisibility.getBottom(density) > 0 &&
-        WindowInsets.tappableElementIgnoringVisibility.getBottom(density) == 0
-    LifecycleResumeEffect(view, gestures) {
-        val window = (view.context as? Activity)?.window
-        val bars = window?.let { WindowCompat.getInsetsController(it, view) }
-        if (gestures) {
-            bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            bars?.hide(WindowInsetsCompat.Type.navigationBars())
-        }
-        onPauseOrDispose { bars?.show(WindowInsetsCompat.Type.navigationBars()) }
-    }
-}
-
 
 private const val STAGE_FADE_FROM_MS = 60f
 private const val STAGE_FADE_MS = 900f

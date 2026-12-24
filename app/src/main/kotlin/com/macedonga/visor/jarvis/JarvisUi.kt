@@ -5,11 +5,22 @@ import android.content.pm.PackageManager
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -19,16 +30,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.macedonga.visor.band.VirtualGesture
 import com.macedonga.visor.connection.GlassesService
+import com.macedonga.visor.core.design.Visor
 import com.macedonga.visor.core.media.ConfigBusy
 import com.macedonga.visor.outside.ROBUSTA
 import com.macedonga.visor.settings.ActionPill
+import com.macedonga.visor.settings.CARD_RADIUS
 import com.macedonga.visor.settings.Footnote
 import com.macedonga.visor.settings.Rows
 import com.macedonga.visor.settings.SectionLabel
@@ -36,6 +53,7 @@ import com.macedonga.visor.settings.TextSheet
 import com.macedonga.visor.settings.ToggleRow
 import com.macedonga.visor.settings.ValueRow
 import com.macedonga.visor.settings.WidePill
+import com.macedonga.visor.ui.VisorIcons
 import com.macedonga.visor.ui.paste
 import com.macedonga.visor.ui.rememberHaptics
 import kotlinx.coroutines.delay
@@ -47,9 +65,12 @@ fun JarvisHomeCard(
     glassesReady: Boolean,
     modifier: Modifier = Modifier,
     onOpenWakeWord: (() -> Unit)? = null,
+    onOpenChat: (() -> Unit)? = null,
 ) {
     val cfg by bridge.config.collectAsStateWithLifecycle()
     val st by bridge.state.collectAsStateWithLifecycle()
+    val history by bridge.history.collectAsStateWithLifecycle()
+    val totalTurns by bridge.totalMasterTurns.collectAsStateWithLifecycle()
     val vb by bridge.virtualBandState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -129,11 +150,38 @@ fun JarvisHomeCard(
         }
         Footnote(statusLine)
 
-        if (st.transcript.isNotBlank()) {
-            Footnote("我说 · ${st.transcript}")
-        }
-        if (st.lastAnswerSummary.isNotBlank()) {
-            Footnote("Jarvis · ${st.lastAnswerSummary.replace('\n', ' ')}")
+        val latestTurn = history.lastOrNull()
+        val previewQ = st.transcript.ifBlank { latestTurn?.question.orEmpty() }
+        val previewA = st.lastAnswerSummary.ifBlank { latestTurn?.answer.orEmpty() }.replace('\n', ' ').trim()
+        if (onOpenChat != null && (previewQ.isNotBlank() || previewA.isNotBlank() || totalTurns > 0)) {
+            val colors = Visor.colors
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(CARD_RADIUS))
+                    .background(colors.raised)
+                    .clickable(onClick = onOpenChat)
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(VisorIcons.Chat, null, Modifier.size(15.dp), tint = colors.textSecondary)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "最近对话" + if (totalTurns > 0) " · 共 $totalTurns 轮" else "",
+                        style = Visor.type.label,
+                        color = colors.textSecondary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("进入对话流 ›", style = Visor.type.label, color = colors.textPrimary)
+                }
+                if (previewQ.isNotBlank()) {
+                    Text("我：$previewQ", style = Visor.type.label, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (previewA.isNotBlank()) {
+                    Text("Jarvis：$previewA", style = Visor.type.body, color = colors.textPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -495,6 +543,213 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
             extra = { set ->
                 ActionPill("粘贴", { paste(context)?.trim()?.let(set) }, quiet = true)
             },
+        )
+    }
+}
+
+/**
+ * Top section of Tab 3 ("我的与设置"): Personal Profile, AI Persona/Addressing preferences,
+ * live Jarvis session stats, quick voice switcher, and personal shortcuts.
+ */
+@Composable
+fun JarvisMyProfileSection(
+    bridge: JarvisBridge,
+    fallbackOwnerName: String?,
+    glassesConnected: Boolean,
+    glassesBattery: Int?,
+    onOpenChat: () -> Unit,
+    onOpenJarvisConfig: () -> Unit,
+    onOpenWakeWord: () -> Unit,
+    onOpenAccounts: () -> Unit,
+    onOpenMedia: () -> Unit,
+) {
+    val st by bridge.state.collectAsStateWithLifecycle()
+    val profile by bridge.userProfile.collectAsStateWithLifecycle()
+    val totalTurns by bridge.totalMasterTurns.collectAsStateWithLifecycle()
+    val turns by bridge.history.collectAsStateWithLifecycle()
+    val colors = Visor.colors
+
+    var editingName by remember { mutableStateOf(false) }
+    var editingPersona by remember { mutableStateOf(false) }
+    var expandVoices by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(bridge) { bridge.ensureStarted() }
+
+    val shownName = profile.displayName.ifBlank { fallbackOwnerName.orEmpty() }.ifBlank { "设置我的称呼" }
+    val avatarChar = shownName.firstOrNull()?.uppercase() ?: "J"
+    val count = maxOf(totalTurns, turns.size)
+
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 18.dp, bottom = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // 1. Personal Identity & AI Persona Card
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(CARD_RADIUS))
+                .background(colors.raised)
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(50.dp)
+                        .clip(CircleShape)
+                        .background(colors.control)
+                        .clickable { editingName = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(avatarChar, style = Visor.type.heading, color = colors.textPrimary)
+                }
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f).clickable { editingName = true }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(shownName, style = Visor.type.heading, color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Spacer(Modifier.width(6.dp))
+                        Icon(VisorIcons.Rename, "修改称呼", Modifier.size(13.dp), tint = colors.textSecondary)
+                    }
+                    Text(
+                        text = profile.personaNote.ifBlank { "点击下方设置 Jarvis 对你的专属记忆与回答偏好" },
+                        style = Visor.type.label,
+                        color = colors.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            // 3 Quick Personal Stat Cells
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ProfileStatCell(
+                    label = "主控连接",
+                    value = if (st.connected) "在线" else "未连接",
+                    highlight = st.connected,
+                    onClick = onOpenJarvisConfig,
+                    modifier = Modifier.weight(1f),
+                )
+                ProfileStatCell(
+                    label = "AI 对话流",
+                    value = "${count} 轮",
+                    highlight = false,
+                    onClick = onOpenChat,
+                    modifier = Modifier.weight(1f),
+                )
+                ProfileStatCell(
+                    label = "随身眼镜",
+                    value = when {
+                        glassesConnected && glassesBattery != null -> "$glassesBattery%"
+                        glassesConnected -> "已连接"
+                        else -> "待机"
+                    },
+                    highlight = glassesConnected,
+                    onClick = onOpenMedia,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            // Quick Personal Action Pills
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionPill("偏好备注", { editingPersona = true }, quiet = true)
+                ActionPill(
+                    text = "音色 · ${st.voiceLabel.substringBefore(' ').trim()}",
+                    onClick = { expandVoices = !expandVoices },
+                    quiet = !expandVoices,
+                )
+                ActionPill("关联账号", onOpenAccounts, quiet = true)
+            }
+
+            if (expandVoices) {
+                val voices = st.availableVoices.ifEmpty { DEFAULT_JARVIS_VOICES }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    voices.chunked(2).forEach { pair ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pair.forEach { v ->
+                                val selected = st.voiceId == v.id
+                                ActionPill(
+                                    text = (if (selected) "✓ " else "") + v.shortLabel,
+                                    onClick = { bridge.setVoice(voiceId = v.id, preview = true) },
+                                    enabled = st.connected,
+                                    quiet = !selected,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Quick Jarvis Assistant Entry Rows right under My Profile
+        Rows(
+            {
+                ValueRow(
+                    title = "Jarvis · Mac 主控与网络配置",
+                    value = if (st.connected) "已连接" else "去配置",
+                    sub = if (st.connected) "${st.masterThreadName} · 局域网 / USB / Tailscale" else "配置服务地址、令牌、全双工打断与拍照模式",
+                    onClick = onOpenJarvisConfig,
+                )
+            },
+            {
+                ValueRow(
+                    title = "我的离线唤醒词",
+                    value = st.customWakePhrase.ifBlank { "录入 Hey Jarvis" },
+                    sub = "免掏手机唤醒眼镜直接与 Jarvis 对话",
+                    onClick = onOpenWakeWord,
+                )
+            },
+        )
+    }
+
+    if (editingName) {
+        TextSheet(
+            title = "Jarvis 怎么称呼你",
+            initial = profile.displayName.ifBlank { fallbackOwnerName.orEmpty() },
+            onSave = { v -> bridge.updateUserProfile { it.copy(displayName = v.trim()) } },
+            onDismiss = { editingName = false },
+            sub = "例如：先生、阿杰、老板（会在对话时同步给 Jarvis）",
+            hint = "输入你的称呼",
+            valid = { true },
+        )
+    }
+
+    if (editingPersona) {
+        TextSheet(
+            title = "我的个人偏好与助手备注",
+            initial = profile.personaNote,
+            onSave = { v -> bridge.updateUserProfile { it.copy(personaNote = v.trim()) } },
+            onDismiss = { editingPersona = false },
+            sub = "告诉 Jarvis 你的日常习惯、回答风格或常用项目背景",
+            hint = "例如：回答尽量精炼直接，涉及开发任务优先调度对应 Codex 会话",
+            valid = { true },
+        )
+    }
+}
+
+@Composable
+private fun ProfileStatCell(
+    label: String,
+    value: String,
+    highlight: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Visor.colors
+    Column(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Text(label, style = Visor.type.label, color = colors.textSecondary, maxLines = 1)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            value,
+            style = Visor.type.label,
+            color = if (highlight) Color(0xFF30D158) else colors.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

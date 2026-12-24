@@ -97,6 +97,7 @@ import com.macedonga.visor.IntegrationsKey
 import com.macedonga.visor.WifiNetworksKey
 import com.macedonga.visor.LanguageKey
 import com.macedonga.visor.LiveSettingsKey
+import com.macedonga.visor.MediaKey
 import com.macedonga.visor.OnboardingKey
 import com.macedonga.visor.MemoriesKey
 import com.macedonga.visor.NotifyAppsKey
@@ -104,6 +105,7 @@ import com.macedonga.visor.PhoneAccessKey
 import com.macedonga.visor.R
 import com.macedonga.visor.SettingsGroupKey
 import com.macedonga.visor.TopicKey
+import com.macedonga.visor.WakeWordKey
 import com.macedonga.visor.band.BandLink
 import com.macedonga.visor.band.BandPair
 import com.macedonga.visor.band.BandPeers
@@ -136,6 +138,10 @@ import com.macedonga.visor.gallery.placesAllowed
 import com.macedonga.visor.gallery.title
 import com.macedonga.visor.home.LastSeen
 import com.macedonga.visor.home.StatusPill
+import com.macedonga.visor.home.ownerFirstName
+import com.macedonga.visor.jarvis.JARVIS_BOTTOM_BAR_HEIGHT
+import com.macedonga.visor.jarvis.JarvisBridge
+import com.macedonga.visor.jarvis.JarvisMyProfileSection
 import com.macedonga.visor.language.VOICE_KEY
 import com.macedonga.visor.language.languageOfVoice
 import com.macedonga.visor.language.voiceLanguageName
@@ -197,11 +203,19 @@ class SettingsViewModel @Inject constructor(
     val kitNetwork: KitNetwork,
     val media: MediaImport,
     val webApps: WebApps,
+    val jarvis: JarvisBridge,
 ) : ViewModel()
 
-/** Settings: the lit pair on the stage, and a sheet with search, pinned tiles and topics that folds the stage as it scrolls. */
+/** Settings & My Profile (Tab 3): the lit pair on the stage, personal profile & Jarvis card, search, pinned tiles and topics. */
 @Composable
-fun SettingsScreen(open: (NavKey) -> Unit, model: SettingsViewModel = hiltViewModel()) = SettingsHost(seeThrough = true) {
+fun SettingsScreen(
+    open: (NavKey) -> Unit,
+    onOpenChat: () -> Unit = {},
+    model: SettingsViewModel = hiltViewModel(),
+) = SettingsHost(seeThrough = true) {
+    val context = LocalContext.current
+    var fallbackOwner by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(context) { fallbackOwner = ownerFirstName(context) }
     val glasses by model.connection.state.collectAsStateWithLifecycle()
     val state by model.settings.state.collectAsStateWithLifecycle()
     // So the pair's pages stay while it is away.
@@ -253,11 +267,26 @@ fun SettingsScreen(open: (NavKey) -> Unit, model: SettingsViewModel = hiltViewMo
                     shape = sheetShape(restTop, SHEET_RADIUS.toPx())
                 }
                 .drawBehind { drawRect(colors.surface) },
-            contentPadding = PaddingValues(bottom = bottom + 40.dp),
+            contentPadding = PaddingValues(bottom = bottom + JARVIS_BOTTOM_BAR_HEIGHT + 40.dp),
         ) {
             item(key = "stage") { Spacer(Modifier.fillMaxWidth().height(stageHeight)) }
+            item(key = "my_profile") {
+                val rememberedBat by model.lastSeen.battery.collectAsStateWithLifecycle()
+                val liveBat = glasses.device?.battery?.percent?.toInt() ?: rememberedBat?.glasses
+                JarvisMyProfileSection(
+                    bridge = model.jarvis,
+                    fallbackOwnerName = fallbackOwner,
+                    glassesConnected = glasses.link == LinkState.READY,
+                    glassesBattery = liveBat,
+                    onOpenChat = onOpenChat,
+                    onOpenJarvisConfig = { open(AssistantSettingsKey) },
+                    onOpenWakeWord = { open(WakeWordKey) },
+                    onOpenAccounts = { open(AccountsKey) },
+                    onOpenMedia = { open(MediaKey) },
+                )
+            }
             item(key = "search") {
-                SearchField(query, { query = it }, stringResource(R.string.settings_search), Modifier.padding(horizontal = 16.dp).padding(top = 20.dp, bottom = 18.dp))
+                SearchField(query, { query = it }, stringResource(R.string.settings_search), Modifier.padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 18.dp))
             }
             if (hits == null) {
                 item(key = "tiles") { Tiles(model, open) }
@@ -335,7 +364,7 @@ fun SettingsScreen(open: (NavKey) -> Unit, model: SettingsViewModel = hiltViewMo
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp).graphicsLayer { alpha = (1f - (scrollFold * 2.5f).coerceIn(0f, 1f)) * stage.shown(spot) },
             )
         }
-        TopBar(stringResource(R.string.settings_title), modifier = Modifier.graphicsLayer { alpha = stage.shown(spot) })
+        TopBar("我的与设置", showBack = false, modifier = Modifier.graphicsLayer { alpha = stage.shown(spot) })
     }
 }
 

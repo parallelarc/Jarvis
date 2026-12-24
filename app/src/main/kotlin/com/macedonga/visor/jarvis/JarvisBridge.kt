@@ -21,6 +21,9 @@ import android.location.Geocoder
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import com.macedonga.visor.BuildConfig
 import com.macedonga.visor.band.VirtualBand
 import com.macedonga.visor.band.VirtualGesture
@@ -96,8 +99,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -121,6 +126,37 @@ val DEFAULT_JARVIS_VOICES = listOf(
     JarvisVoiceOption("yunxi", "云希 · 沉稳干练男声", "云希 男声", "male"),
     JarvisVoiceOption("yunjian", "云健 · 浑厚磁性男声", "云健 男声", "male"),
 )
+
+data class JarvisChatImage(
+    val filename: String,
+    val exists: Boolean = true,
+)
+
+data class JarvisChatTurn(
+    val turnId: String,
+    val question: String,
+    val answer: String,
+    val images: List<JarvisChatImage> = emptyList(),
+    val tools: List<String> = emptyList(),
+    val hasVisualContext: Boolean = false,
+    val streaming: Boolean = false,
+    val activity: String = "",
+)
+
+data class JarvisUserProfile(
+    val displayName: String = "",
+    val personaNote: String = "",
+    val speakTextReplies: Boolean = false,
+    val pushTextRepliesToHud: Boolean = false,
+) {
+    fun buildPromptNote(): String {
+        val parts = buildList {
+            if (displayName.isNotBlank()) add("称呼用户为「${displayName.trim()}」")
+            if (personaNote.isNotBlank()) add(personaNote.trim())
+        }
+        return parts.joinToString("；")
+    }
+}
 
 data class JarvisConfig(
     val enabled: Boolean = true,
@@ -227,6 +263,20 @@ class JarvisBridge @Inject constructor(
 
     private val _state = MutableStateFlow(JarvisState())
     val state: StateFlow<JarvisState> = _state.asStateFlow()
+
+    private val _history = MutableStateFlow<List<JarvisChatTurn>>(emptyList())
+    val history: StateFlow<List<JarvisChatTurn>> = _history.asStateFlow()
+
+    private val _historyLoading = MutableStateFlow(false)
+    val historyLoading: StateFlow<Boolean> = _historyLoading.asStateFlow()
+
+    private val _totalMasterTurns = MutableStateFlow(0)
+    val totalMasterTurns: StateFlow<Int> = _totalMasterTurns.asStateFlow()
+
+    private val _userProfile = MutableStateFlow(loadUserProfile())
+    val userProfile: StateFlow<JarvisUserProfile> = _userProfile.asStateFlow()
+
+    private val photoBitmapCache = LruCache<String, ImageBitmap>(36)
 
     @Volatile private var loopJob: Job? = null
     @Volatile private var socket: WebSocket? = null
@@ -360,6 +410,248 @@ class JarvisBridge @Inject constructor(
             disableNativeHeyMeta = prefs.getBoolean("disable_native_hey_meta", true),
             fullDuplexBargeIn = prefs.getBoolean("full_duplex_barge_in", false),
         )
+    }
+
+    private fun loadUserProfile(): JarvisUserProfile = JarvisUserProfile(
+        displayName = prefs.getString("user_display_name", "")?.trim().orEmpty(),
+        personaNote = prefs.getString("user_persona_note", "")?.trim().orEmpty(),
+        speakTextReplies = prefs.getBoolean("speak_text_replies", false),
+        pushTextRepliesToHud = prefs.getBoolean("push_text_replies_hud", false),
+    )
+
+    fun updateUserProfile(transform: (JarvisUserProfile) -> JarvisUserProfile) {
+        val next = transform(_userProfile.value)
+        prefs.edit()
+            .putString("user_display_name", next.displayName.trim())
+            .putString("user_persona_note", next.personaNote.trim())
+            .putBoolean("speak_text_replies", next.speakTextReplies)
+            .putBoolean("push_text_replies_hud", next.pushTextRepliesToHud)
+            .apply()
+        _userProfile.value = next
+    }
+
+    private fun candidateHttpBases(): List<String> {
+        val cfg = _config.value
+        return buildList {
+            if (cfg.serverUrl.isNotBlank()) runCatching { normalizeHttpBaseUrl(cfg.serverUrl) }.getOrNull()?.let(::add)
+            add("http://127.0.0.1:18768")
+            prefs.getString("last_tailscale_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                runCatching { normalizeHttpBaseUrl(it) }.getOrNull()?.let(::add)
+            }
+            prefs.getString("last_lan_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                runCatching { normalizeHttpBaseUrl(it) }.getOrNull()?.let(::add)
+            }
+        }.distinct()
+    }
+
+    /** Fetch full conversation history with the persistent Mac Codex Master Thread. */
+    fun refreshHistory(limit: Int = 80) {
+        val cfg = _config.value
+        if (!cfg.configured) return
+        scope.launch {
+            _historyLoading.value = true
+            try {
+                val client = http.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
+                for (base in candidateHttpBases()) {
+                    val req = Request.Builder()
+                        .url("$base/api/v1/history?limit=$limit")
+                        .header("Authorization", "Bearer ${cfg.token.trim()}")
+                        .get()
+                        .build()
+                    val bodyStr = runCatching {
+                        client.newCall(req).execute().use { resp ->
+                            if (resp.isSuccessful) resp.body?.string() else null
+                        }
+                    }.getOrNull() ?: continue
+                    val root = runCatching { JSONObject(bodyStr) }.getOrNull() ?: continue
+                    if (!root.optBoolean("ok")) continue
+                    val turnsArr = root.optJSONArray("turns") ?: JSONArray()
+                    val parsed = ArrayList<JarvisChatTurn>(turnsArr.length() + 1)
+                    for (i in 0 until turnsArr.length()) {
+                        val o = turnsArr.optJSONObject(i) ?: continue
+                        val tid = o.optString("turnId").ifBlank { "hist-$i" }
+                        parsed.add(
+                            JarvisChatTurn(
+                                turnId = tid,
+                                question = o.optString("question"),
+                                answer = o.optString("answer"),
+                                images = parseChatImages(o.optJSONArray("images")),
+                                tools = parseStringList(o.optJSONArray("tools")),
+                                hasVisualContext = o.optBoolean("hasVisualContext", false),
+                                streaming = o.optString("status") == "inProgress",
+                            ),
+                        )
+                    }
+                    val activeObj = root.optJSONObject("activeTurn")
+                    if (activeObj != null) {
+                        val activeTid = activeObj.optString("turnId")
+                        val activeQ = activeObj.optString("transcript")
+                        val activeA = activeObj.optString("streamingAnswer")
+                        val activeAct = activeObj.optString("activity")
+                        if (activeTid.isNotBlank() && (activeQ.isNotBlank() || activeA.isNotBlank())) {
+                            val existingIdx = parsed.indexOfFirst { it.turnId == activeTid }
+                            if (existingIdx >= 0) {
+                                parsed[existingIdx] = parsed[existingIdx].copy(
+                                    answer = activeA.ifBlank { parsed[existingIdx].answer },
+                                    streaming = true,
+                                    activity = activeAct,
+                                )
+                            } else {
+                                parsed.add(
+                                    JarvisChatTurn(
+                                        turnId = activeTid,
+                                        question = activeQ,
+                                        answer = activeA,
+                                        streaming = true,
+                                        activity = activeAct,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    _totalMasterTurns.value = maxOf(root.optInt("totalTurns", parsed.size), parsed.size)
+                    _history.value = parsed
+                    break
+                }
+            } finally {
+                _historyLoading.value = false
+            }
+        }
+    }
+
+    /** Send a manual typed text prompt directly to the Jarvis Master Thread. */
+    fun sendTextPrompt(text: String, snapPhoto: Boolean = false) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        ensureStarted()
+        val profile = _userProfile.value
+        val note = profile.buildPromptNote()
+        val optimisticId = "pending-${System.currentTimeMillis()}"
+        _history.update { list ->
+            list + JarvisChatTurn(
+                turnId = optimisticId,
+                question = clean,
+                answer = "",
+                hasVisualContext = snapPhoto || _state.value.queuedVisualCount > 0,
+                streaming = true,
+                activity = if (snapPhoto) "正在拍摄第一视角画面" else "Jarvis 思考中",
+            )
+        }
+        val ws = socket
+        if (ws != null) {
+            val payload = JSONObject()
+                .put("type", "chat.send")
+                .put("text", clean)
+                .put("speak", profile.speakTextReplies)
+                .put("pushHud", profile.pushTextRepliesToHud)
+                .put("snapPhoto", snapPhoto)
+                .put("profileNote", note)
+            if (ws.send(payload.toString())) return
+        }
+        // Fallback to HTTP POST if WebSocket is reconnecting
+        val cfg = _config.value
+        if (!cfg.configured) {
+            _history.update { list -> list.filterNot { it.turnId == optimisticId } }
+            _state.update { it.copy(lastError = "尚未配置 Mac 服务地址与令牌") }
+            return
+        }
+        scope.launch {
+            val bodyJson = JSONObject()
+                .put("text", clean)
+                .put("speak", profile.speakTextReplies)
+                .put("pushHud", profile.pushTextRepliesToHud)
+                .put("snapPhoto", snapPhoto)
+                .put("profileNote", note)
+                .toString()
+            val client = http.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+            var sent = false
+            for (base in candidateHttpBases()) {
+                val req = Request.Builder()
+                    .url("$base/api/v1/chat/send")
+                    .header("Authorization", "Bearer ${cfg.token.trim()}")
+                    .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                val ok = runCatching {
+                    client.newCall(req).execute().use { it.isSuccessful }
+                }.getOrDefault(false)
+                if (ok) {
+                    sent = true
+                    break
+                }
+            }
+            if (!sent) {
+                _history.update { list -> list.filterNot { it.turnId == optimisticId } }
+                _state.update { it.copy(lastError = "发送失败，请检查 Mac 上的 jarvisd 是否在线") }
+            }
+        }
+    }
+
+    /** Play any chat bubble's text over Bluetooth A2DP on the glasses. */
+    fun speakMessageOnGlasses(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        ensureStarted()
+        socket?.send(JSONObject().put("type", "chat.speak").put("text", clean).toString())
+    }
+
+    /** Show any chat bubble's 3-line summary on the glasses 28sp Teleprompter HUD. */
+    fun pushMessageToHud(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        ensureStarted()
+        socket?.send(JSONObject().put("type", "chat.hud").put("text", clean).toString())
+    }
+
+    /** Load and LRU-cache an attached turn photo from `jarvisd` (`/api/v1/photos/{filename}`). */
+    suspend fun loadChatPhoto(filename: String): ImageBitmap? {
+        val safe = filename.trim()
+        if (safe.isEmpty()) return null
+        photoBitmapCache.get(safe)?.let { return it }
+        val cfg = _config.value
+        if (!cfg.configured) return null
+        return withContext(Dispatchers.IO) {
+            photoBitmapCache.get(safe)?.let { return@withContext it }
+            val client = http.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
+            for (base in candidateHttpBases()) {
+                val req = Request.Builder()
+                    .url("$base/api/v1/photos/$safe")
+                    .header("Authorization", "Bearer ${cfg.token.trim()}")
+                    .get()
+                    .build()
+                val bytes = runCatching {
+                    client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) resp.body?.bytes() else null
+                    }
+                }.getOrNull() ?: continue
+                val bmp = runCatching {
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }.getOrNull() ?: continue
+                photoBitmapCache.put(safe, bmp)
+                return@withContext bmp
+            }
+            null
+        }
+    }
+
+    private fun parseChatImages(arr: JSONArray?): List<JarvisChatImage> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val fn = o.optString("filename")
+                if (fn.isNotBlank()) add(JarvisChatImage(filename = fn, exists = o.optBoolean("exists", true)))
+            }
+        }
+    }
+
+    private fun parseStringList(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i)
+                if (s.isNotBlank()) add(s)
+            }
+        }
     }
 
     fun updateConfig(transform: (JarvisConfig) -> JarvisConfig) {
@@ -732,6 +1024,7 @@ class JarvisBridge @Inject constructor(
                     backoffMs = 1_000L
                     _state.update { it.copy(connected = true, lastError = "") }
                     pushDeviceState(webSocket)
+                    refreshHistory()
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -847,12 +1140,103 @@ class JarvisBridge @Inject constructor(
                 }
             }
             "hud.close" -> teleprompter.close()
+            "chat.turn_started" -> {
+                val tid = msg.optString("turnId")
+                val q = msg.optString("transcript")
+                val imgs = parseChatImages(msg.optJSONArray("images"))
+                if (tid.isNotBlank()) {
+                    _history.update { cur ->
+                        val withoutPending = cur.filterNot { it.turnId.startsWith("pending-") && it.question == q }
+                        val idx = withoutPending.indexOfFirst { it.turnId == tid }
+                        val entry = JarvisChatTurn(
+                            turnId = tid,
+                            question = q,
+                            answer = if (idx >= 0) withoutPending[idx].answer else "",
+                            images = imgs.ifEmpty { if (idx >= 0) withoutPending[idx].images else emptyList() },
+                            hasVisualContext = imgs.isNotEmpty(),
+                            streaming = true,
+                            activity = "Jarvis 思考中",
+                        )
+                        if (idx >= 0) {
+                            withoutPending.toMutableList().also { it[idx] = entry }
+                        } else {
+                            withoutPending + entry
+                        }
+                    }
+                }
+            }
+            "chat.activity" -> {
+                val tid = msg.optString("turnId")
+                val label = msg.optString("label")
+                if (tid.isNotBlank()) {
+                    _history.update { cur ->
+                        cur.map { if (it.turnId == tid) it.copy(activity = label, streaming = true) else it }
+                    }
+                }
+            }
+            "chat.delta" -> {
+                val tid = msg.optString("turnId")
+                val textSoFar = msg.optString("text")
+                if (tid.isNotBlank() && textSoFar.isNotEmpty()) {
+                    _history.update { cur ->
+                        val idx = cur.indexOfFirst { it.turnId == tid }
+                        if (idx >= 0) {
+                            cur.toMutableList().also {
+                                it[idx] = it[idx].copy(answer = textSoFar, streaming = true)
+                            }
+                        } else {
+                            cur + JarvisChatTurn(
+                                turnId = tid,
+                                question = _state.value.transcript,
+                                answer = textSoFar,
+                                streaming = true,
+                            )
+                        }
+                    }
+                }
+            }
             "turn.summary" -> {
+                val tid = msg.optString("turnId")
+                val q = msg.optString("transcript")
+                val fullAns = msg.optString("answer")
+                val hudSummary = msg.optString("hud")
+                val imgs = parseChatImages(msg.optJSONArray("images"))
                 _state.update {
                     it.copy(
-                        transcript = msg.optString("transcript", it.transcript),
-                        lastAnswerSummary = msg.optString("hud", it.lastAnswerSummary),
+                        transcript = q.ifBlank { it.transcript },
+                        lastAnswerSummary = hudSummary.ifBlank { fullAns.take(80).ifBlank { it.lastAnswerSummary } },
                     )
+                }
+                if (tid.isNotBlank() && (q.isNotBlank() || fullAns.isNotBlank())) {
+                    var addedNew = false
+                    _history.update { cur ->
+                        val withoutPending = cur.filterNot { it.turnId.startsWith("pending-") && it.question == q }
+                        val idx = withoutPending.indexOfFirst { it.turnId == tid }
+                        if (idx >= 0) {
+                            val prev = withoutPending[idx]
+                            withoutPending.toMutableList().also {
+                                it[idx] = prev.copy(
+                                    question = q.ifBlank { prev.question },
+                                    answer = fullAns.ifBlank { prev.answer },
+                                    images = imgs.ifEmpty { prev.images },
+                                    hasVisualContext = prev.hasVisualContext || imgs.isNotEmpty(),
+                                    streaming = false,
+                                    activity = "",
+                                )
+                            }
+                        } else {
+                            addedNew = true
+                            withoutPending + JarvisChatTurn(
+                                turnId = tid,
+                                question = q,
+                                answer = fullAns,
+                                images = imgs,
+                                hasVisualContext = imgs.isNotEmpty(),
+                                streaming = false,
+                            )
+                        }
+                    }
+                    if (addedNew) _totalMasterTurns.update { it + 1 }
                 }
             }
             "camera.snap" -> {

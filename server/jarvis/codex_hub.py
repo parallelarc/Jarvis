@@ -11,11 +11,23 @@ import contextlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 from typing import Any, Awaitable, Callable
 
 from websockets.asyncio.client import unix_connect
+
+_SYSTEM_BRACKET_TAIL_RE = re.compile(
+    r"(?:\n+\[(?:系统|用户在对话过程中|检测到用户刚刚|用户个人偏好)[\s\S]*?\])+\s*$"
+)
+
+
+def strip_system_context_notes(raw_text: str) -> tuple[str, bool]:
+    """Strip internal vision/profile bracket notes appended by jarvisd from user bubble text."""
+    text = (raw_text or "").strip()
+    cleaned = _SYSTEM_BRACKET_TAIL_RE.sub("", text).strip()
+    return (cleaned or text), (cleaned != text)
 
 DEFAULT_DAEMON_SOCK = Path.home() / ".codex/app-server-control/app-server-control.sock"
 MANAGED_CODEX_BIN = Path.home() / ".codex/packages/app-server-daemon/current/bin/codex"
@@ -415,6 +427,78 @@ class CodexHub:
             finally:
                 self.active_turn_id = None
                 unsubscribe()
+
+    async def read_master_history(self, limit: int = 80) -> dict[str, Any]:
+        """Read full user/assistant conversation turns (including attached photos & tool badges) from the Master Thread."""
+        info = await self.ensure_master_thread()
+        tid = info["thread_id"]
+        res = await self.conn.call("thread/read", {"threadId": tid, "includeTurns": True}, timeout=15.0)
+        thread = res.get("thread") or res
+        raw_turns = thread.get("turns") or []
+        capped = raw_turns[-max(1, min(limit, 200)) :]
+        turns: list[dict[str, Any]] = []
+        for tr in capped:
+            turn_id = str(tr.get("id") or "")
+            status = str(tr.get("status") or "completed")
+            user_parts: list[str] = []
+            agent_parts: list[str] = []
+            images: list[dict[str, Any]] = []
+            tools: list[str] = []
+            has_visual_note = False
+
+            for item in tr.get("items") or []:
+                itype = item.get("type")
+                if itype == "userMessage":
+                    for c in item.get("content") or []:
+                        ctype = c.get("type")
+                        if ctype == "text" and c.get("text"):
+                            cleaned_txt, had_note = strip_system_context_notes(str(c["text"]))
+                            if had_note:
+                                has_visual_note = True
+                            if cleaned_txt:
+                                user_parts.append(cleaned_txt)
+                        elif ctype == "localImage" and c.get("path"):
+                            p = Path(str(c["path"]))
+                            if p.name and not any(img["filename"] == p.name for img in images):
+                                images.append({"filename": p.name, "exists": p.is_file()})
+                elif itype == "agentMessage" and item.get("text"):
+                    agent_parts.append(str(item["text"]).strip())
+                elif itype == "mcpToolCall":
+                    srv = str(item.get("server") or "").strip()
+                    tl = str(item.get("tool") or "").strip()
+                    badge = tl or srv or "mcp"
+                    if badge not in tools:
+                        tools.append(badge)
+                elif itype == "commandExecution":
+                    if "终端命令" not in tools:
+                        tools.append("终端命令")
+                elif itype == "fileChange":
+                    if "文件修改" not in tools:
+                        tools.append("文件修改")
+                elif itype == "webSearch":
+                    if "网页检索" not in tools:
+                        tools.append("网页检索")
+
+            question = "\n".join(p for p in user_parts if p).strip()
+            answer = "\n\n".join(p for p in agent_parts if p).strip()
+            if not question and not answer and not images:
+                continue
+            turns.append(
+                {
+                    "turnId": turn_id,
+                    "status": status,
+                    "question": question,
+                    "answer": answer,
+                    "images": images,
+                    "tools": tools[:8],
+                    "hasVisualContext": bool(images) or has_visual_note,
+                }
+            )
+        return {
+            "thread": info,
+            "totalTurns": len(raw_turns),
+            "turns": turns,
+        }
 
     # ---------------- Cross-Session Orchestration Primitives ----------------
 

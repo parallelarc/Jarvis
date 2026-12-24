@@ -302,20 +302,22 @@ fun BarShade(scrolled: () -> Float) {
 
 /** Back and the page's name beside it, on one line: a long name comes down a few sizes rather than breaking. */
 @Composable
-fun TopBar(title: String, modifier: Modifier = Modifier, actions: @Composable RowScope.() -> Unit = {}) {
+fun TopBar(title: String, modifier: Modifier = Modifier, showBack: Boolean = true, actions: @Composable RowScope.() -> Unit = {}) {
     val back = LocalBack.current
     Row(
-        modifier.fillMaxWidth().statusBarsPadding().height(BAR).padding(horizontal = 8.dp),
+        modifier.fillMaxWidth().statusBarsPadding().height(BAR).padding(horizontal = if (showBack) 8.dp else 20.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RoundIcon(VisorIcons.ChevronLeft, stringResource(R.string.settings_back), back)
+        if (showBack) {
+            RoundIcon(VisorIcons.ChevronLeft, stringResource(R.string.settings_back), back)
+        }
         BasicText(
             title,
             style = Visor.type.title.copy(color = Visor.colors.textPrimary),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             autoSize = TextAutoSize.StepBased(minFontSize = 18.sp, maxFontSize = Visor.type.title.fontSize, stepSize = 1.sp),
-            modifier = Modifier.weight(1f).asHeading().padding(start = 4.dp, end = 8.dp),
+            modifier = Modifier.weight(1f).asHeading().padding(start = if (showBack) 4.dp else 0.dp, end = 8.dp),
         )
         actions()
     }

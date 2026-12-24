@@ -8,7 +8,9 @@ import unittest
 import numpy as np
 from starlette.testclient import TestClient
 
+from codex_hub import strip_system_context_notes
 from jarvisd import (
+    PHOTO_CACHE_DIR,
     JarvisHubState,
     classify_fast_hardware_command,
     create_app,
@@ -68,6 +70,31 @@ class FakeCodexHub:
         self.asked: list[str] = []
         self.asked_images: list[list[str]] = []
         self.steered_images: list[tuple[str, list[str]]] = []
+        self.recorded_turns: list[dict] = []
+
+    async def read_master_history(self, limit: int = 80) -> dict:
+        from pathlib import Path
+
+        turns = []
+        for idx, rec in enumerate(self.recorded_turns[-limit:]):
+            clean_q, had_note = strip_system_context_notes(rec["text"])
+            imgs = [{"filename": Path(p).name, "exists": Path(p).is_file()} for p in rec["images"] if Path(p).name]
+            turns.append(
+                {
+                    "turnId": f"t-{idx + 1}",
+                    "status": "completed",
+                    "question": clean_q,
+                    "answer": rec["answer"],
+                    "images": imgs,
+                    "tools": ["glasses_status"],
+                    "hasVisualContext": bool(imgs) or had_note,
+                }
+            )
+        return {
+            "thread": await self.ensure_master_thread(),
+            "totalTurns": len(self.recorded_turns),
+            "turns": turns,
+        }
 
     async def ensure_master_thread(self) -> dict:
         return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
@@ -108,6 +135,7 @@ class FakeCodexHub:
         if on_delta:
             for ch in ("前端会话的单测已经全部通过。", "没有发现报错。"):
                 await on_delta(ch)
+        self.recorded_turns.append({"text": text, "images": imgs, "answer": reply})
         return reply
 
 
@@ -909,6 +937,79 @@ class JarvisHubTests(unittest.TestCase):
                         break
                 self.assertTrue(got_stop)
                 self.assertEqual(codex.asked[-1], "现在几点了")
+
+    def test_history_photo_serving_and_manual_text_trigger(self) -> None:
+        cleaned, had_note = strip_system_context_notes(
+            "看看桌面上是什么\n\n[系统自动抓拍已完成：当前视角高清照片已直接附在本消息中（captureId=c1）。]\n\n[用户个人偏好：称呼我为阿杰]"
+        )
+        self.assertEqual(cleaned, "看看桌面上是什么")
+        self.assertTrue(had_note)
+
+        speech = FakeSpeechEngine()
+        codex = FakeCodexHub()
+        state = JarvisHubState(token="test-secret-token-1234567890", speech=speech, codex=codex)
+        app = create_app(state)
+        headers = {"Authorization": "Bearer test-secret-token-1234567890"}
+
+        PHOTO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        sample_photo = PHOTO_CACHE_DIR / "unit_test_chat_shot.jpg"
+        sample_photo.write_bytes(b"\xff\xd8\xff\xe0CHATPHOTO\xff\xd9")
+        try:
+            with TestClient(app) as client:
+                with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
+                    ws.receive_json()  # bridge.welcome
+
+                    # 1. Manual silent text trigger (speak=False) -> triggers Codex WITHOUT playing TTS audio
+                    send_res = client.post(
+                        "/api/v1/chat/send",
+                        headers=headers,
+                        json={
+                            "text": "帮我检查一下后端服务状态",
+                            "speak": False,
+                            "pushHud": False,
+                            "profileNote": "称呼用户为先生",
+                        },
+                    ).json()
+                    self.assertTrue(send_res["ok"])
+
+                    saw_started = False
+                    saw_summary = False
+                    saw_tts = False
+                    for _ in range(20):
+                        raw = ws.receive()
+                        if raw.get("bytes"):
+                            saw_tts = True
+                            continue
+                        msg = json.loads(raw["text"])
+                        if msg["type"] == "chat.turn_started":
+                            saw_started = True
+                            self.assertEqual(msg["transcript"], "帮我检查一下后端服务状态")
+                        elif msg["type"] == "turn.summary":
+                            saw_summary = True
+                            self.assertIn("前端会话的单测已经全部通过", msg["answer"])
+                        elif msg["type"] == "state.sync" and msg["state"]["phase"] == "idle" and saw_summary:
+                            break
+                    self.assertTrue(saw_started)
+                    self.assertTrue(saw_summary)
+                    self.assertFalse(saw_tts)
+                    self.assertEqual(len(speech.synthesized), 0)
+                    self.assertIn("[用户个人偏好：称呼用户为先生]", codex.asked[-1])
+
+                    # 2. History endpoint strips trailing system/profile brackets cleanly
+                    hist = client.get("/api/v1/history", headers=headers).json()
+                    self.assertTrue(hist["ok"])
+                    self.assertEqual(len(hist["turns"]), 1)
+                    self.assertEqual(hist["turns"][0]["question"], "帮我检查一下后端服务状态")
+
+                    # 3. Photo serving works with Bearer auth and rejects traversal filenames
+                    img_ok = client.get("/api/v1/photos/unit_test_chat_shot.jpg", headers=headers)
+                    self.assertEqual(img_ok.status_code, 200)
+                    self.assertEqual(img_ok.headers["content-type"], "image/jpeg")
+                    self.assertIn(client.get("/api/v1/photos/..%2Fjarvis.token", headers=headers).status_code, (400, 404))
+                    self.assertEqual(client.get("/api/v1/photos/jarvis.token", headers=headers).status_code, 400)
+                    self.assertEqual(client.get("/api/v1/photos/unit_test_chat_shot.jpg").status_code, 401)
+        finally:
+            sample_photo.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":
