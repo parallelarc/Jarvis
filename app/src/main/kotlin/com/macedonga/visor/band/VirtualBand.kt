@@ -50,6 +50,7 @@ import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.Signature
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
@@ -156,6 +157,10 @@ class VirtualBand @Inject constructor(
     val state: StateFlow<VirtualBandState> = _state.asStateFlow()
 
     private val gestureSeq = AtomicInteger(1)
+    private val paramValues = ConcurrentHashMap<Long, Long>().apply {
+        put(27L, 0L)
+        put(28L, 2L)
+    }
     private val connectGate = Any()
     @Volatile private var inFlightConnect: Deferred<Result<VirtualBandState>>? = null
     @Volatile private var lastFailedConnectAtMs: Long = 0L
@@ -165,6 +170,7 @@ class VirtualBand @Inject constructor(
     @Volatile private var activePair: ToolkitPair? = null
     @Volatile private var leaseSignal: CompletableDeferred<Int>? = null
     @Volatile private var bandReplyChannel: Int? = null
+    @Volatile private var gestureStreamChannel: Int? = null
     @Volatile private var rpcHighByte: Int = 0x0300
 
     private val keyPair: Pair<PrivateKey, ByteArray> by lazy { loadOrCreateKey() }
@@ -404,23 +410,68 @@ class VirtualBand @Inject constructor(
         if (activeSession == null || !_state.value.ready) {
             return Result.failure(IllegalStateException(_state.value.lastNote.ifBlank { "虚拟手环未就绪，请佩戴眼镜后点击重连" }))
         }
+        if (gestureStreamChannel == null && bandReplyChannel == null) {
+            withTimeoutOrNull(1_500L) {
+                while (gestureStreamChannel == null && bandReplyChannel == null && _state.value.ready) {
+                    delay(40L)
+                }
+            }
+        }
+        if (gestureStreamChannel == null && bandReplyChannel == null) {
+            return Result.failure(IllegalStateException("眼镜尚未打开手环输入通道（请将眼镜戴到头上激活屏幕后再点）"))
+        }
         val times = repeatCount.coerceIn(1, 10)
         repeat(times) { idx ->
-            if (idx > 0) delay(110L)
-            val seqNum = gestureSeq.getAndIncrement()
-            val payload = Wire.fieldVarint(1, seqNum.toLong()) +
+            if (idx > 0) delay(140L)
+            // Real Neural Band hardware emits raw (action only) followed ~20ms later by derived (derived only) on 0x020d
+            val rawSeq = gestureSeq.getAndIncrement()
+            val rawUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+            val rawPayload = Wire.fieldVarint(1, rawSeq.toLong()) +
+                Wire.fieldVarint(2, rawUs) +
                 Wire.fieldVarint(3, gesture.finger.toLong()) +
-                Wire.fieldVarint(4, gesture.action.toLong()) +
-                Wire.fieldVarint(5, gesture.derived.toLong())
-            dispatchBandEvent(activeSession, lowType = 13, payload = payload)
+                Wire.fieldVarint(4, gesture.action.toLong())
+            dispatchBandEvent(activeSession, lowType = STREAM_TYPE_GESTURE, payload = rawPayload)
+
             if (gesture.holdMs > 0L) {
                 delay(gesture.holdMs)
-                val relSeq = gestureSeq.getAndIncrement()
-                val releasePayload = Wire.fieldVarint(1, relSeq.toLong()) +
+                val holdSeq = gestureSeq.getAndIncrement()
+                val holdUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+                val holdPayload = Wire.fieldVarint(1, holdSeq.toLong()) +
+                    Wire.fieldVarint(2, holdUs) +
                     Wire.fieldVarint(3, gesture.finger.toLong()) +
-                    Wire.fieldVarint(4, 2L) +
-                    Wire.fieldVarint(5, 4L)
-                dispatchBandEvent(activeSession, lowType = 13, payload = releasePayload)
+                    Wire.fieldVarint(5, gesture.derived.toLong())
+                dispatchBandEvent(activeSession, lowType = STREAM_TYPE_GESTURE, payload = holdPayload)
+
+                delay(60L)
+                val relRawSeq = gestureSeq.getAndIncrement()
+                val relRawUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+                dispatchBandEvent(
+                    activeSession,
+                    lowType = STREAM_TYPE_GESTURE,
+                    payload = Wire.fieldVarint(1, relRawSeq.toLong()) +
+                        Wire.fieldVarint(2, relRawUs) +
+                        Wire.fieldVarint(3, gesture.finger.toLong()) +
+                        Wire.fieldVarint(4, 2L),
+                )
+                val relDerSeq = gestureSeq.getAndIncrement()
+                val relDerUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+                dispatchBandEvent(
+                    activeSession,
+                    lowType = STREAM_TYPE_GESTURE,
+                    payload = Wire.fieldVarint(1, relDerSeq.toLong()) +
+                        Wire.fieldVarint(2, relDerUs) +
+                        Wire.fieldVarint(3, gesture.finger.toLong()) +
+                        Wire.fieldVarint(5, 4L),
+                )
+            } else {
+                delay(20L)
+                val derSeq = gestureSeq.getAndIncrement()
+                val derUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+                val derPayload = Wire.fieldVarint(1, derSeq.toLong()) +
+                    Wire.fieldVarint(2, derUs) +
+                    Wire.fieldVarint(3, gesture.finger.toLong()) +
+                    Wire.fieldVarint(5, gesture.derived.toLong())
+                dispatchBandEvent(activeSession, lowType = STREAM_TYPE_GESTURE, payload = derPayload)
             }
         }
         _state.update {
@@ -442,16 +493,14 @@ class VirtualBand @Inject constructor(
     }
 
     private fun dispatchBandEvent(activeSession: GlassesSession, lowType: Int, payload: ByteArray) {
-        val msgType = rpcHighByte or (lowType and 0xFF)
+        // IMPORTANT: On svc52822, RPC control frames use high byte 0x0300 (0x0314/0x0315/0x0316), whereas
+        // sensor & gesture stream frames use high byte 0x0200 (GestureEvent = 0x020d, Gyro = 0x020f, Quat = 0x0212)!
+        val msgType = STREAM_HIGH_BYTE or (lowType and 0xFF)
         activeSession.submit(
             SessionCommand { s ->
                 val mux = s.connection ?: return@SessionCommand
-                val ch = bandReplyChannel
-                if (ch != null) {
-                    mux.send(ch, payload, messageType = msgType)
-                } else {
-                    mux.sendOnService(ServiceId.WIRELESS_INPUT.value, msgType, payload)
-                }
+                val ch = gestureStreamChannel ?: bandReplyChannel ?: return@SessionCommand
+                mux.send(ch, payload, messageType = msgType)
             },
         )
     }
@@ -502,19 +551,19 @@ class VirtualBand @Inject constructor(
 
     private suspend fun handleBandRpc(message: DataXMessage, mux: DataXConnection) {
         val replyCh = DataXConnection.mirror(message.info.channelId)
-        bandReplyChannel = replyCh
+        if (bandReplyChannel == null) bandReplyChannel = replyCh
         val high = message.info.messageType and 0xFF00
         if (high != 0) rpcHighByte = high
         val low = message.info.messageType and 0xFF
         if (low != 0x14) {
-            logBoth("rx svc52822 non-request low=0x${low.toString(16)} (${message.payload.size}B)")
+            logBoth("rx svc52822 non-request ch=0x${replyCh.toString(16)} low=0x${low.toString(16)} (${message.payload.size}B)")
             return
         }
 
         val f = runCatching { Wire.parse(message.payload) }.getOrNull() ?: return
         val reqSeq = f.varint(1)
-        val present = listOf(2, 3, 4, 5, 7, 11, 17).filter { f.has(it) }
-        logBoth("rx svc52822 req seq=$reqSeq fields=$present")
+        val present = f.fieldNumbers()
+        logBoth("rx svc52822 req ch=0x${replyCh.toString(16)} seq=$reqSeq fields=$present hex=${message.payload.toHexString()}")
         var extra = ByteArray(0)
 
         if (f.has(2)) {
@@ -522,14 +571,28 @@ class VirtualBand @Inject constructor(
             extra += Wire.fieldBytes(3, Wire.fieldBytes(1, batData))
         }
         if (f.has(3)) {
-            extra += Wire.fieldBytes(4, Wire.fieldVarint(15, 2L))
+            // Report protocol = 1 so Display uses unified 0x020d GestureEvent stream (enableGestures bool)
+            extra += Wire.fieldBytes(4, Wire.fieldVarint(15, 1L))
         }
         if (f.has(4)) {
+            // Dedicated stream subscription channel! Echo requested stream flags in StreamControlResp (field 5)
+            gestureStreamChannel = replyCh
+            val reqControl = f.bytes(4)
+            val respControl = if (reqControl.isNotEmpty()) reqControl else Wire.fieldVarint(3, 1L)
+            extra += Wire.fieldBytes(5, respControl)
             _state.update { it.copy(gesturesSubscribed = true, lastNote = "虚拟手环就绪 · 已激活 HUD 手势") }
-            logBoth("Display subscribed to gesture streams")
+            logBoth("Display subscribed to gesture streams on ch=0x${replyCh.toString(16)} ctrl=${reqControl.toHexString()}")
         }
         if (f.has(5)) {
-            extra += Wire.fieldBytes(6, Wire.fieldVarint(10, 0L))
+            val reqCfg = runCatching { Wire.parse(f.bytes(5)) }.getOrNull()
+            val leftHand = if (reqCfg != null && reqCfg.has(10)) reqCfg.varint(10) else 0L
+            val emgCfg = Wire.fieldVarint(1, 2048L) + Wire.fieldVarint(2, 8L) +
+                Wire.fieldVarint(4, 16L) + Wire.fieldVarint(5, 16L) + Wire.fieldVarint(10, 0L)
+            val infCfg = Wire.fieldVarint(3, 2L) + Wire.fieldVarint(5, 9L)
+            extra += Wire.fieldBytes(
+                6,
+                Wire.fieldVarint(10, leftHand) + Wire.fieldBytes(42, emgCfg) + Wire.fieldBytes(46, infCfg),
+            )
         }
         if (f.has(7)) {
             val item = Wire.fieldVarint(1, 0L) + Wire.fieldVarint(2, 7202L)
@@ -539,16 +602,66 @@ class VirtualBand @Inject constructor(
         if (f.has(11)) {
             _state.update { it.copy(ackCount = it.ackCount + 1) }
         }
+        if (f.has(14)) {
+            // Parameter/model control registry (arm 14 in both RpcRequest and RpcResponse):
+            // 1 = claim/count, 2 = parameter schema info, 3 = parameter read/write.
+            val req14 = runCatching { Wire.parse(f.bytes(14)) }.getOrNull()
+            val resp14 = when {
+                req14 == null -> Wire.fieldBytes(1, Wire.fieldVarint(1, 38L))
+                req14.has(1) -> Wire.fieldBytes(1, Wire.fieldVarint(1, 38L))
+                req14.has(2) -> {
+                    val q = Wire.parse(req14.bytes(2))
+                    val paramId = q.varint(2)
+                    val name = when (paramId.toInt()) {
+                        27 -> "data-collection"
+                        28 -> "data-collection-model"
+                        else -> "param-$paramId"
+                    }
+                    Wire.fieldBytes(2, Wire.fieldVarint(4, paramId) + Wire.fieldString(3, name))
+                }
+                req14.has(3) -> {
+                    val rw = Wire.parse(req14.bytes(3))
+                    val paramId = rw.varint(1)
+                    val isWrite = rw.varint(2)
+                    if (isWrite != 0L) {
+                        val written = when {
+                            rw.has(7) -> Wire.parse(rw.bytes(7)).varint(1)
+                            rw.has(10) -> Wire.parse(rw.bytes(10)).varint(1)
+                            else -> 0L
+                        }
+                        paramValues[paramId] = written
+                        Wire.fieldBytes(
+                            3,
+                            Wire.fieldVarint(1, paramId) + Wire.fieldVarint(2, 1L) + Wire.fieldVarint(3, 0L),
+                        )
+                    } else {
+                        val cur = paramValues[paramId] ?: if (paramId == 28L) 2L else 0L
+                        val valField = if (paramId == 27L) 8 else 11
+                        val scalar = if (cur == 0L) ByteArray(0) else Wire.fieldVarint(1, cur)
+                        Wire.fieldBytes(
+                            3,
+                            Wire.fieldVarint(1, paramId) +
+                                Wire.fieldVarint(3, 0L) +
+                                Wire.fieldBytes(valField, scalar),
+                        )
+                    }
+                }
+                else -> Wire.fieldBytes(1, Wire.fieldVarint(1, 38L))
+            }
+            extra += Wire.fieldBytes(14, resp14)
+        }
         if (f.has(17)) {
             extra += Wire.fieldBytes(18, Wire.fieldVarint(1, 1L))
         }
 
-        val respBody = Wire.fieldVarint(1, reqSeq) + Wire.fieldVarint(2, Band.OK.toLong()) + extra
+        // CRITICAL: On svc52822 RpcResponse (0x0315), field 2 status = 1 means SUCCESS (0 is invalid/failure)!
+        val respBody = Wire.fieldVarint(1, reqSeq) + Wire.fieldVarint(2, RPC_STATUS_OK) + extra
         mux.send(replyCh, respBody, messageType = rpcHighByte or Band.RESPONSE)
     }
 
     private suspend fun tearDownSession() {
         bandReplyChannel = null
+        gestureStreamChannel = null
         val job = sessionJob
         sessionJob = null
         job?.cancel()
@@ -571,6 +684,9 @@ class VirtualBand @Inject constructor(
         const val VIRTUAL_SERIAL = "VBAND0000001"
         private const val BAND_PRODUCT = 1537
         private const val VIRTUAL_BLE_ADDR = "FA:5E:BA:4D:00:01"
+        private const val RPC_STATUS_OK = 1L
+        private const val STREAM_HIGH_BYTE = 0x0200
+        private const val STREAM_TYPE_GESTURE = 13
         private const val GESTURE_RECONNECT_COOLDOWN_MS = 6_000L
         private const val AUTO_RETRY_COOLDOWN_MS = 12_000L
     }
