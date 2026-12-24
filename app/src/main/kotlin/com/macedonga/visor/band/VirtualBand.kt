@@ -86,17 +86,20 @@ enum class VirtualGesture(
     val action: Int,
     val derived: Int,
     val holdMs: Long = 0L,
+    val kind: Kind = Kind.SWIPE,
 ) {
-    WAKE("wake", "唤醒/休眠屏幕", finger = 3, action = 4, derived = 2),
-    APPS("apps", "打开应用抽屉", finger = 3, action = 1, derived = 3, holdMs = 140L),
-    SELECT("select", "确认 (单击)", finger = 2, action = 3, derived = 1),
-    BACK("back", "返回", finger = 3, action = 3, derived = 1),
-    SCROLL_UP("scroll_up", "上滑", finger = 1, action = 6, derived = 5),
-    SCROLL_DOWN("scroll_down", "下滑", finger = 1, action = 7, derived = 6),
-    SCROLL_LEFT("scroll_left", "左滑", finger = 1, action = 8, derived = 7),
-    SCROLL_RIGHT("scroll_right", "右滑", finger = 1, action = 9, derived = 8),
-    ASSISTANT("assistant", "唤醒机内助手", finger = 2, action = 4, derived = 2),
+    WAKE("wake", "唤醒/休眠屏幕", finger = 3, action = 4, derived = 2, kind = Kind.DOUBLE_PINCH),
+    APPS("apps", "打开应用抽屉", finger = 3, action = 1, derived = 3, holdMs = 140L, kind = Kind.HOLD_PINCH),
+    SELECT("select", "确认 (单击)", finger = 2, action = 3, derived = 1, kind = Kind.SINGLE_PINCH),
+    BACK("back", "返回", finger = 3, action = 3, derived = 1, kind = Kind.SINGLE_PINCH),
+    SCROLL_UP("scroll_up", "上滑", finger = 1, action = 6, derived = 5, kind = Kind.SWIPE),
+    SCROLL_DOWN("scroll_down", "下滑", finger = 1, action = 7, derived = 6, kind = Kind.SWIPE),
+    SCROLL_LEFT("scroll_left", "左滑", finger = 1, action = 8, derived = 7, kind = Kind.SWIPE),
+    SCROLL_RIGHT("scroll_right", "右滑", finger = 1, action = 9, derived = 8, kind = Kind.SWIPE),
+    ASSISTANT("assistant", "唤醒机内助手", finger = 2, action = 4, derived = 2, kind = Kind.DOUBLE_PINCH),
     ;
+
+    enum class Kind { SWIPE, SINGLE_PINCH, DOUBLE_PINCH, HOLD_PINCH }
 
     companion object {
         fun of(raw: String): VirtualGesture? {
@@ -171,6 +174,7 @@ class VirtualBand @Inject constructor(
     @Volatile private var leaseSignal: CompletableDeferred<Int>? = null
     @Volatile private var bandReplyChannel: Int? = null
     @Volatile private var gestureStreamChannel: Int? = null
+    @Volatile private var lastStreamControl: ByteArray = Wire.fieldVarint(3, 1L)
     @Volatile private var rpcHighByte: Int = 0x0300
 
     private val keyPair: Pair<PrivateKey, ByteArray> by lazy { loadOrCreateKey() }
@@ -422,56 +426,57 @@ class VirtualBand @Inject constructor(
         }
         val times = repeatCount.coerceIn(1, 10)
         repeat(times) { idx ->
-            if (idx > 0) delay(140L)
-            // Real Neural Band hardware emits raw (action only) followed ~20ms later by derived (derived only) on 0x020d
-            val rawSeq = gestureSeq.getAndIncrement()
-            val rawUs = SystemClock.elapsedRealtimeNanos() / 1_000L
-            val rawPayload = Wire.fieldVarint(1, rawSeq.toLong()) +
-                Wire.fieldVarint(2, rawUs) +
-                Wire.fieldVarint(3, gesture.finger.toLong()) +
-                Wire.fieldVarint(4, gesture.action.toLong())
-            dispatchBandEvent(activeSession, lowType = STREAM_TYPE_GESTURE, payload = rawPayload)
-
-            if (gesture.holdMs > 0L) {
-                delay(gesture.holdMs)
-                val holdSeq = gestureSeq.getAndIncrement()
-                val holdUs = SystemClock.elapsedRealtimeNanos() / 1_000L
-                val holdPayload = Wire.fieldVarint(1, holdSeq.toLong()) +
-                    Wire.fieldVarint(2, holdUs) +
-                    Wire.fieldVarint(3, gesture.finger.toLong()) +
-                    Wire.fieldVarint(5, gesture.derived.toLong())
-                dispatchBandEvent(activeSession, lowType = STREAM_TYPE_GESTURE, payload = holdPayload)
-
-                delay(60L)
-                val relRawSeq = gestureSeq.getAndIncrement()
-                val relRawUs = SystemClock.elapsedRealtimeNanos() / 1_000L
-                dispatchBandEvent(
-                    activeSession,
-                    lowType = STREAM_TYPE_GESTURE,
-                    payload = Wire.fieldVarint(1, relRawSeq.toLong()) +
-                        Wire.fieldVarint(2, relRawUs) +
-                        Wire.fieldVarint(3, gesture.finger.toLong()) +
-                        Wire.fieldVarint(4, 2L),
-                )
-                val relDerSeq = gestureSeq.getAndIncrement()
-                val relDerUs = SystemClock.elapsedRealtimeNanos() / 1_000L
-                dispatchBandEvent(
-                    activeSession,
-                    lowType = STREAM_TYPE_GESTURE,
-                    payload = Wire.fieldVarint(1, relDerSeq.toLong()) +
-                        Wire.fieldVarint(2, relDerUs) +
-                        Wire.fieldVarint(3, gesture.finger.toLong()) +
-                        Wire.fieldVarint(5, 4L),
-                )
-            } else {
-                delay(20L)
-                val derSeq = gestureSeq.getAndIncrement()
-                val derUs = SystemClock.elapsedRealtimeNanos() / 1_000L
-                val derPayload = Wire.fieldVarint(1, derSeq.toLong()) +
-                    Wire.fieldVarint(2, derUs) +
-                    Wire.fieldVarint(3, gesture.finger.toLong()) +
-                    Wire.fieldVarint(5, gesture.derived.toLong())
-                dispatchBandEvent(activeSession, lowType = STREAM_TYPE_GESTURE, payload = derPayload)
+            if (idx > 0) delay(160L)
+            when (gesture.kind) {
+                VirtualGesture.Kind.SWIPE -> {
+                    // Confirmed working on Display HUD (thumb swipe up/down/left/right)
+                    emitRawGesture(activeSession, gesture.finger, action = gesture.action)
+                    delay(20L)
+                    emitDerivedGesture(activeSession, gesture.finger, derived = gesture.derived)
+                }
+                VirtualGesture.Kind.HOLD_PINCH -> {
+                    // Confirmed working on Display HUD (middle hold -> App Drawer)
+                    emitRawGesture(activeSession, gesture.finger, action = 1)
+                    delay(gesture.holdMs.coerceAtLeast(140L))
+                    emitDerivedGesture(activeSession, gesture.finger, derived = gesture.derived)
+                    delay(60L)
+                    emitRawGesture(activeSession, gesture.finger, action = 2)
+                    emitDerivedGesture(activeSession, gesture.finger, derived = 4)
+                }
+                VirtualGesture.Kind.SINGLE_PINCH -> {
+                    // Full hardware pinch contact lifecycle (press + buttonPress -> 55ms -> release + buttonRelease + singleTap)
+                    emitRawGesture(activeSession, gesture.finger, action = 1)
+                    delay(6L)
+                    emitDerivedGesture(activeSession, gesture.finger, derived = 9)
+                    delay(55L)
+                    emitRawGesture(activeSession, gesture.finger, action = 2)
+                    delay(6L)
+                    emitDerivedGesture(activeSession, gesture.finger, derived = 4)
+                    delay(6L)
+                    emitDerivedGesture(activeSession, gesture.finger, derived = 1)
+                }
+                VirtualGesture.Kind.DOUBLE_PINCH -> {
+                    // Two physical quick pinches + doubleTap classification (wake/sleep & assistant)
+                    emitRawGesture(activeSession, gesture.finger, action = 1)
+                    delay(5L)
+                    emitDerivedGesture(activeSession, gesture.finger, derived = 9)
+                    delay(45L)
+                    emitRawGesture(activeSession, gesture.finger, action = 2)
+                    delay(5L)
+                    emitDerivedGesture(activeSession, gesture.finger, derived = 4)
+                    delay(85L)
+                    emitRawGesture(activeSession, gesture.finger, action = 1)
+                    delay(5L)
+                    emitDerivedGesture(activeSession, gesture.finger, derived = 9)
+                    delay(45L)
+                    emitRawGesture(activeSession, gesture.finger, action = 2)
+                    delay(5L)
+                    emitDerivedGesture(activeSession, gesture.finger, derived = 4)
+                    delay(5L)
+                    emitRawGesture(activeSession, gesture.finger, action = 4)
+                    delay(5L)
+                    emitDerivedGesture(activeSession, gesture.finger, derived = 2)
+                }
             }
         }
         _state.update {
@@ -490,6 +495,26 @@ class VirtualBand @Inject constructor(
                 .put("subscribed", _state.value.gesturesSubscribed)
                 .put("ackCount", _state.value.ackCount),
         )
+    }
+
+    private fun emitRawGesture(activeSession: GlassesSession, finger: Int, action: Int) {
+        val seqNum = gestureSeq.getAndIncrement()
+        val nowUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+        val payload = Wire.fieldVarint(1, seqNum.toLong()) +
+            Wire.fieldVarint(2, nowUs) +
+            Wire.fieldVarint(3, finger.toLong()) +
+            Wire.fieldVarint(4, action.toLong())
+        dispatchBandEvent(activeSession, lowType = STREAM_TYPE_GESTURE, payload = payload)
+    }
+
+    private fun emitDerivedGesture(activeSession: GlassesSession, finger: Int, derived: Int) {
+        val seqNum = gestureSeq.getAndIncrement()
+        val nowUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+        val payload = Wire.fieldVarint(1, seqNum.toLong()) +
+            Wire.fieldVarint(2, nowUs) +
+            Wire.fieldVarint(3, finger.toLong()) +
+            Wire.fieldVarint(5, derived.toLong())
+        dispatchBandEvent(activeSession, lowType = STREAM_TYPE_GESTURE, payload = payload)
     }
 
     private fun dispatchBandEvent(activeSession: GlassesSession, lowType: Int, payload: ByteArray) {
@@ -575,11 +600,11 @@ class VirtualBand @Inject constructor(
             extra += Wire.fieldBytes(4, Wire.fieldVarint(15, 1L))
         }
         if (f.has(4)) {
-            // Dedicated stream subscription channel! Echo requested stream flags in StreamControlResp (field 5)
+            // Dedicated stream subscription channel! Preserve last active stream mask for empty read-back queries (22 00).
             gestureStreamChannel = replyCh
             val reqControl = f.bytes(4)
-            val respControl = if (reqControl.isNotEmpty()) reqControl else Wire.fieldVarint(3, 1L)
-            extra += Wire.fieldBytes(5, respControl)
+            if (reqControl.isNotEmpty()) lastStreamControl = reqControl
+            extra += Wire.fieldBytes(5, lastStreamControl)
             _state.update { it.copy(gesturesSubscribed = true, lastNote = "虚拟手环就绪 · 已激活 HUD 手势") }
             logBoth("Display subscribed to gesture streams on ch=0x${replyCh.toString(16)} ctrl=${reqControl.toHexString()}")
         }
