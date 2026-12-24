@@ -164,6 +164,17 @@ class VirtualBand @Inject constructor(
         put(27L, 0L)
         put(28L, 2L)
     }
+    private val configVarints = ConcurrentHashMap<Int, Long>().apply {
+        // field 6: Display screen/band power mode (2 = active/awake, 1 = sleep/wake-detector)
+        put(6, 2L)
+        put(10, 0L)
+        put(11, 3L)
+        put(13, 0L)
+        put(21, 0L)
+        put(22, 60L)
+        put(24, 1L)
+    }
+    @Volatile private var bandPowerMode: Long = 2L
     private val connectGate = Any()
     @Volatile private var inFlightConnect: Deferred<Result<VirtualBandState>>? = null
     @Volatile private var lastFailedConnectAtMs: Long = 0L
@@ -456,26 +467,25 @@ class VirtualBand @Inject constructor(
                     emitDerivedGesture(activeSession, gesture.finger, derived = 1)
                 }
                 VirtualGesture.Kind.DOUBLE_PINCH -> {
-                    // Two physical quick pinches + doubleTap classification (wake/sleep & assistant)
-                    emitRawGesture(activeSession, gesture.finger, action = 1)
-                    delay(5L)
-                    emitDerivedGesture(activeSession, gesture.finger, derived = 9)
-                    delay(45L)
-                    emitRawGesture(activeSession, gesture.finger, action = 2)
-                    delay(5L)
-                    emitDerivedGesture(activeSession, gesture.finger, derived = 4)
-                    delay(85L)
-                    emitRawGesture(activeSession, gesture.finger, action = 1)
-                    delay(5L)
-                    emitDerivedGesture(activeSession, gesture.finger, derived = 9)
-                    delay(45L)
-                    emitRawGesture(activeSession, gesture.finger, action = 2)
-                    delay(5L)
-                    emitDerivedGesture(activeSession, gesture.finger, derived = 4)
-                    delay(5L)
-                    emitRawGesture(activeSession, gesture.finger, action = 4)
-                    delay(5L)
-                    emitDerivedGesture(activeSession, gesture.finger, derived = 2)
+                    if (gesture == VirtualGesture.WAKE && bandPowerMode == 1L) {
+                        // Display sent ConfigReq {6: 1} (screen asleep / wake-only detector mode):
+                        // emit dedicated EmgImu$GestureEvent.Action.WAKE (action = 10) frames.
+                        // Never follow up with emitDoublePinch here: double-pinch is ignored in mode=1, and if Display
+                        // wakes after ~300ms it would immediately put the newly woken HUD back to sleep!
+                        logBoth("sending WAKE (action=10) while Display in sleep mode (mode=1)")
+                        emitRawGesture(activeSession, finger = 3, action = ACTION_WAKE)
+                        delay(25L)
+                        emitRawGesture(activeSession, finger = 4, action = ACTION_WAKE)
+                        delay(25L)
+                        emitWakeOnlyAction(activeSession)
+                        withTimeoutOrNull(600L) {
+                            while (bandPowerMode == 1L) delay(20L)
+                        }
+                        logBoth("post-WAKE bandPowerMode=$bandPowerMode")
+                    } else {
+                        // Two physical quick pinches + doubleTap classification (sleep when awake, or assistant)
+                        emitDoublePinch(activeSession, gesture.finger)
+                    }
                 }
             }
         }
@@ -495,6 +505,37 @@ class VirtualBand @Inject constructor(
                 .put("subscribed", _state.value.gesturesSubscribed)
                 .put("ackCount", _state.value.ackCount),
         )
+    }
+
+    private suspend fun emitDoublePinch(activeSession: GlassesSession, finger: Int) {
+        emitRawGesture(activeSession, finger, action = 1)
+        delay(5L)
+        emitDerivedGesture(activeSession, finger, derived = 9)
+        delay(45L)
+        emitRawGesture(activeSession, finger, action = 2)
+        delay(5L)
+        emitDerivedGesture(activeSession, finger, derived = 4)
+        delay(85L)
+        emitRawGesture(activeSession, finger, action = 1)
+        delay(5L)
+        emitDerivedGesture(activeSession, finger, derived = 9)
+        delay(45L)
+        emitRawGesture(activeSession, finger, action = 2)
+        delay(5L)
+        emitDerivedGesture(activeSession, finger, derived = 4)
+        delay(5L)
+        emitRawGesture(activeSession, finger, action = 4)
+        delay(5L)
+        emitDerivedGesture(activeSession, finger, derived = 2)
+    }
+
+    private fun emitWakeOnlyAction(activeSession: GlassesSession) {
+        val seqNum = gestureSeq.getAndIncrement()
+        val nowUs = SystemClock.elapsedRealtimeNanos() / 1_000L
+        val payload = Wire.fieldVarint(1, seqNum.toLong()) +
+            Wire.fieldVarint(2, nowUs) +
+            Wire.fieldVarint(4, ACTION_WAKE.toLong())
+        dispatchBandEvent(activeSession, lowType = STREAM_TYPE_GESTURE, payload = payload)
     }
 
     private fun emitRawGesture(activeSession: GlassesSession, finger: Int, action: Int) {
@@ -610,13 +651,26 @@ class VirtualBand @Inject constructor(
         }
         if (f.has(5)) {
             val reqCfg = runCatching { Wire.parse(f.bytes(5)) }.getOrNull()
-            val leftHand = if (reqCfg != null && reqCfg.has(10)) reqCfg.varint(10) else 0L
+            if (reqCfg != null) {
+                for (fn in reqCfg.fieldNumbers()) {
+                    if (fn in setOf(6, 10, 11, 13, 21, 22, 24)) {
+                        configVarints[fn] = reqCfg.varint(fn)
+                    }
+                }
+                if (reqCfg.has(6)) {
+                    bandPowerMode = reqCfg.varint(6)
+                    logBoth("Display switched band power mode -> $bandPowerMode (${if (bandPowerMode == 1L) "SLEEP/WAKE_ONLY" else "ACTIVE"})")
+                }
+            }
+            val varintBytes = configVarints.entries.sortedBy { it.key }.fold(ByteArray(0)) { acc, (k, v) ->
+                acc + Wire.fieldVarint(k, v)
+            }
             val emgCfg = Wire.fieldVarint(1, 2048L) + Wire.fieldVarint(2, 8L) +
                 Wire.fieldVarint(4, 16L) + Wire.fieldVarint(5, 16L) + Wire.fieldVarint(10, 0L)
             val infCfg = Wire.fieldVarint(3, 2L) + Wire.fieldVarint(5, 9L)
             extra += Wire.fieldBytes(
                 6,
-                Wire.fieldVarint(10, leftHand) + Wire.fieldBytes(42, emgCfg) + Wire.fieldBytes(46, infCfg),
+                varintBytes + Wire.fieldBytes(42, emgCfg) + Wire.fieldBytes(46, infCfg),
             )
         }
         if (f.has(7)) {
@@ -687,6 +741,7 @@ class VirtualBand @Inject constructor(
     private suspend fun tearDownSession() {
         bandReplyChannel = null
         gestureStreamChannel = null
+        bandPowerMode = 2L
         val job = sessionJob
         sessionJob = null
         job?.cancel()
@@ -712,6 +767,7 @@ class VirtualBand @Inject constructor(
         private const val RPC_STATUS_OK = 1L
         private const val STREAM_HIGH_BYTE = 0x0200
         private const val STREAM_TYPE_GESTURE = 13
+        private const val ACTION_WAKE = 10
         private const val GESTURE_RECONNECT_COOLDOWN_MS = 6_000L
         private const val AUTO_RETRY_COOLDOWN_MS = 12_000L
     }
