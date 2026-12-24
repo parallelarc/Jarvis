@@ -719,7 +719,7 @@ class Assistant(
         // While the Live runs over Wi-Fi the Bluetooth session is paused; the assistant registers on the Wi-Fi one.
         scope.launch {
             liveSession.collectLatest { mux ->
-                if (mux != null && store.config.value.enabled) {
+                if (mux != null && (store.config.value.enabled || bridgeActive.value)) {
                     say("Moving the assistant onto the Live view's Wi-Fi session")
                     bringUp(mux)
                 }

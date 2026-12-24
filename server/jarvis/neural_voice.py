@@ -337,8 +337,8 @@ class NeuralVoice:
                     "Content-Type:application/json; charset=utf-8\r\n"
                     "Path:speech.config\r\n\r\n"
                     '{"context":{"synthesis":{"audio":{"metadataoptions":{'
-                    '"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},'
-                    '"outputFormat":"audio-24khz-96kbitrate-mono-mp3"}}}}\r\n'
+                    '"sentenceBoundaryEnabled":"true","wordBoundaryEnabled":"false"},'
+                    '"outputFormat":"audio-24khz-48kbitrate-mono-mp3"}}}}\r\n'
                 )
                 self._preferred_proxy = proxy
                 self._proxy_initialized = True
@@ -479,9 +479,12 @@ class NeuralVoice:
         emit: Callable[[bytes], None],
         cancelled: threading.Event,
     ) -> bool:
-        cfg = edge_tts.Communicate(text, voice=spec.edge_voice, rate=spec.rate, pitch=spec.pitch).tts_config
+        comm = edge_tts.Communicate(text, voice=spec.edge_voice, rate=spec.rate, pitch=spec.pitch)
+        escaped_text = b" ".join(comm.texts)
+        if not escaped_text.strip():
+            return False
         req_id = connect_id()
-        await sock.ws.send_str(ssml_headers_plus_data(req_id, date_to_string(), mkssml(cfg, text.encode("utf-8"))))
+        await sock.ws.send_str(ssml_headers_plus_data(req_id, date_to_string(), mkssml(comm.tts_config, escaped_text)))
 
         mp3_acc = bytearray()
         last_decoded_bytes = 0
@@ -491,9 +494,9 @@ class NeuralVoice:
         gain: float | None = None
         turn_ended = False
 
-        # Bit-exact cumulative miniaudio decoding: decode every ~3.6 KB (~300ms @ 96kbps)
+        # Bit-exact cumulative miniaudio decoding: decode every ~1.7 KB (~288ms @ 48kbps)
         # while holding back 1,152 samples (2 MP3 frames = 48ms MDCT overlap tail) until turn.end.
-        decode_step_bytes = 3456
+        decode_step_bytes = 1728
         tail_holdback_samples = 1152
 
         while True:

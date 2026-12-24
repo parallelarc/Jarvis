@@ -248,6 +248,7 @@ class JarvisBridge @Inject constructor(
     @Volatile private var wakePreRollPeakRms: Double = 0.0
     @Volatile private var bargeMonitorJob: Job? = null
     @Volatile private var bargePromotedTurnId: String = ""
+    @Volatile private var lastArmedWakeSig: String = ""
     private var watchingDevice = false
 
     val configState = glassesConfig.state
@@ -371,6 +372,7 @@ class JarvisBridge @Inject constructor(
             .putBoolean("disable_native_hey_meta", next.disableNativeHeyMeta)
             .putBoolean("full_duplex_barge_in", next.fullDuplexBargeIn)
             .apply()
+        val prevDisableMeta = _config.value.disableNativeHeyMeta
         val reconnectNeeded = next.enabled != _config.value.enabled ||
             next.serverUrl.trim() != _config.value.serverUrl.trim() ||
             next.token.trim() != _config.value.token.trim()
@@ -378,23 +380,32 @@ class JarvisBridge @Inject constructor(
         if (!next.fullDuplexBargeIn && bargePromotedTurnId.isEmpty()) stopBargeInMonitor()
         if (next.enabled) {
             if (assistantStore.config.value.enabled) assistantStore.update { it.copy(enabled = false) }
-            if (next.handsFreeWake) ensureGlassesWakeArmed()
+            if (next.handsFreeWake) ensureGlassesWakeArmed(force = next.disableNativeHeyMeta != prevDisableMeta)
         }
         if (!next.hudEnabled) teleprompter.close()
         if (reconnectNeeded) restartConnection()
     }
 
-    private fun ensureGlassesWakeArmed() {
-        if (connection.state.value.link != LinkState.READY) return
-        // Keep svc15 alive for custom "Hey Jarvis" DSP & mic streamer, while silencing and disabling native "Hey Meta"!
+    private fun ensureGlassesWakeArmed(force: Boolean = false) {
+        if (connection.state.value.link != LinkState.READY) {
+            lastArmedWakeSig = ""
+            return
+        }
+        if (glassesSettings.state.value.readAt == null) return
+        val devId = connection.state.value.info?.deviceUuid.orEmpty()
+        val hasCustomWake = glassesSettings.value("custom_wake_word_enabled") == "true" ||
+            !assistant.customWakePhrase.isNullOrBlank()
+        val sig = "$devId:${_config.value.disableNativeHeyMeta}:$hasCustomWake"
+        if (!force && sig == lastArmedWakeSig) return
+        lastArmedWakeSig = sig
+
+        // Write at most once per connection/toggle change so unserved svc31 (0xc001 on v131) never triggers a retry storm!
         if (glassesSettings.value("assistant_enabled") == "false") {
             glassesSettings.writeQuietly("assistant_enabled", "true")
         }
         if (glassesSettings.value("wakeword_sound_enabled") == "true") {
             glassesSettings.writeQuietly("wakeword_sound_enabled", "false")
         }
-        val hasCustomWake = glassesSettings.value("custom_wake_word_enabled") == "true" ||
-            !assistant.customWakePhrase.isNullOrBlank()
         if (_config.value.disableNativeHeyMeta && hasCustomWake) {
             if (glassesSettings.value("wakeword_enabled") == "true") {
                 glassesSettings.writeQuietly("wakeword_enabled", "false")
@@ -448,10 +459,13 @@ class JarvisBridge @Inject constructor(
                 }
             }
             scope.launch {
-                glassesSettings.state.collect {
-                    syncLocalWakeState()
-                    if (_config.value.enabled && _config.value.handsFreeWake) ensureGlassesWakeArmed()
-                }
+                glassesSettings.state
+                    .map { (it.readAt != null) to (it.stored["custom_wake_word_enabled"] ?: "") }
+                    .distinctUntilChanged()
+                    .collect {
+                        syncLocalWakeState()
+                        if (_config.value.enabled && _config.value.handsFreeWake) ensureGlassesWakeArmed()
+                    }
             }
             scope.launch {
                 connection.state

@@ -268,6 +268,7 @@ object ConnectionModule {
         config: AssistantConfigStore,
         airship: AirshipReceiver,
         live: LiveStream,
+        media: MediaImport,
         photos: GlassesPhotos,
         settings: GlassesSettings,
         diary: Diary,
@@ -282,7 +283,7 @@ object ConnectionModule {
         line: PhoneLine,
     ): Assistant = Assistant(
         context, connection, Voice(context), Brain(config, diary, hub, phone, kitTools, chatGpt, line), config, airship, diary,
-        liveSession = live.wifiSession,
+        liveSession = kotlinx.coroutines.flow.merge(live.wifiSession, media.wifiSession),
         liveFrame = live::frameNow,
         camera = camera,
         glassesPhotos = photos,
