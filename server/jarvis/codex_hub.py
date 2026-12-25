@@ -108,7 +108,7 @@ class CodexDaemonConnection:
             await self.call(
                 "initialize",
                 {
-                    "clientInfo": {"name": self.client_name, "title": "Jarvis Hub", "version": "2.0.0"},
+                    "clientInfo": {"name": self.client_name, "title": "Jarvis Hub", "version": "0.1.0"},
                     "capabilities": {"experimentalApi": True},
                 },
                 timeout=8.0,

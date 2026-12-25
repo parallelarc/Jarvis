@@ -6,7 +6,7 @@
 
 ## 1. 项目定位与核心架构边界
 
-**Jarvis 2.0** 是面向 **Meta Ray-Ban Display**（代号 `greatwhite`，基线固件 `v131.0.0.187.270`）深度定制的全能中文语音与第一视角视觉主控系统：
+**Jarvis**（未发布阶段统一标识为 `vX.X.X`）是面向 **Meta Ray-Ban Display**（代号 `greatwhite`，基线固件 `v131.0.0.187.270`）深度定制的全能中文语音与第一视角视觉主控系统：
 
 1. **Android 端是“零 AI 逻辑”的纯硬件外设桥**（`app/.../jarvis/JarvisBridge.kt`）：
    - 手机端只负责与眼镜维持底层 AirShield 加密蓝牙（BLE L2CAP / RFCOMM）与按需 5GHz Wi-Fi Direct 连接，驱动**离线唤醒拦截、跨 60 秒连续麦克风收音、蓝牙 A2DP 24kHz 流式播报、28sp 提词器多页 HUD 渲染、12.2MP 原生快门与无感导图、软件虚拟肌电手环（子流 1）及手机伴侣能力**；
@@ -84,8 +84,9 @@ server/jarvis/jarvis.sh restart
 
 ---
 
-## 6. 安全、隐私与仓库卫生红线
+## 6. 版本管理、安全隐私与仓库卫生红线
 
+- **版本管理主权归属人类机主**：项目当前处于未发布阶段，全局文档、构建默认标识与路线图统一使用 **`vX.X.X`** 占位。未经人类机主明确授权，Agent **严禁擅自拟定、递增或宣称任何具体发行版本号**（如 `v1.0`、`v2.0`、`v3.0` 等）。
 - **零机密泄露**：严禁在日志、终端回显、代码、单测或 Git 提交中暴露 `secrets/jarvis.token`、`~/.android/visor-lab/lab.p12`、`lab.pass`、API Key、用户真实蓝牙 MAC 地址、眼镜序列号、录音音频（`*.wav` / `*.pcm`）或实拍照片。
 - **构建产物隔离**：`*.apk`、`__pycache__/`、`build/`、模型权重与临时缓存一律不得入库。
 - **软链接一致性门禁**：每次提交前确认 `test -L CLAUDE.md` 为真且指向同目录 `AGENTS.md`，同时运行 `git diff --check` 确保无尾随空白或冲突标记。

@@ -1,4 +1,4 @@
-"""Unit and integration tests for Jarvis v2 Hub (jarvisd, speech segmentation, Watch toggle, Android WS bridge, and Codex RPC)."""
+"""Unit and integration tests for Jarvis Hub (vX.X.X: jarvisd, speech segmentation, Watch toggle, Android WS bridge, and Codex RPC)."""
 from __future__ import annotations
 
 import base64

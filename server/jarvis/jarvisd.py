@@ -1856,7 +1856,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         return require_auth(request)
 
     async def health(_: Request) -> JSONResponse:
-        return JSONResponse({"ok": True, "service": "jarvisd", "version": "2.0.0", "phase": state.phase})
+        return JSONResponse({"ok": True, "service": "jarvisd", "version": "0.1.0", "phase": state.phase})
 
     async def get_status(request: Request) -> JSONResponse:
         if err := require_auth(request):

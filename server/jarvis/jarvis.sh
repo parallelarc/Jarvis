@@ -1,5 +1,5 @@
 #!/bin/bash
-# Jarvis v2 macOS daemon manager (jarvisd + Codex MCP registration + optional ADB USB port reverse)
+# Jarvis (vX.X.X) macOS daemon manager (jarvisd + Codex MCP registration + optional ADB USB port reverse)
 set -euo pipefail
 
 cd "$(dirname "$0")"
