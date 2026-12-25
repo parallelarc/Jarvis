@@ -75,11 +75,11 @@ data class AssistantConfig(
     /** Live AI uses the same provider as the main model, so its key and server address are shared. */
     val liveSameProvider: Boolean get() = liveProvider != null && liveProvider == provider
 
-    val effectiveLiveKey: String get() = if (liveSameProvider) apiKey else liveApiKey
+    val effectiveLiveKey: String get() = liveApiKey.ifBlank { if (liveSameProvider) apiKey else "" }
 
     val effectiveLiveApi: String get() = when (val p = liveProvider) {
         null -> ""
-        Provider.OPENAI_COMPATIBLE -> if (liveSameProvider) baseUrl else liveBaseUrl
+        Provider.OPENAI_COMPATIBLE -> liveBaseUrl.ifBlank { if (liveSameProvider) baseUrl else "" }
         else -> p.api
     }
 

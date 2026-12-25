@@ -17,6 +17,7 @@ import androidx.navigation3.runtime.NavKey
 import com.macedonga.visor.DeviceKey
 import com.macedonga.visor.EventLogKey
 import com.macedonga.visor.FlagsKey
+import com.macedonga.visor.MetaAiKey
 import com.macedonga.visor.R
 import com.macedonga.visor.RequestLogKey
 import com.macedonga.visor.SettingsGroupKey
@@ -61,6 +62,7 @@ fun AdvancedScreen(open: (NavKey) -> Unit, model: SettingsViewModel = hiltViewMo
             Column {
                 SectionLabel(stringResource(R.string.advanced_tools))
                 Rows(
+                    { NavRow(VisorIcons.Camera, "实验室归档 · Live AI 历史会话", "实时视频流对话与逐帧归档记录", onClick = { open(MetaAiKey) }, onCard = true) },
                     { NavRow(VisorIcons.Flag, stringResource(R.string.settings_flags), null, onClick = { open(FlagsKey) }, onCard = true) },
                     { NavRow(VisorIcons.Pulse, stringResource(R.string.settings_diagnostics), null, onClick = { open(DeviceKey) }, onCard = true) },
                     { NavRow(VisorIcons.Lines, stringResource(R.string.settings_event_log), null, onClick = { open(EventLogKey) }, onCard = true) },

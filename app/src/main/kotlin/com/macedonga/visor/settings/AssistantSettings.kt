@@ -42,6 +42,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
 import com.macedonga.visor.IntegrationsKey
 import com.macedonga.visor.MemoriesKey
+import com.macedonga.visor.MetaAiKey
 import com.macedonga.visor.R
 import com.macedonga.visor.WakeWordKey
 import com.macedonga.visor.features.featureSection
@@ -131,7 +132,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
     }
     val lanUrls = listOfNotNull(
         config.baseUrl.takeIf { config.provider == Provider.OPENAI_COMPATIBLE },
-        config.liveBaseUrl.takeIf { config.liveProvider == Provider.OPENAI_COMPATIBLE && !config.liveSameProvider },
+        config.liveBaseUrl.takeIf { config.liveProvider == Provider.OPENAI_COMPATIBLE },
         config.phraseBaseUrl.takeIf { it.isNotBlank() },
         config.ttsBaseUrl.takeIf { config.tts == TtsPath.CLOUD },
     )
@@ -201,17 +202,19 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
     }
 
     var liveCheck by remember { mutableStateOf<KeyCheck>(KeyCheck.None) }
-    LaunchedEffect(config.liveProvider, config.liveSameProvider, config.liveApiKey, config.liveBaseUrl, lanAllowed) {
+    LaunchedEffect(config.liveProvider, config.effectiveLiveKey, config.effectiveLiveApi, lanAllowed) {
         val p = config.liveProvider
-        if (p == null || config.liveSameProvider || (p != Provider.OPENAI_COMPATIBLE && config.liveApiKey.isBlank()) ||
-            (p == Provider.OPENAI_COMPATIBLE && config.liveBaseUrl.isBlank())
+        val keyToCheck = config.effectiveLiveKey
+        val urlToCheck = config.effectiveLiveApi
+        if (p == null || (p != Provider.OPENAI_COMPATIBLE && keyToCheck.isBlank()) ||
+            (p == Provider.OPENAI_COMPATIBLE && urlToCheck.isBlank())
         ) {
             liveCheck = KeyCheck.None
             return@LaunchedEffect
         }
         liveCheck = KeyCheck.Checking
         delay(350)
-        val probe = config.copy(provider = p, apiKey = config.liveApiKey, baseUrl = config.liveBaseUrl)
+        val probe = config.copy(provider = p, apiKey = keyToCheck, baseUrl = urlToCheck)
         liveCheck = try {
             KeyCheck.Works(listModels(probe))
         } catch (e: CancellationException) {
@@ -260,6 +263,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
     val phoneSpeaks = phoneSpeaksVoice(voice, sessionVoices) || config.speechLanguage.isNotEmpty()
     val known = model.settings.specs.keys
     val jarvisCfg by model.jarvis.config.collectAsStateWithLifecycle()
+    var showLiveAiArchive by rememberSaveable { mutableStateOf(false) }
 
     SettingsPage("Jarvis 语音助手") {
         if (!hearing || needsLan) {
@@ -575,6 +579,78 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             }
         }
         featureSection(Topic.META_AI, open)
+        item(key = "live_ai_archive") {
+            val liveProvider = config.liveProvider
+            val archiveStatus = when {
+                showLiveAiArchive -> "点击收起"
+                liveProvider != null -> "${providerName(liveProvider)} · 点击展开"
+                else -> "已归档隐藏"
+            }
+            Column {
+                SectionLabel("实验室归档 · Live AI 实时视频对话")
+                Rows(
+                    {
+                        ValueRow(
+                            title = "Live AI 持续视频流实验舱",
+                            value = archiveStatus,
+                            sub = "保留眼镜端原生 Live AI 摄像头持续串流与边看边聊能力（高功耗实验项，默认收起，不干扰日常 Hi Jarvis 唤醒）",
+                            onClick = { showLiveAiArchive = !showLiveAiArchive },
+                        )
+                    },
+                    if (showLiveAiArchive) row {
+                        ValueRow(
+                            title = "Live AI 服务商",
+                            value = liveProvider?.let { providerName(it) } ?: "未启用",
+                            sub = if (liveProvider == null) "选择 Gemini Live 或 OpenAI Realtime 开启实时音视频直连" else null,
+                            onClick = { sheet = "live_provider" },
+                        )
+                    } else null,
+                    if (showLiveAiArchive && liveProvider == Provider.OPENAI_COMPATIBLE) row {
+                        ValueRow(stringResource(R.string.ai_base_url), config.liveBaseUrl, onClick = { sheet = "live_url" })
+                    } else null,
+                    if (showLiveAiArchive && liveProvider != null) row {
+                        val (sub, problem) = keyWords(liveCheck)
+                        val why = (liveCheck as? KeyCheck.Refused)?.why ?: (liveCheck as? KeyCheck.Failed)?.why
+                        val fix = why?.let { fixFor(it, liveProvider) { sheet = "live_model" } }
+                        RowFrame(
+                            stringResource(R.string.ai_key),
+                            onClick = { sheet = "live_key" },
+                            value = masked(config.effectiveLiveKey) ?: stringResource(R.string.settings_not_set),
+                            sub = sub, problem = fix?.words ?: problem, busy = liveCheck == KeyCheck.Checking,
+                            below = fix?.action?.let { label -> { ActionPill(label, fix.run, Modifier.padding(top = 8.dp), quiet = true) } },
+                        ) {
+                            Icon(VisorIcons.Chevron, null, Modifier.padding(start = 8.dp).size(16.dp), tint = Visor.colors.textTertiary)
+                        }
+                    } else null,
+                    if (showLiveAiArchive && liveProvider != null) row {
+                        ValueRow(
+                            stringResource(R.string.ai_model),
+                            modelWords(config.effectiveLiveModel.removePrefix("models/")).ifEmpty { stringResource(R.string.settings_not_set) },
+                            onClick = { sheet = "live_model" },
+                        )
+                    } else null,
+                    if (showLiveAiArchive && liveProvider != null) row {
+                        ValueRow(
+                            stringResource(R.string.ai_tts_voice),
+                            config.liveVoice.ifEmpty {
+                                liveProvider.liveDefaultVoice.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) }
+                                    ?: stringResource(R.string.ai_tts_voice_default)
+                            },
+                            onClick = { sheet = "live_voice" },
+                        )
+                    } else null,
+                    if (showLiveAiArchive) row {
+                        NavRow(
+                            VisorIcons.Camera,
+                            "Live AI 历史会话与画面归档",
+                            "查看过往实时视频对话与逐帧记录",
+                            onClick = { open(MetaAiKey) },
+                            onCard = true,
+                        )
+                    } else null,
+                )
+            }
+        }
     }
 
     when (sheet) {
@@ -696,8 +772,8 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             )
         }
         "live_provider" -> ChoiceSheet<Provider?>(
-            stringResource(R.string.meta_ai_live_ai) + " · " + stringResource(R.string.ai_provider),
-            listOf(Triple<Provider?, String, String?>(null, stringResource(R.string.ai_same_model), stringResource(R.string.ai_live_same_sub))) +
+            "Live AI · 服务商",
+            listOf(Triple<Provider?, String, String?>(null, "不启用 Live AI", "保持收起归档，仅使用日常 Jarvis 按需高清拍照与语音主控")) +
                 Provider.liveProviders.map { p ->
                     val detail = if (p == Provider.OPENAI_COMPATIBLE) stringResource(R.string.ai_openai_compatible) else stringResource(R.string.ai_live_audio_sub)
                     Triple(p as Provider?, providerName(p), detail)
@@ -716,7 +792,7 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             val liveProvider = config.liveProvider
             if (liveProvider != null) {
                 TextSheet(
-                    providerName(liveProvider) + " · " + stringResource(R.string.ai_key), config.liveApiKey,
+                    providerName(liveProvider) + " · " + stringResource(R.string.ai_key), config.effectiveLiveKey,
                     onSave = { key -> model.store.update { it.copy(liveApiKey = key.trim()) } },
                     onDismiss = { sheet = null }, secret = true, keyboard = KeyboardType.Password,
                     sub = liveProvider.keys.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_key_where, Uri.parse(it).host.orEmpty()) },
@@ -733,8 +809,8 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             val liveProvider = config.liveProvider
             if (liveProvider != null) {
                 ModelSheet(
-                    title = stringResource(R.string.meta_ai_live_ai) + " · " + stringResource(R.string.ai_model),
-                    check = liveModelCheck(if (config.liveSameProvider) check else liveCheck, liveProvider),
+                    title = "Live AI · " + stringResource(R.string.ai_model),
+                    check = liveModelCheck(liveCheck, liveProvider),
                     current = config.liveModel.removePrefix("models/"),
                     emptyLabel = liveProvider.liveDefaultModel.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.ai_default_model, it) },
                     onPick = { id -> model.store.update { it.copy(liveModel = id.removePrefix("models/")) } },
