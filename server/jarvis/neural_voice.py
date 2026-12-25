@@ -219,8 +219,8 @@ def compute_utterance_gain(samples_f32: np.ndarray, *, target_rms: float = 0.155
 class NeuralVoice:
     """High-naturalness streaming neural TTS over persistent IPv4 TLS session + atomic SSML dispatch."""
 
-    CONNECT_TIMEOUT_SEC = 2.4
-    FIRST_CHUNK_TIMEOUT_SEC = 3.2
+    CONNECT_TIMEOUT_SEC = 2.6
+    FIRST_CHUNK_TIMEOUT_SEC = 4.5
     STREAM_CHUNK_TIMEOUT_SEC = 5.0
     PROXY_COOLDOWN_SEC = 300.0
     MAX_ATTEMPTS = 3

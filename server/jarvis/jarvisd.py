@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hmac
@@ -32,7 +33,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 import uvicorn
 
-from codex_hub import CodexHub, resolve_jarvis_version
+from codex_hub import APP_SUPPORT, VOICE_DIRECT_NOTE, VOICE_TURN_LABEL, CodexHub, resolve_jarvis_version
 from speech_engine import (
     SpeechEngine,
     SpeechTurnSession,
@@ -51,6 +52,29 @@ SECRETS_DIR = Path(os.getenv("JARVIS_SECRETS_DIR", REPO_ROOT / "secrets"))
 TOKEN_FILE = SECRETS_DIR / "jarvis.token"
 PHOTO_CACHE_DIR = Path(tempfile.gettempdir()) / "jarvis-photos"
 PORT = int(os.getenv("JARVIS_PORT", "18768"))
+
+
+def resolve_audio_cache_dir(app_support: Path = APP_SUPPORT) -> Path:
+    """Phone voice uploads are user audio: they live under Application Support, never inside the repository."""
+    base_in_repo = True
+    try:
+        base = app_support.expanduser().resolve()
+        repo = REPO_ROOT.resolve()
+        base_in_repo = base == repo or repo in base.parents
+    except Exception:
+        pass
+    if base_in_repo:
+        return Path(tempfile.gettempdir()) / "jarvis-audio"
+    return app_support.expanduser() / "audio_cache"
+
+
+AUDIO_CACHE_DIR = resolve_audio_cache_dir()
+# Only the newest few utterances are kept on disk for the Codex turn that consumes them.
+MAX_CACHED_VOICE_FILES = 30
+MAX_VOICE_UPLOAD_BYTES = 6 * 1024 * 1024
+# A phone-owned turn is capped at 120 s on the phone; past this the phone is considered gone and the hub resets.
+DIRECT_TURN_WATCHDOG_SEC = 135.0
+_VOICE_TURN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 
 _FAST_PREFIX_RE = re.compile(
     r"^(?:嗨|嘿|喂|你好|哈喽|贾维斯|jarvis|hey|hi|ok|okay|请|请问|麻烦|劳驾|能不能|能|可以不可以|可不可以|可以|能否|帮我|帮忙|帮|给我|替我|现在|马上|立刻|快)+",
@@ -280,6 +304,322 @@ def load_or_create_token(path: Path = TOKEN_FILE) -> str:
     return tok
 
 
+_IMA_INDEX_TABLE: tuple[int, ...] = (
+    -1, -1, -1, -1, 2, 4, 6, 8,
+    -1, -1, -1, -1, 2, 4, 6, 8,
+)
+_IMA_STEP_TABLE: tuple[int, ...] = (
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+    19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+    130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+    337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+    876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+    5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+)
+
+
+def encode_ima_adpcm_frame(pcm16_le: bytes, state: list[int] | None = None) -> bytes:
+    """Encode 16-bit LE mono PCM into a self-synchronizing 4-bit IMA-ADPCM `JADP` frame (4:1 wire reduction)."""
+    n_samples = len(pcm16_le) // 2
+    if n_samples == 0:
+        return b""
+    st = state if state is not None else [0, 0]
+    pred = int(st[0])
+    idx = max(0, min(88, int(st[1])))
+    init_pred = max(-32768, min(32767, pred))
+    init_idx = idx
+    odd_flag = 1 if (n_samples & 1) else 0
+
+    samples = memoryview(pcm16_le).cast("h")
+    out = bytearray(8 + (n_samples + 1) // 2)
+    out[0:4] = b"JADP"
+    out[4:6] = int(init_pred).to_bytes(2, "little", signed=True)
+    out[6] = init_idx
+    out[7] = odd_flag
+
+    step_tbl = _IMA_STEP_TABLE
+    idx_tbl = _IMA_INDEX_TABLE
+    pos = 8
+    low_nibble = -1
+
+    for i in range(n_samples):
+        s = samples[i]
+        step = step_tbl[idx]
+        diff = s - pred
+        nib = 0
+        if diff < 0:
+            nib = 8
+            diff = -diff
+        vpdiff = step >> 3
+        if diff >= step:
+            nib |= 4
+            diff -= step
+            vpdiff += step
+        half = step >> 1
+        if diff >= half:
+            nib |= 2
+            diff -= half
+            vpdiff += half
+        if diff >= (step >> 2):
+            nib |= 1
+            vpdiff += step >> 2
+        if nib & 8:
+            pred -= vpdiff
+        else:
+            pred += vpdiff
+        if pred > 32767:
+            pred = 32767
+        elif pred < -32768:
+            pred = -32768
+        idx += idx_tbl[nib]
+        if idx < 0:
+            idx = 0
+        elif idx > 88:
+            idx = 88
+
+        if low_nibble < 0:
+            low_nibble = nib
+        else:
+            out[pos] = low_nibble | (nib << 4)
+            pos += 1
+            low_nibble = -1
+
+    if low_nibble >= 0:
+        out[pos] = low_nibble
+
+    st[0] = pred
+    st[1] = idx
+    return bytes(out)
+
+
+def split_batches_for_pipelined_tts(text: str) -> list[str]:
+    """Split arbitrary-length text into a snappy ~10..24-char Batch 0 plus <=74-char coalesced follow-up batches."""
+    cleaned = text.strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= 26:
+        return [cleaned]
+
+    # 1. Extract snappy first clause (8..26 chars) for fast ~1.2s TTFA
+    first_cut = 0
+    for i, ch in enumerate(cleaned[:32]):
+        if ch in "。！？!?…；;\n" and i + 1 >= 6:
+            if ch == "…" and i + 1 < len(cleaned) and cleaned[i + 1] == "…":
+                continue
+            first_cut = i + 1
+            break
+        if ch in "，,：:、" and i + 1 >= 10:
+            if ch == "," and i > 0 and cleaned[i - 1].isdigit():
+                continue
+            first_cut = i + 1
+            break
+    if first_cut == 0:
+        first_cut = min(22, len(cleaned))
+
+    batches: list[str] = [cleaned[:first_cut].strip()]
+    rest = cleaned[first_cut:].strip()
+    if not rest:
+        return [b for b in batches if b]
+
+    # 2. Split remainder at natural sentence/clause boundaries into <= 88-char batches so Edge never hits 3.2s stall
+    clauses: list[str] = []
+    buf = rest
+    while buf:
+        if len(buf) <= 74:
+            clauses.append(buf.strip())
+            break
+        # Only the next 88 characters are offered to the boundary finder, which bounds every batch.
+        cut = phrase_boundary(buf[:88], first_chunk=False)
+        if cut <= 0:
+            cut = 74
+        piece = buf[:cut].strip()
+        if piece:
+            clauses.append(piece)
+        buf = buf[cut:].strip()
+
+    cur = ""
+    for cl in clauses:
+        if not cur:
+            cur = cl
+        elif len(cur) + 1 + len(cl) <= 74:
+            cur = f"{cur} {cl}"
+        else:
+            batches.append(cur)
+            cur = cl
+    if cur:
+        batches.append(cur)
+    return [b for b in batches if b]
+
+
+_SENTENCE_END_CHARS = "。！？!?…"
+_CLAUSE_END_CHARS = "；;：:"
+_COMMA_CHARS = "，,、"
+PhoneClause = tuple[int, str, int, int]
+
+
+def _markdown_span_mask(text: str, *, max_open: int = 120) -> list[bool]:
+    """Mark every character that sits inside a Markdown span: a link, a bold run or a backtick run.
+
+    A span that has not closed yet may still be streaming, so it stays protected too, but never for more than
+    `max_open` characters: a stray bracket or a long code block must not block clause boundaries for the whole answer.
+    """
+    n = len(text)
+    mask = [False] * n
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "`":
+            j = i
+            while j < n and text[j] == "`":
+                j += 1
+            close = text.find(text[i:j], j)
+            end = n if close < 0 else close + (j - i)
+        elif text.startswith("**", i):
+            close = text.find("**", i + 2)
+            end = n if close < 0 else close + 2
+        elif ch == "[":
+            close = text.find("]", i + 1)
+            if close < 0 or not text.startswith("](", close):
+                # A checkbox or citation bracket is not a link: nothing after it needs protection.
+                end = i + 1
+            else:
+                paren = text.find(")", close + 2)
+                end = n if paren < 0 else paren + 1
+        else:
+            i += 1
+            continue
+        if end - i > max_open:
+            end = i + max_open
+        for k in range(i, end):
+            mask[k] = True
+        i = end
+    return mask
+
+
+def next_phone_clause_end(buf: str, *, first: bool, eof: bool) -> int:
+    """Length of the next raw-text clause to hand to the phone, or 0 while the buffer should keep growing.
+
+    The first clause is short so the first audio starts quickly; later clauses pack whole sentences within a bound
+    that keeps the on-phone synthesizer from stalling. No clause ever ends inside a Markdown span.
+    """
+    n = len(buf)
+    if n == 0:
+        return 0
+    mask = _markdown_span_mask(buf)
+    target = 26 if first else 82
+    hard = 34 if first else 88
+    pack = 8 if first else 24
+    sentence_ends: list[int] = []
+    clause_ends: list[int] = []
+    for i, ch in enumerate(buf):
+        pos = i + 1
+        if pos > hard:
+            break
+        if mask[i]:
+            continue
+        if ch in _SENTENCE_END_CHARS:
+            if pos >= (8 if first else 2):
+                sentence_ends.append(pos)
+        elif ch == "." and i > 0 and i + 1 < n and buf[i + 1].isspace() and not buf[i - 1].isdigit():
+            sentence_ends.append(pos)
+        elif ch == "\n":
+            # End of a heading, bullet or paragraph: a block boundary reads as naturally as a full stop.
+            if pos >= (6 if first else 4) and buf[i - 1] not in "\n ":
+                sentence_ends.append(pos)
+        elif ch in _CLAUSE_END_CHARS:
+            digit_pair = i > 0 and i + 1 < n and buf[i - 1].isdigit() and buf[i + 1].isdigit()
+            if pos >= (10 if first else 12) and not digit_pair:
+                clause_ends.append(pos)
+        elif ch in _COMMA_CHARS and not (ch == "," and i > 0 and buf[i - 1].isdigit()):
+            if pos >= (14 if first else 24):
+                clause_ends.append(pos)
+
+    sentence_in_target = [p for p in sentence_ends if p <= target]
+    if sentence_in_target and (first or sentence_in_target[-1] >= pack or n >= pack or eof):
+        return sentence_in_target[-1]
+    if n < target and not eof:
+        return 0
+    weak_in_target = [p for p in clause_ends if p <= target]
+    if weak_in_target:
+        return weak_in_target[-1]
+    if n < hard and not eof:
+        return 0
+    strong_in_hard = [p for p in sentence_ends if p <= hard]
+    if strong_in_hard:
+        return strong_in_hard[-1]
+    weak_in_hard = [p for p in clause_ends if p <= hard]
+    if weak_in_hard:
+        return weak_in_hard[-1]
+    if eof:
+        return n
+    # No punctuation at all: break on the last space outside a span, else at the cap (never inside a backtick run).
+    for i in range(hard - 1, pack - 1, -1):
+        if buf[i] == " " and not mask[i]:
+            return i
+    cut = hard
+    while 0 < cut < n and buf[cut - 1] == "`" and buf[cut] == "`":
+        cut -= 1
+    return cut
+
+
+class PhoneClauseStream:
+    """Cut a streaming answer into raw-text clauses, each tagged with its character range in the final answer.
+
+    Those ranges share their coordinate space with jarvisd `tts.clause` offsets and with the lens deck the phone
+    paginates from the same answer, which is what lets playback drive page flips.
+    """
+
+    def __init__(self) -> None:
+        self.pending = ""
+        self.offset = 0
+        self.index = 0
+
+    def feed(self, delta: str) -> list[PhoneClause]:
+        if self.index == 0 and self.offset == 0:
+            # The final answer is stripped, so leading whitespace of the stream is not part of its coordinate space.
+            self.pending = (self.pending + delta).lstrip()
+        else:
+            self.pending += delta
+        out: list[PhoneClause] = []
+        while self.pending:
+            cut = next_phone_clause_end(self.pending, first=self.index == 0, eof=False)
+            if cut <= 0:
+                break
+            out.append(self._take(cut))
+        return out
+
+    def flush(self, *, final: bool = True) -> list[PhoneClause]:
+        out: list[PhoneClause] = []
+        body = self.pending.rstrip()
+        while body:
+            cut = next_phone_clause_end(body, first=self.index == 0, eof=True)
+            if cut <= 0:
+                cut = len(body)
+            out.append(self._take(cut))
+            body = body[cut:]
+        if final:
+            self.pending = ""
+        return out
+
+    def _take(self, cut: int) -> PhoneClause:
+        piece = self.pending[:cut]
+        self.pending = self.pending[cut:]
+        start = self.offset
+        self.offset += cut
+        idx = self.index
+        self.index += 1
+        return (idx, piece, start, start + len(piece))
+
+
+def split_phone_clauses(text: str) -> list[PhoneClause]:
+    """Split a complete answer into `(index, raw clause, charStart, charEnd)` tuples for on-phone synthesis."""
+    stream = PhoneClauseStream()
+    return stream.feed(text) + stream.flush()
+
+
 class JarvisHubState:
     """Single source of truth for device connection, active voice turn, HUD, and camera requests."""
 
@@ -289,12 +629,15 @@ class JarvisHubState:
         token: str,
         speech: SpeechEngine | None = None,
         codex: CodexHub | None = None,
+        audio_cache_dir: Path | None = None,
     ) -> None:
         self.token = token
         self.speech = speech or SpeechEngine(load_models=True)
         self.codex = codex or CodexHub()
         self.bridge_ws: WebSocket | None = None
         self.ws_send_lock = asyncio.Lock()
+        # Created lazily on the first voice upload so constructing the hub never touches the user's disk.
+        self.audio_cache_dir: Path = Path(audio_cache_dir) if audio_cache_dir is not None else AUDIO_CACHE_DIR
 
         # Device hardware state reported by Android
         self.device: dict[str, Any] = {
@@ -310,6 +653,9 @@ class JarvisHubState:
             "phoneTailscaleIp": None,
             "model": "",
             "firmware": "",
+            # "phone_edge" = the phone synthesizes and plays answers; "codex_direct" = it owns the microphone too.
+            "ttsEngine": None,
+            "audioInput": None,
             "updatedAt": 0.0,
         }
 
@@ -335,10 +681,12 @@ class JarvisHubState:
         self.rollover_count: int = 0
 
         self.tts_cancel = Event()
-        self.tts_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="jarvis-tts")
+        self.tts_executor = ThreadPoolExecutor(max_workers=3, thread_name_prefix="jarvis-tts")
         self.active_tts_text: str = ""
         self.tts_done_turn_id: str = ""
         self.tts_done_event: asyncio.Event | None = None
+        self.tts_abort_event: asyncio.Event | None = None
+        self.phone_tts_done_base_timeout_sec: float = 20.0
         self.barge_turn: SpeechTurnSession | None = None
         self.barge_speaking_tid: str = ""
         self.active_turn_task: asyncio.Task | None = None
@@ -346,6 +694,10 @@ class JarvisHubState:
         self.latest_pushed_photo: dict[str, Any] | None = None
         self.visual_context_queue: list[dict[str, Any]] = []
         self.last_steered_capture_id: str = ""
+        # A phone may re-send the same finished utterance (WS failover, HTTP retry): each is answered exactly once.
+        self.voice_uploads_seen: deque[str] = deque(maxlen=64)
+        self.direct_turn_watchdog: asyncio.Task | None = None
+        self.direct_turn_watchdog_sec: float = DIRECT_TURN_WATCHDOG_SEC
 
         # Multi-page Display HUD state (persists across transient "正在听" prompts so voice "下一页" works hands-free!)
         self.hud_active: bool = False
@@ -355,6 +707,8 @@ class JarvisHubState:
         self.hud_page_index: int = 0
         self.hud_size_sp: int = 28
         self.hud_manual_override: bool = False
+        # Turn whose answer the current deck shows, so a phone-rendered deck can be addressed by navigation commands.
+        self.hud_turn_id: str = ""
         PHOTO_CACHE_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def _fresh_visual_queue(self, ttl_sec: float = 180.0) -> list[dict[str, Any]]:
@@ -440,6 +794,50 @@ class JarvisHubState:
             except Exception:
                 return False
 
+    def use_adpcm_wire(self) -> bool:
+        return str(self.device.get("ttsCodec") or "").lower() == "adpcm"
+
+    def phone_owns_tts(self) -> bool:
+        """The phone synthesizes, plays and lens-syncs answers itself: jarvisd sends text clauses, never audio bytes."""
+        return str(self.device.get("ttsEngine") or "") == "phone_edge"
+
+    def phone_owns_voice_input(self) -> bool:
+        """The phone opens, endpointes and encodes each voice turn itself: no microphone PCM ever reaches jarvisd."""
+        return str(self.device.get("audioInput") or "") == "codex_direct"
+
+    async def send_tts_pcm_buffered(
+        self,
+        pcm: bytes,
+        buf: bytearray,
+        adpcm_state: list[int],
+        *,
+        first_frame_sent: bool,
+        flush: bool = False,
+    ) -> bool:
+        """Coalesce outgoing 24kHz PCM16 into 120ms (first) / 240ms frames and compress 4:1 via JADP when supported."""
+        if pcm:
+            buf.extend(pcm)
+        if not buf:
+            return first_frame_sent
+        use_adpcm = self.use_adpcm_wire()
+        # First frame goes out after 120ms (5,760B) for crisp onset; subsequent frames coalesce 240ms (11,520B)
+        # to cut WebSocket packet overhead by 3x over 5G Tailscale DERP relays.
+        threshold = 5_760 if not first_frame_sent else (11_520 if use_adpcm else 7_680)
+        while len(buf) >= threshold or (flush and len(buf) > 0):
+            take = len(buf) if flush else min(len(buf), threshold)
+            # Keep sample alignment (2 bytes per int16 sample)
+            take -= take % 2
+            if take <= 0:
+                break
+            chunk = bytes(buf[:take])
+            del buf[:take]
+            wire = encode_ima_adpcm_frame(chunk, adpcm_state) if use_adpcm else chunk
+            if wire:
+                await self.send_bytes(wire)
+                first_frame_sent = True
+            threshold = 11_520 if use_adpcm else 7_680
+        return first_frame_sent
+
     async def push_hud(self, text: str, *, size_sp: int = 28, paged: bool = True) -> bool:
         self.hud_active = True
         self.hud_showing_deck = False
@@ -452,17 +850,41 @@ class JarvisHubState:
         size_sp: int = 28,
         page_index: int = 0,
         speaking: bool = False,
+        turn_id: str = "",
+        render: bool = True,
     ) -> dict[str, Any]:
-        """Paginate `text` for Display's 28sp waveguide and render `page_index` without clipping long answers."""
+        """Paginate `text` for Display's 28sp waveguide and render `page_index` without clipping long answers.
+
+        With `render=False` only the server-side deck is built: a phone that paginates this answer itself paints the
+        lens, while jarvisd keeps the pages that REST and MCP page navigation address.
+        """
         pages, offsets = paginate_for_hud(text)
         self.hud_pages = pages
         self.hud_page_offsets = offsets
         self.hud_size_sp = max(24, min(int(size_sp), 56))
         self.hud_page_index = max(0, min(int(page_index), len(pages) - 1))
+        self.hud_turn_id = str(turn_id or "")
         self.hud_active = True
         self.hud_showing_deck = True
+        if not render:
+            return {
+                "ok": True,
+                "active": self.hud_active,
+                "pageIndex": self.hud_page_index,
+                "pageCount": len(self.hud_pages),
+                "shown": "",
+            }
         rendered = format_hud_page(self.hud_pages, self.hud_page_index, speaking=speaking)
-        ok = await self.send_json("hud.show", text=rendered, sizeSp=self.hud_size_sp, paged=True)
+        ok = await self.send_json(
+            "hud.show",
+            text=rendered,
+            sizeSp=self.hud_size_sp,
+            paged=True,
+            pageIndex=self.hud_page_index,
+            pageCount=len(self.hud_pages),
+            turnId=self.hud_turn_id,
+            pageAction="show",
+        )
         return {
             "ok": ok,
             "active": self.hud_active,
@@ -470,6 +892,14 @@ class JarvisHubState:
             "pageCount": len(self.hud_pages),
             "shown": rendered,
         }
+
+    def adopt_hud_cursor(self, page_index: int, page_count: int = 0) -> None:
+        """Mirror a page flip the phone performed on a deck it paginated itself (no reply: the next sync carries it)."""
+        if self.hud_pages:
+            self.hud_page_index = max(0, min(int(page_index), len(self.hud_pages) - 1))
+        if page_count:
+            self.hud_active = True
+            self.hud_showing_deck = int(page_count) > 1
 
     async def navigate_hud_page(
         self,
@@ -488,6 +918,7 @@ class JarvisHubState:
             self.hud_pages = []
             self.hud_page_offsets = [0]
             self.hud_page_index = 0
+            self.hud_turn_id = ""
             ok = await self.send_json("hud.close")
             if sync_state:
                 await self.send_json("state.sync", state=self.snapshot())
@@ -524,7 +955,17 @@ class JarvisHubState:
         if manual:
             self.hud_manual_override = True
         rendered = format_hud_page(self.hud_pages, nxt, speaking=speaking)
-        ok = await self.send_json("hud.show", text=rendered, sizeSp=self.hud_size_sp, paged=True)
+        # `pageAction` + `turnId` let a phone that paginated this deck itself follow the cursor on its own pages.
+        ok = await self.send_json(
+            "hud.show",
+            text=rendered,
+            sizeSp=self.hud_size_sp,
+            paged=True,
+            pageIndex=nxt,
+            pageCount=total,
+            turnId=self.hud_turn_id,
+            pageAction=act,
+        )
         if sync_state:
             await self.send_json("state.sync", state=self.snapshot())
         return {
@@ -578,7 +1019,15 @@ class JarvisHubState:
         ready_ev = asyncio.Event()
         self.mic_ready_event = ready_ev
 
-        mic_payload: dict[str, Any] = {"turnId": self.turn_id, "source": source}
+        mic_payload: dict[str, Any] = {
+            "turnId": self.turn_id,
+            "source": source,
+            # Turn parameters for a phone that opens and endpointes the microphone itself; older bridges ignore them.
+            "handsFree": hands_free,
+            "autoEndpoint": auto_endpoint,
+            "noSpeechTimeoutSec": no_speech_timeout_sec,
+            "promptHud": prompt_hud,
+        }
         if earcon:
             mic_payload["earcon"] = earcon
         sent = await self.send_json("mic.start", **mic_payload)
@@ -588,10 +1037,13 @@ class JarvisHubState:
             self.last_error = "PHONE_OFFLINE"
             return {**self.snapshot(), "ok": False, "error": "PHONE_OFFLINE"}
 
+        if self.phone_owns_voice_input():
+            self._arm_direct_turn_watchdog(self.turn_id)
         try:
             await asyncio.wait_for(ready_ev.wait(), timeout=wait_ready_sec)
         except TimeoutError:
             await self.send_json("mic.cancel", turnId=self.turn_id)
+            self._release_direct_turn_watchdog()
             self.phase = "idle"
             self.speech_turn = None
             self.last_error = "MIC_TIMEOUT"
@@ -599,10 +1051,17 @@ class JarvisHubState:
 
         if self.mic_error:
             err = self.mic_error
+            self._release_direct_turn_watchdog()
             self.phase = "idle"
             self.speech_turn = None
             self.last_error = err
             return {**self.snapshot(), "ok": False, "error": err}
+
+        self.last_hud_push = time.monotonic()
+        if self.phone_owns_voice_input():
+            # The phone draws its own live "正在听" prompt straight from real microphone frames, so jarvisd never
+            # paints a listening prompt for this turn.
+            return self.snapshot()
 
         qn = self.queued_visual_frame_count()
         if prompt_hud:
@@ -611,7 +1070,6 @@ class JarvisHubState:
             await self.push_hud(f"● 正在听 00:00 · 📎{qn}帧\n画面已就绪，请直接说话…")
         else:
             await self.push_hud("● 正在听 00:00\n请直接说话…")
-        self.last_hud_push = time.monotonic()
         return self.snapshot()
 
     async def prepare_hardware_wake_turn(
@@ -647,6 +1105,8 @@ class JarvisHubState:
         self.rollover_count = 0
         self.speech_turn = self.speech.new_turn()
         self.mic_ready_event = None
+        if self.phone_owns_voice_input():
+            self._arm_direct_turn_watchdog(clean_tid)
         res = self.snapshot()
         await self.send_json("state.sync", state=res)
         return res
@@ -777,6 +1237,12 @@ class JarvisHubState:
         turn_session = self.speech_turn
         self.speech_turn = None
         self.turn_auto_endpoint = False
+        if self.phone_owns_voice_input():
+            # The phone holds the utterance: `mic.stop` makes it encode and upload the turn, and `mic.audio` resumes
+            # the flow from there. Nothing can be finalized on this side because no PCM ever arrived.
+            await self.send_json("mic.stop", turnId=tid)
+            return self.snapshot()
+
         self.phase = "thinking"
         t_stop = time.monotonic()
         await self.send_json("mic.stop", turnId=tid)
@@ -806,21 +1272,177 @@ class JarvisHubState:
         self.speech_turn = None
         if self.phase in ("starting", "recording"):
             self.phase = "idle"
+            self._release_direct_turn_watchdog()
             await self.send_json("mic.cancel", turnId=tid)
+            if self.phone_owns_voice_input():
+                # The phone shows its own short "已取消" notice once it has dropped the capture.
+                return self.snapshot()
             await self.push_hud("○ 已取消本轮收音")
         elif self.phase in ("thinking", "speaking"):
             await self.interrupt_current()
         return self.snapshot()
+
+    async def register_local_voice_turn(
+        self,
+        turn_id: str,
+        *,
+        source: str = "glasses",
+        hands_free: bool = True,
+        auto_endpoint: bool = True,
+        barge: bool = False,
+    ) -> dict[str, Any]:
+        """Track a voice turn the phone opened itself: jarvisd only learns when the mic is live and when audio lands."""
+        clean_tid = turn_id if _VOICE_TURN_ID_RE.match(turn_id) else secrets.token_hex(4)
+        self.awaiting_followup_for_turn = ""
+        if self.phase in ("speaking", "thinking"):
+            await self.interrupt_current()
+        elif self.phase in ("starting", "recording") and self.turn_id != clean_tid:
+            # A local turn that was never finished (or a stale server-driven one) is dropped without a round trip.
+            self.speech_turn = None
+            if not self.phone_owns_voice_input():
+                await self.send_json("mic.cancel", turnId=self.turn_id)
+        self.turn_id = clean_tid
+        self.turn_source = source if source in ("glasses", "phone") else "glasses"
+        self.turn_hands_free = hands_free
+        self.turn_auto_endpoint = auto_endpoint
+        self.turn_no_speech_timeout = 7.5
+        self.turn_custom_wake_phrase = str(self.device.get("customWakePhrase") or "")
+        self.auto_endpoint_triggered = False
+        self.last_error = ""
+        self.mic_error = ""
+        self.rollover_count = 0
+        self.speech_turn = self.speech.new_turn()
+        self.mic_ready_event = None
+        # A promoted barge-in reuses a microphone that is already live; otherwise `mic.started` confirms the first frame.
+        self.phase = "recording" if barge else "starting"
+        self.last_hud_push = time.monotonic()
+        self._arm_direct_turn_watchdog(clean_tid)
+        res = self.snapshot()
+        await self.send_json("state.sync", state=res)
+        return res
+
+    def _arm_direct_turn_watchdog(self, turn_id: str) -> None:
+        """No PCM flows for a phone-owned turn, so a phone that vanishes mid-turn is only noticed by this timer."""
+        if self.direct_turn_watchdog is not None and not self.direct_turn_watchdog.done():
+            self.direct_turn_watchdog.cancel()
+        self.direct_turn_watchdog = asyncio.create_task(self._direct_turn_watchdog(turn_id))
+
+    def _release_direct_turn_watchdog(self) -> None:
+        task, self.direct_turn_watchdog = self.direct_turn_watchdog, None
+        if task is not None and not task.done():
+            task.cancel()
+
+    async def _direct_turn_watchdog(self, turn_id: str) -> None:
+        await asyncio.sleep(max(0.0, self.direct_turn_watchdog_sec))
+        if self.turn_id != turn_id or self.phase not in ("starting", "recording"):
+            return
+        self.speech_turn = None
+        self.phase = "idle"
+        self.last_error = "MIC_TIMEOUT"
+        await self.send_json("mic.cancel", turnId=turn_id)
+        await self.send_json("state.sync", state=self.snapshot())
+
+    def _save_voice_utterance(self, audio: bytes, fmt: str) -> Path:
+        """Persist one uploaded utterance for the Codex turn and keep only the newest files on disk."""
+        self.audio_cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with contextlib.suppress(OSError):
+            os.chmod(self.audio_cache_dir, 0o700)
+        saved = self.audio_cache_dir / f"utt_{int(time.time() * 1000)}_{secrets.token_hex(4)}.{fmt}"
+        # Created owner-only from the first byte: the file is a recording of the user's voice.
+        fd = os.open(saved, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(audio)
+        entries: list[tuple[float, str, Path]] = []
+        for p in self.audio_cache_dir.glob("utt_*"):
+            if p.suffix not in (".m4a", ".wav"):
+                continue
+            with contextlib.suppress(OSError):
+                entries.append((p.stat().st_mtime, p.name, p))
+        entries.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        for _, _, stale in entries[MAX_CACHED_VOICE_FILES:]:
+            with contextlib.suppress(OSError):
+                stale.unlink()
+        return saved
+
+    async def submit_audio_utterance(
+        self,
+        audio_b64: str,
+        *,
+        turn_id: str = "",
+        fmt: str = "",
+        duration_ms: int = 0,
+        hands_free: bool = True,
+        speak: bool = True,
+        push_hud: bool = False,
+        profile_note: str = "",
+    ) -> dict[str, Any]:
+        """Hand one finished, phone-encoded utterance straight to Codex as a local audio input (no ASR on the Mac)."""
+        tid = turn_id if _VOICE_TURN_ID_RE.match(turn_id) else secrets.token_hex(4)
+        if tid in self.voice_uploads_seen:
+            return {**self.snapshot(), "ok": True, "duplicate": True}
+        try:
+            audio = base64.b64decode(audio_b64, validate=False) if audio_b64 else b""
+        except Exception:
+            audio = b""
+        ext = {"m4a": "m4a", "wav": "wav"}.get(str(fmt or "").strip().lower(), "")
+        if not audio:
+            return {**self.snapshot(), "ok": False, "error": "EMPTY_AUDIO"}
+        if len(audio) > MAX_VOICE_UPLOAD_BYTES:
+            return {**self.snapshot(), "ok": False, "error": "AUDIO_TOO_LARGE"}
+        looks_valid = (ext == "m4a" and audio[4:8] == b"ftyp") or (
+            ext == "wav" and audio[:4] == b"RIFF" and audio[8:12] == b"WAVE"
+        )
+        if not looks_valid:
+            return {**self.snapshot(), "ok": False, "error": "UNSUPPORTED_AUDIO"}
+        self.voice_uploads_seen.append(tid)
+
+        saved = await asyncio.to_thread(self._save_voice_utterance, audio, ext)
+        dur_sec = max(0, min(int(duration_ms or 0), 600_000)) / 1000.0
+        display_label = f"语音指令 ({dur_sec:.1f}s)" if dur_sec > 0 else VOICE_TURN_LABEL
+
+        if self.phase in ("starting", "recording"):
+            self.speech_turn = None
+            self.turn_auto_endpoint = False
+        elif self.phase in ("thinking", "speaking"):
+            await self.interrupt_current()
+        self._release_direct_turn_watchdog()
+
+        self.turn_id = tid
+        self.turn_source = "voice"
+        self.turn_hands_free = hands_free
+        self.turn_auto_endpoint = False
+        self.phase = "thinking"
+        self.last_transcript = display_label
+        self.last_error = ""
+        self.streaming_answer = ""
+        self.active_activity = ""
+        self.active_turn_task = asyncio.create_task(
+            self._run_codex_and_speak(
+                tid,
+                display_label,
+                hands_free=hands_free,
+                speak_tts=speak,
+                push_to_hud=push_hud,
+                user_profile_note=profile_note,
+                local_audio_path=str(saved),
+            )
+        )
+        res = self.snapshot()
+        await self.send_json("state.sync", state=res)
+        return res
 
     async def interrupt_current(self) -> dict[str, Any]:
         self.awaiting_followup_for_turn = ""
         self.barge_turn = None
         self.barge_speaking_tid = ""
         self.tts_cancel.set()
+        if self.tts_abort_event is not None:
+            self.tts_abort_event.set()
         await self.send_json("tts.interrupt")
         await self.codex.interrupt_master()
         task, self.active_turn_task = self.active_turn_task, None
-        if task is not None and not task.done():
+        current_task = asyncio.current_task()
+        if task is not None and task is not current_task and not task.done():
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
@@ -836,9 +1458,26 @@ class JarvisHubState:
         push_hud: bool = False,
         snap_photo: bool = False,
         profile_note: str = "",
+        uploaded_images: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Directly trigger a Jarvis Master Thread turn from manual text input on the phone App."""
+        """Directly trigger a Jarvis Master Thread turn from manual text/image input on the phone App."""
+        valid_uploads: list[dict[str, Any]] = []
+        for item in (uploaded_images or [])[:4]:
+            if not isinstance(item, dict):
+                continue
+            b64 = str(item.get("jpegBase64") or "").strip()
+            if not b64:
+                continue
+            try:
+                raw = base64.b64decode(b64, validate=False)
+                if len(raw) >= 64:
+                    valid_uploads.append({"jpegBase64": b64})
+            except Exception:
+                continue
+
         clean = text.strip()
+        if not clean and (valid_uploads or snap_photo):
+            clean = "请结合附图帮我分析。"
         if not clean:
             return {**self.snapshot(), "ok": False, "error": "EMPTY_TEXT", "message": "请输入对话内容"}
 
@@ -860,7 +1499,7 @@ class JarvisHubState:
         self.last_error = ""
         t_now = time.monotonic()
 
-        fast_cmd = None if snap_photo else classify_fast_hardware_command(clean)
+        fast_cmd = None if (snap_photo or valid_uploads) else classify_fast_hardware_command(clean)
         if fast_cmd is not None and (fast_cmd == "battery" or self.bridge_ws is not None):
             self.active_turn_task = asyncio.create_task(
                 self._run_fast_hardware_turn(
@@ -888,6 +1527,7 @@ class JarvisHubState:
                     push_to_hud=push_hud,
                     force_snap_photo=snap_photo,
                     user_profile_note=profile_note,
+                    uploaded_images=valid_uploads,
                 )
             )
         res = self.snapshot()
@@ -903,45 +1543,225 @@ class JarvisHubState:
             return await self.start_recording(source=source)
         return await self.start_recording(source=source)
 
-    async def _speak_direct(self, turn_id: str, sentence: str) -> int:
-        """Synthesize and stream a single short reply immediately, returning time-to-first-audio in ms."""
+    async def _speak_direct(self, turn_id: str, sentence: str, *, voice_id: str | None = None) -> int:
+        """Synthesize and stream short or multi-sentence text using fast-start clause splitting + parallel prefetch."""
+        if self.phone_owns_tts():
+            return await self._speak_as_phone_clauses(turn_id, sentence, voice_id=voice_id)
+        batches = split_batches_for_pipelined_tts(sentence)
+        if not batches:
+            return -1
         self.tts_cancel = Event()
         self.active_tts_text = sentence
         t0 = time.monotonic()
         first_audio_ms = -1
         started_audio = False
+        wire_buf = bytearray()
+        adpcm_state = [0, 0]
+        first_wire_sent = False
         loop = asyncio.get_running_loop()
-        chunk_q: asyncio.Queue[bytes | None] = asyncio.Queue()
 
-        def emit(pcm: bytes) -> None:
-            loop.call_soon_threadsafe(chunk_q.put_nowait, pcm)
+        # Launch Batch 0 immediately and prefetch subsequent <=74-char batches concurrently on tts_executor
+        jobs: list[tuple[asyncio.Queue[bytes | None], asyncio.Future[Any]]] = []
+        for batch_text in batches:
+            q: asyncio.Queue[bytes | None] = asyncio.Queue()
 
-        def synth() -> None:
-            try:
-                self.speech.synthesize_stream(sentence, emit, self.tts_cancel)
-            finally:
-                loop.call_soon_threadsafe(chunk_q.put_nowait, None)
+            def synth(s: str = batch_text, cq: asyncio.Queue[bytes | None] = q) -> None:
+                try:
+                    self.speech.synthesize_stream(
+                        s,
+                        lambda b: loop.call_soon_threadsafe(cq.put_nowait, b),
+                        self.tts_cancel,
+                        voice_id=voice_id,
+                    )
+                finally:
+                    loop.call_soon_threadsafe(cq.put_nowait, None)
 
-        fut = loop.run_in_executor(self.tts_executor, synth)
+            fut = loop.run_in_executor(self.tts_executor, synth)
+            jobs.append((q, fut))
+
         try:
-            while True:
-                pcm = await chunk_q.get()
-                if pcm is None:
-                    break
+            for q, fut in jobs:
+                while not self.tts_cancel.is_set():
+                    pcm = await q.get()
+                    if pcm is None:
+                        break
+                    if self.tts_cancel.is_set():
+                        break
+                    if not started_audio:
+                        started_audio = True
+                        first_audio_ms = int((time.monotonic() - t0) * 1000)
+                        if self.turn_id == turn_id:
+                            self.phase = "speaking"
+                        await self.send_json("tts.start", turnId=turn_id, sampleRate=24000)
+                    first_wire_sent = await self.send_tts_pcm_buffered(
+                        pcm,
+                        wire_buf,
+                        adpcm_state,
+                        first_frame_sent=first_wire_sent,
+                        flush=False,
+                    )
+                await fut
                 if self.tts_cancel.is_set():
                     break
-                if not started_audio:
-                    started_audio = True
-                    first_audio_ms = int((time.monotonic() - t0) * 1000)
-                    if self.turn_id == turn_id:
-                        self.phase = "speaking"
-                    await self.send_json("tts.start", turnId=turn_id, sampleRate=24000)
-                await self.send_bytes(pcm)
-            await fut
+            if started_audio and not self.tts_cancel.is_set() and wire_buf:
+                await self.send_tts_pcm_buffered(
+                    b"",
+                    wire_buf,
+                    adpcm_state,
+                    first_frame_sent=first_wire_sent,
+                    flush=True,
+                )
         finally:
+            for _, fut in jobs:
+                if not fut.done():
+                    fut.cancel()
             if started_audio and not self.tts_cancel.is_set():
                 await self.send_json("tts.end", turnId=turn_id)
         return first_audio_ms
+
+    async def _speak_as_phone_clauses(
+        self,
+        turn_id: str,
+        text: str,
+        *,
+        voice_id: str | None = None,
+        push_hud: bool = False,
+    ) -> int:
+        """Stream `text` as plain clauses for the phone to synthesize and play; zero audio bytes cross the tunnel.
+
+        Returns the time until the phone acknowledged the turn, or -1 when there was nothing to say.
+        """
+        clauses = split_phone_clauses(text)
+        if not clauses:
+            return -1
+        self.tts_cancel = Event()
+        self.active_tts_text = text
+        done_ev = asyncio.Event()
+        previous_done = (self.tts_done_turn_id, self.tts_done_event)
+        self.tts_done_turn_id, self.tts_done_event = turn_id, done_ev
+        t0 = time.monotonic()
+        try:
+            if self.turn_id == turn_id and self.phase != "speaking":
+                self.phase = "speaking"
+                await self.send_json("state.sync", state=self.snapshot())
+            await self.send_json(
+                "tts.start",
+                turnId=turn_id,
+                mode="phone",
+                voiceId=voice_id or self.speech.voice_spec.id,
+                ttsMode=self.speech.tts_mode,
+                pushHud=push_hud,
+            )
+            for idx, piece, char_start, char_end in clauses:
+                if self.tts_cancel.is_set():
+                    break
+                await self.send_json(
+                    "tts.clause",
+                    turnId=turn_id,
+                    index=idx,
+                    text=piece,
+                    charStart=char_start,
+                    charEnd=char_end,
+                )
+            if self.tts_cancel.is_set():
+                return -1
+            await self.send_json("tts.end", turnId=turn_id, mode="phone")
+            await self._await_phone_tts_done(done_ev, count_speakable_chars(text))
+            return int((time.monotonic() - t0) * 1000)
+        finally:
+            if self.tts_done_event is done_ev:
+                if previous_done[0] and previous_done[0] == self.turn_id:
+                    self.tts_done_turn_id, self.tts_done_event = previous_done
+                else:
+                    self.tts_done_turn_id, self.tts_done_event = "", None
+
+    async def _await_phone_tts_done(self, done_ev: asyncio.Event, spoken_chars: int) -> bool:
+        """Wait for the phone (it owns the speaker) to report the end of playback, bounded by the text length."""
+        if self.bridge_ws is None or self.tts_cancel.is_set():
+            return False
+        if done_ev.is_set():
+            return True
+        budget = min(900.0, max(0.05, self.phone_tts_done_base_timeout_sec + max(0, spoken_chars) * 0.30))
+        abort_ev = asyncio.Event()
+        prev_abort = self.tts_abort_event
+        self.tts_abort_event = abort_ev
+        if self.tts_cancel.is_set() or self.bridge_ws is None:
+            self.tts_abort_event = prev_abort
+            return False
+        done_task = asyncio.create_task(done_ev.wait())
+        abort_task = asyncio.create_task(abort_ev.wait())
+        try:
+            finished, _ = await asyncio.wait(
+                {done_task, abort_task},
+                timeout=budget,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            return done_task in finished and done_ev.is_set() and not self.tts_cancel.is_set()
+        finally:
+            for wt in (done_task, abort_task):
+                if not wt.done():
+                    wt.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await wt
+            if self.tts_abort_event is abort_ev:
+                self.tts_abort_event = prev_abort
+
+    async def speak_standalone(
+        self,
+        text: str,
+        *,
+        turn_prefix: str = "replay",
+        voice_id: str | None = None,
+    ) -> int:
+        """Speak standalone text (bubble replay, voice audition, or MCP glasses_speak) with full phase & state.sync lifecycle."""
+        clean = text.strip()
+        if not clean or self.bridge_ws is None:
+            return -1
+
+        active_task = self.active_turn_task
+        current_task = asyncio.current_task()
+        in_codex_thinking = (
+            self.phase == "thinking"
+            and active_task is not None
+            and active_task is not current_task
+            and not active_task.done()
+        )
+        tid = f"{turn_prefix}-{secrets.token_hex(3)}"
+        if in_codex_thinking:
+            owner_tid = self.turn_id
+            self.phase = "speaking"
+            await self.send_json("state.sync", state=self.snapshot())
+            try:
+                return await self._speak_direct(tid, clean, voice_id=voice_id)
+            finally:
+                if self.turn_id == owner_tid and not self.tts_cancel.is_set() and self.phase == "speaking":
+                    self.phase = "thinking"
+                    await self.send_json("state.sync", state=self.snapshot())
+
+        self.awaiting_followup_for_turn = ""
+        if self.phase in ("starting", "recording"):
+            await self.cancel_recording()
+        elif self.phase in ("speaking", "thinking"):
+            await self.interrupt_current()
+
+        self.turn_id = tid
+        self.phase = "speaking"
+        self.active_turn_task = current_task
+        await self.send_json("state.sync", state=self.snapshot())
+        try:
+            return await self._speak_direct(tid, clean, voice_id=voice_id)
+        except asyncio.CancelledError:
+            self.tts_cancel.set()
+            if self.tts_abort_event is not None:
+                self.tts_abort_event.set()
+            raise
+        finally:
+            if self.active_turn_task is current_task:
+                self.active_turn_task = None
+            if self.turn_id == tid:
+                if self.phase == "speaking":
+                    self.phase = "idle"
+                await self.send_json("state.sync", state=self.snapshot())
 
     async def _speak_ack_while_capturing(self, turn_id: str, cue: str = "好，我看一下。") -> None:
         """Play a brief ~0.8s acknowledgement over A2DP concurrently while a 12MP HD photo imports, restoring `thinking` afterwards."""
@@ -952,6 +1772,9 @@ class JarvisHubState:
             await self._speak_direct(ack_tid, cue)
         if self.turn_id == turn_id and not self.tts_cancel.is_set():
             self.phase = "thinking"
+            if self.phone_owns_tts():
+                # The phone played the cue under its own turn id and is now idle locally: bring it back to `thinking`.
+                await self.send_json("state.sync", state=self.snapshot())
 
     async def _snap_and_cache_photo(self, high_res: bool = False, *, for_ai_context: bool = True) -> dict[str, Any]:
         res = await self.call_bridge_rpc(
@@ -1216,6 +2039,8 @@ class JarvisHubState:
         push_to_hud: bool = True,
         force_snap_photo: bool = False,
         user_profile_note: str = "",
+        uploaded_images: list[dict[str, Any]] | None = None,
+        local_audio_path: str | None = None,
     ) -> None:
         t0 = t_stop or time.monotonic()
         self.tts_cancel = Event()
@@ -1227,7 +2052,61 @@ class JarvisHubState:
         first_delta_ms = -1
         first_tts_ms = -1
         local_image_paths: list[str] = []
-        prompt_for_codex = transcript
+        # A phone-owned voice turn has no transcript: the utterance itself rides along as a local audio attachment.
+        prompt_for_codex = VOICE_DIRECT_NOTE if local_audio_path else transcript
+        # With `ttsEngine = phone_edge` the answer leaves as plain text clauses and the phone does the synthesizing.
+        phone_stream = PhoneClauseStream() if (speak_tts and self.phone_owns_tts()) else None
+        phone_started = False
+
+        async def emit_phone_clause(idx: int, piece: str, char_start: int, char_end: int) -> None:
+            nonlocal phone_started, first_tts_ms
+            if self.tts_cancel.is_set():
+                return
+            if not phone_started:
+                phone_started = True
+                first_tts_ms = int((time.monotonic() - t_codex) * 1000)
+                if self.turn_id == turn_id:
+                    self.phase = "speaking"
+                    await self.send_json("state.sync", state=self.snapshot())
+                await self.send_json(
+                    "tts.start",
+                    turnId=turn_id,
+                    mode="phone",
+                    voiceId=self.speech.voice_spec.id,
+                    ttsMode=self.speech.tts_mode,
+                    pushHud=push_to_hud,
+                )
+            self.active_tts_text += " " + piece
+            await self.send_json(
+                "tts.clause",
+                turnId=turn_id,
+                index=idx,
+                text=piece,
+                charStart=char_start,
+                charEnd=char_end,
+            )
+
+        # Direct phone gallery / screenshot uploads attached from the phone chat composer
+        if uploaded_images:
+            uploaded_paths: list[str] = []
+            for idx, item in enumerate(uploaded_images[:4]):
+                b64 = str(item.get("jpegBase64") or "").strip()
+                if not b64:
+                    continue
+                with contextlib.suppress(Exception):
+                    persisted = self._persist_photo_result(
+                        {"jpegBase64": b64, "captureId": f"phone_{turn_id}_{idx}"},
+                        default_suffix="upload",
+                    )
+                    sp = str(persisted.get("savedPath") or "")
+                    if sp and sp not in local_image_paths:
+                        local_image_paths.append(sp)
+                        uploaded_paths.append(sp)
+            if uploaded_paths:
+                prompt_for_codex = (
+                    f"{prompt_for_codex}\n\n"
+                    f"[系统已接收用户在手机端直接附上的 {len(uploaded_paths)} 张图片/屏幕截图。请直接结合附图回答用户。]"
+                )
 
         # Optional explicit 1-tap camera snap requested right from the phone chat composer
         if force_snap_photo and self.bridge_ws is not None:
@@ -1241,7 +2120,7 @@ class JarvisHubState:
                     local_image_paths.append(str(snap["savedPath"]))
                     cid = snap.get("captureId", "")
                     prompt_for_codex = (
-                        f"{transcript}\n\n"
+                        f"{prompt_for_codex}\n\n"
                         f"[系统自动抓拍已完成：当前视角高清照片已直接附在本消息中（captureId={cid}）。"
                         "请直接根据所附图片回答用户，不要再次调用 glasses_take_photo。]"
                     )
@@ -1286,7 +2165,7 @@ class JarvisHubState:
                         local_image_paths.append(sp)
             if local_image_paths:
                 prompt_for_codex = (
-                    f"{transcript}\n\n"
+                    f"{prompt_for_codex}\n\n"
                     f"[用户在对话过程中通过手环/眼镜纯后台异步拍摄并附上了 {len(local_image_paths)} 帧第一视角高清画面"
                     f"（包含：{'、'.join(desc_parts)}；captureIds={','.join(cids)}）。"
                     "请直接结合所附画面回答，无需再次调用拍照工具；仅当需要 1200 万像素超清原图辨认极小文字时才调用 glasses_get_hd_photo。]"
@@ -1306,7 +2185,17 @@ class JarvisHubState:
             and (time.time() - float(pushed.get("receivedAt", 0.0))) <= 45.0
             and Path(str(pushed.get("savedPath", ""))).is_file()
         )
-        if not local_image_paths and self.bridge_ws is not None and needs_latest_photo_attach(transcript):
+        if local_audio_path and not local_image_paths and fresh_button_shot and pushed_is_hd_enough and pushed is not None:
+            # No transcript means no photo-related wording to detect. A physical shutter pressed moments ago is an
+            # unambiguous "look at this", so that photo is attached; a Bluetooth thumbnail is never good enough.
+            local_image_paths.append(str(pushed["savedPath"]))
+            cid = pushed.get("captureId", "")
+            prompt_for_codex = (
+                f"{VOICE_DIRECT_NOTE}\n\n"
+                f"[系统已秒级命中你刚按眼镜实体快门同步过来的高清照片并附在本消息中（captureId={cid}）。"
+                "请结合语音指令直接根据附图回答；仅当图中极小文字看不清需要 1200 万像素原图时，才调用 glasses_get_hd_photo。]"
+            )
+        elif not local_audio_path and not local_image_paths and self.bridge_ws is not None and needs_latest_photo_attach(transcript):
             t_snap = time.monotonic()
             want_hd = needs_hd_photo_detail(transcript)
             if fresh_button_shot and pushed is not None and pushed_is_hd_enough and not want_hd:
@@ -1341,7 +2230,7 @@ class JarvisHubState:
                             f"[系统已自动读取手机/眼镜最近一张{'高清原图' if need_pull_hd else '照片'}并附在本消息中（source={src_mode}, captureId={cid}）。"
                             "请直接基于附图回答；仅当需要更高分辨率辨认极小字时再调用 glasses_get_latest_photo(high_res=True) 或 glasses_get_hd_photo。]"
                         )
-        elif not local_image_paths and self.bridge_ws is not None and needs_visual_precapture(transcript):
+        elif not local_audio_path and not local_image_paths and self.bridge_ws is not None and needs_visual_precapture(transcript):
             want_hd = needs_hd_photo_detail(transcript)
             if fresh_button_shot and pushed is not None and pushed_is_hd_enough and not _EXPLICIT_RESNAP_RE.search(transcript):
                 local_image_paths.append(str(pushed["savedPath"]))
@@ -1387,6 +2276,8 @@ class JarvisHubState:
             transcript=transcript,
             images=attached_images,
             speak=speak_tts,
+            # Tells the phone whether this answer is destined for the lens deck it may render itself.
+            pushHud=push_to_hud,
         )
 
         t_codex = time.monotonic()
@@ -1461,10 +2352,9 @@ class JarvisHubState:
 
                         parts = [first_piece]
                         char_len = len(first_piece)
-                        # Batch 0 stays compact (~12..38 chars) with 0ms wait for instant TTFA;
-                        # Subsequent batches coalesce queued sentences up to ~165 chars so already-generated answers
-                        # synthesize smoothly in 1-2 rich batches with ZERO inter-sentence stalls!
-                        max_batch_chars = 38 if batch_idx == 0 else 165
+                        # Batch 0 stays compact (~10..26 chars) with 0ms wait for instant TTFA;
+                        # Subsequent batches coalesce up to ~96 chars so a five-line answer needs three synthesis jobs.
+                        max_batch_chars = 26 if batch_idx == 0 else 96
 
                         def drain_ready() -> None:
                             nonlocal char_len, carry, eof
@@ -1527,6 +2417,9 @@ class JarvisHubState:
 
             producer_task = asyncio.create_task(prefetch_producer())
             follower_task = asyncio.create_task(hud_voice_follower())
+            wire_buf = bytearray()
+            adpcm_state = [0, 0]
+            first_wire_sent = False
             try:
                 while not self.tts_cancel.is_set():
                     item = await job_q.get()
@@ -1561,11 +2454,25 @@ class JarvisHubState:
                         else:
                             seg_entry[1] = total_audio_sec
                             seg_entry[3] = est_c_end
-                        await self.send_bytes(pcm)
+                        first_wire_sent = await self.send_tts_pcm_buffered(
+                            pcm,
+                            wire_buf,
+                            adpcm_state,
+                            first_frame_sent=first_wire_sent,
+                            flush=False,
+                        )
                     if seg_entry is not None:
                         seg_entry[1] = max(seg_entry[0] + 0.02, total_audio_sec)
                         seg_entry[3] = float(c_end)
                     await fut
+                if started_audio and not self.tts_cancel.is_set() and wire_buf:
+                    await self.send_tts_pcm_buffered(
+                        b"",
+                        wire_buf,
+                        adpcm_state,
+                        first_frame_sent=first_wire_sent,
+                        flush=True,
+                    )
             finally:
                 if not producer_task.done():
                     producer_task.cancel()
@@ -1587,22 +2494,25 @@ class JarvisHubState:
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await follower_task
 
-        speaker_task = asyncio.create_task(tts_worker()) if speak_tts else None
+        speaker_task = asyncio.create_task(tts_worker()) if (speak_tts and phone_stream is None) else None
         try:
             emitted_first_phrase = False
             last_delta_push = 0.0
+            unpushed_delta = False
             last_hud_stream_push = 0.0
 
             async def on_delta(delta: str) -> None:
-                nonlocal pending_buf, first_delta_ms, emitted_first_phrase, last_delta_push, last_hud_stream_push
+                nonlocal pending_buf, first_delta_ms, emitted_first_phrase, last_delta_push, unpushed_delta, last_hud_stream_push
                 if first_delta_ms < 0:
                     first_delta_ms = int((time.monotonic() - t_codex) * 1000)
                 self.streaming_answer += delta
+                unpushed_delta = True
                 now_m = time.monotonic()
                 if now_m - last_delta_push >= 0.12:
                     last_delta_push = now_m
+                    unpushed_delta = False
                     await self.send_json("chat.delta", turnId=turn_id, text=self.streaming_answer)
-                if push_to_hud and self.turn_id == turn_id and len(self.streaming_answer.strip()) >= 16:
+                if push_to_hud and phone_stream is None and self.turn_id == turn_id and len(self.streaming_answer.strip()) >= 16:
                     if now_m - last_hud_stream_push >= 0.90:
                         last_hud_stream_push = now_m
                         pages_now, offsets_now = paginate_for_hud(self.streaming_answer)
@@ -1619,6 +2529,12 @@ class JarvisHubState:
                             self.hud_active = True
                 if not speak_tts:
                     return
+                if phone_stream is not None:
+                    # Phone-edge TTS: forward raw answer slices with their offsets; the phone synthesizes them and
+                    # flips lens pages from its own playback position, so jarvisd never paints this deck.
+                    for clause_idx, piece, char_start, char_end in phone_stream.feed(delta):
+                        await emit_phone_clause(clause_idx, piece, char_start, char_end)
+                    return
                 pending_buf += delta
                 while pending_buf:
                     cut = phrase_boundary(pending_buf, first_chunk=not emitted_first_phrase)
@@ -1631,39 +2547,71 @@ class JarvisHubState:
                         await phrase_queue.put(piece)
 
             async def on_activity(label: str) -> None:
+                nonlocal pending_buf, emitted_first_phrase, last_delta_push, unpushed_delta
                 self.active_activity = label
+                if unpushed_delta and self.streaming_answer:
+                    last_delta_push = time.monotonic()
+                    unpushed_delta = False
+                    await self.send_json("chat.delta", turnId=turn_id, text=self.streaming_answer)
+                if speak_tts:
+                    # Flush any transitional sentence ("我查查今晚北京还有哪些活动") immediately when a tool starts so
+                    # the user hears speech at 0ms instead of waiting for webSearch / MCP / command execution to finish.
+                    if phone_stream is not None:
+                        for clause_idx, piece, char_start, char_end in phone_stream.flush(final=False):
+                            await emit_phone_clause(clause_idx, piece, char_start, char_end)
+                    elif pending_buf.strip():
+                        piece = pending_buf.strip()
+                        pending_buf = ""
+                        emitted_first_phrase = True
+                        self.active_tts_text += " " + piece
+                        await phrase_queue.put(piece)
                 await self.send_json("chat.activity", turnId=turn_id, label=label)
                 if push_to_hud and self.turn_id == turn_id and self.phase == "thinking" and not self.streaming_answer.strip():
                     await self.push_hud(f"◐ Jarvis {label}…")
 
+            # The audio kwarg is only passed when set so Codex hub stand-ins without it keep working unchanged.
+            codex_kwargs: dict[str, Any] = {"local_audio_path": local_audio_path} if local_audio_path else {}
             answer = await self.codex.ask_master(
                 prompt_for_codex,
                 local_image_paths=local_image_paths or None,
                 on_delta=on_delta,
                 on_activity=on_activity,
+                **codex_kwargs,
             )
             codex_ms = int((time.monotonic() - t_codex) * 1000)
             if speak_tts:
-                if pending_buf.strip():
-                    self.active_tts_text += " " + pending_buf.strip()
-                    await phrase_queue.put(pending_buf.strip())
-                await phrase_queue.put(None)
+                if phone_stream is not None:
+                    streamed_fallback = phone_stream.feed(answer) if (not self.streaming_answer and answer.strip()) else []
+                    for clause_idx, piece, char_start, char_end in streamed_fallback + phone_stream.flush():
+                        await emit_phone_clause(clause_idx, piece, char_start, char_end)
+                else:
+                    if not emitted_first_phrase and not pending_buf and answer.strip():
+                        pending_buf = answer
+                    if pending_buf.strip():
+                        self.active_tts_text += " " + pending_buf.strip()
+                        await phrase_queue.put(pending_buf.strip())
+                    await phrase_queue.put(None)
 
             self.last_answer = answer
             self.streaming_answer = answer
             self.active_activity = ""
             hud_card = summarize_for_hud(answer)
+            # A phone that owns TTS also paginates and paints this deck itself from `turn.summary`.
+            server_paints_deck = phone_stream is None
             if push_to_hud:
-                init_page = self.hud_page_index if self.phase == "speaking" else 0
+                init_page = self.hud_page_index if (self.phase == "speaking" and server_paints_deck) else 0
                 await self.present_hud_document(
                     answer,
                     page_index=init_page,
                     speaking=bool(speak_tts and not self.tts_cancel.is_set()),
+                    turn_id=turn_id,
+                    render=server_paints_deck,
                 )
             else:
                 # Still keep paginated deck ready in memory so phone/voice "投屏 / 下一页" works anytime
                 self.hud_pages, self.hud_page_offsets = paginate_for_hud(answer)
                 self.hud_page_index = 0
+                self.hud_turn_id = turn_id
             await self.send_json(
                 "turn.summary",
                 turnId=turn_id,
@@ -1674,7 +2622,24 @@ class JarvisHubState:
                 images=attached_images,
             )
             await self.send_json("state.sync", state=self.snapshot())
-            if speaker_task is not None:
+            if phone_stream is not None:
+                asks_question = bool(
+                    hands_free
+                    and speak_tts
+                    and not self.tts_cancel.is_set()
+                    and _ANSWER_ASKS_QUESTION_RE.search((answer or "").strip())
+                )
+                if asks_question:
+                    # Armed before `tts.done` can arrive: the phone reports it the moment playback ends.
+                    self.awaiting_followup_for_turn = turn_id
+                if phone_started and not self.tts_cancel.is_set():
+                    await self.send_json("tts.end", turnId=turn_id, mode="phone")
+                    played_out = self.tts_done_event is done_ev and await self._await_phone_tts_done(
+                        done_ev, count_speakable_chars(answer)
+                    )
+                    if not played_out:
+                        self.awaiting_followup_for_turn = ""
+            elif speaker_task is not None:
                 await speaker_task
                 if (
                     push_to_hud
@@ -1689,7 +2654,13 @@ class JarvisHubState:
                         manual=False,
                         sync_state=False,
                     )
-            if hands_free and speak_tts and not self.tts_cancel.is_set() and _ANSWER_ASKS_QUESTION_RE.search((answer or "").strip()):
+            if (
+                speaker_task is not None
+                and hands_free
+                and speak_tts
+                and not self.tts_cancel.is_set()
+                and _ANSWER_ASKS_QUESTION_RE.search((answer or "").strip())
+            ):
                 self.awaiting_followup_for_turn = turn_id
             total_ms = int((time.monotonic() - t0) * 1000)
             print(
@@ -1708,6 +2679,9 @@ class JarvisHubState:
         except Exception as exc:
             self.tts_cancel.set()
             self.last_error = f"CODEX_ERROR: {exc}"
+            if phone_started:
+                # Clauses already handed to the phone are allowed to finish; nothing further is spoken.
+                await self.send_json("tts.end", turnId=turn_id, mode="phone")
             if speaker_task is not None:
                 await phrase_queue.put("抱歉，调用主控会话时出了点问题，请在电脑上查看。")
                 await phrase_queue.put(None)
@@ -1918,17 +2892,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             short_name = str(cfg.get("shortLabel", "贾维斯")).split()[0]
             mode_note = "纯本机离线音色" if cfg.get("ttsMode") == "local" else "高拟真神经音色"
             greeting = f"你好，我是{short_name}，已为你切换到{mode_note}。"
-
-            async def _audition() -> None:
-                preview_tid = "preview-" + secrets.token_hex(3)
-                try:
-                    await state._speak_direct(preview_tid, greeting)
-                finally:
-                    if state.phase == "speaking" and state.turn_id != preview_tid:
-                        state.phase = "idle"
-                    await state.send_json("state.sync", state=state.snapshot())
-
-            asyncio.create_task(_audition())
+            asyncio.create_task(state.speak_standalone(greeting, turn_prefix="preview"))
         return cfg
 
     async def voice_endpoint(request: Request) -> JSONResponse:
@@ -1992,14 +2956,77 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         body: dict[str, Any] = {}
         with contextlib.suppress(Exception):
             body = await request.json()
+        raw_imgs = body.get("images")
         res = await state.submit_text_prompt(
             str(body.get("text") or ""),
             speak=bool(body.get("speak", False)),
             push_hud=bool(body.get("pushHud", False)),
             snap_photo=bool(body.get("snapPhoto", False)),
             profile_note=str(body.get("profileNote") or ""),
+            uploaded_images=raw_imgs if isinstance(raw_imgs, list) else None,
         )
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+    async def chat_hud_endpoint(request: Request) -> JSONResponse:
+        if err := require_auth(request):
+            return err
+        body: dict[str, Any] = {}
+        with contextlib.suppress(Exception):
+            body = await request.json()
+        hud_txt = str(body.get("text") or "").strip()
+        if not hud_txt:
+            return JSONResponse({"ok": False, "error": "EMPTY_TEXT"}, status_code=400)
+        # A phone that owns TTS paints the deck itself; jarvisd then only keeps the pages that page commands address.
+        res = await state.present_hud_document(hud_txt, render=not state.phone_owns_tts())
+        await state.send_json("state.sync", state=state.snapshot())
+        return JSONResponse(res)
+
+    async def chat_audio_endpoint(request: Request) -> JSONResponse:
+        """Upload one finished, phone-encoded voice utterance when the bridge WebSocket cannot carry it."""
+        if err := require_auth(request):
+            return err
+        body: dict[str, Any] = {}
+        with contextlib.suppress(Exception):
+            body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse({"ok": False, "error": "INVALID_JSON"}, status_code=400)
+        try:
+            duration_ms = int(body.get("durationMs") or 0)
+        except (TypeError, ValueError):
+            duration_ms = 0
+        res = await state.submit_audio_utterance(
+            str(body.get("audioBase64") or ""),
+            turn_id=str(body.get("turnId") or ""),
+            fmt=str(body.get("format") or ""),
+            duration_ms=duration_ms,
+            hands_free=bool(body.get("handsFree", True)),
+            speak=bool(body.get("speak", True)),
+            push_hud=bool(body.get("pushHud", False)),
+            profile_note=str(body.get("profileNote") or ""),
+        )
+        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+
+    async def chat_speak_endpoint(request: Request) -> JSONResponse:
+        if err := require_auth(request):
+            return err
+        body: dict[str, Any] = {}
+        with contextlib.suppress(Exception):
+            body = await request.json()
+        speak_txt = str(body.get("text") or "").strip()
+        if not speak_txt:
+            return JSONResponse({"ok": False, "error": "EMPTY_TEXT"}, status_code=400)
+
+        async def _replay_http(t: str = speak_txt) -> None:
+            for _ in range(18):
+                if state.bridge_ws is not None:
+                    break
+                await asyncio.sleep(0.25)
+            if state.bridge_ws is None:
+                return
+            await state.speak_standalone(t, turn_prefix="replay")
+
+        asyncio.create_task(_replay_http())
+        return JSONResponse({"ok": True})
 
     async def hud_page_endpoint(request: Request) -> JSONResponse:
         if err := require_auth(request):
@@ -2043,35 +3070,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         voice_id = str(body.get("voiceId", "")).strip() or None
         if not text or state.bridge_ws is None:
             return JSONResponse({"ok": False, "error": "UNAVAILABLE"}, status_code=503)
-        tid = "mcp-" + secrets.token_hex(3)
-        cancel = Event()
-        started = False
-        loop = asyncio.get_running_loop()
-        q: asyncio.Queue[bytes | None] = asyncio.Queue()
-
-        def _run_mcp_synth() -> None:
-            try:
-                state.speech.synthesize_stream(
-                    text,
-                    lambda b: loop.call_soon_threadsafe(q.put_nowait, b),
-                    cancel,
-                    voice_id=voice_id,
-                )
-            finally:
-                loop.call_soon_threadsafe(q.put_nowait, None)
-
-        fut = loop.run_in_executor(state.tts_executor, _run_mcp_synth)
-        while True:
-            chunk = await q.get()
-            if chunk is None:
-                break
-            if not started:
-                started = True
-                await state.send_json("tts.start", turnId=tid, sampleRate=24000)
-            await state.send_bytes(chunk)
-        await fut
-        if started:
-            await state.send_json("tts.end", turnId=tid)
+        await state.speak_standalone(text, turn_prefix="mcp", voice_id=voice_id)
         return JSONResponse({"ok": True})
 
     async def internal_camera(request: Request) -> JSONResponse:
@@ -2249,6 +3248,9 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                         "phoneTailscaleIp",
                         "model",
                         "firmware",
+                        "ttsCodec",
+                        "ttsEngine",
+                        "audioInput",
                     ):
                         if k in ev:
                             state.device[k] = ev[k]
@@ -2339,9 +3341,54 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                             state.mic_ready_event.set()
                         if was_wake_handover:
                             await state.send_json("state.sync", state=state.snapshot())
+                        if state.phone_owns_voice_input():
+                            # No PCM will follow for this turn, so its lifetime is bounded by a timer instead of by audio.
+                            state._arm_direct_turn_watchdog(state.turn_id)
+                elif kind == "mic.local_start":
+                    # The phone opened the microphone itself (tap, press-to-talk or a promoted barge-in).
+                    await state.register_local_voice_turn(
+                        str(ev.get("turnId") or ""),
+                        source=str(ev.get("source") or "glasses"),
+                        hands_free=bool(ev.get("handsFree", True)),
+                        auto_endpoint=bool(ev.get("autoEndpoint", True)),
+                        barge=bool(ev.get("barge", False)),
+                    )
+                elif kind == "mic.cancelled":
+                    # The phone dropped its own turn (cancel, silence, or too short): it has shown the notice already.
+                    tid = str(ev.get("turnId") or "")
+                    if tid and tid == state.turn_id and state.phase in ("starting", "recording"):
+                        state.speech_turn = None
+                        state.turn_auto_endpoint = False
+                        state.phase = "idle"
+                        state.last_error = ""
+                        state._release_direct_turn_watchdog()
+                        await state.send_json("state.sync", state=state.snapshot())
+                elif kind == "mic.audio":
+                    # One finished utterance, encoded on the phone. It is the only audio that ever crosses the tunnel.
+                    try:
+                        duration_ms = int(ev.get("durationMs") or 0)
+                    except (TypeError, ValueError):
+                        duration_ms = 0
+                    await state.submit_audio_utterance(
+                        str(ev.get("audioBase64") or ""),
+                        turn_id=str(ev.get("turnId") or ""),
+                        fmt=str(ev.get("format") or ""),
+                        duration_ms=duration_ms,
+                        hands_free=bool(ev.get("handsFree", True)),
+                        speak=bool(ev.get("speak", True)),
+                        push_hud=bool(ev.get("pushHud", False)),
+                        profile_note=str(ev.get("profileNote") or ""),
+                    )
+                elif kind == "hud.local_page":
+                    # The phone paginated this deck itself and flipped to a page: mirror its cursor, do not repaint.
+                    try:
+                        page_idx, page_cnt = int(ev.get("pageIndex") or 0), int(ev.get("pageCount") or 0)
+                    except (TypeError, ValueError):
+                        page_idx, page_cnt = 0, 0
+                    state.adopt_hud_cursor(page_idx, page_cnt)
                 elif kind == "mic.rollover":
                     state.rollover_count = int(ev.get("segment", state.rollover_count + 1))
-                    if state.speech_turn is not None:
+                    if state.speech_turn is not None and not state.phone_owns_voice_input():
                         await asyncio.to_thread(state.speech_turn.flush_segment)
                 elif kind == "mic.error":
                     if ev.get("turnId") == state.turn_id:
@@ -2349,6 +3396,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                         state.last_error = state.mic_error
                         state.phase = "idle"
                         state.speech_turn = None
+                        state._release_direct_turn_watchdog()
                         if state.mic_ready_event:
                             state.mic_ready_event.set()
                 elif kind == "button.toggle":
@@ -2360,6 +3408,22 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                         await state.send_json("state.sync", state=res)
 
                     asyncio.create_task(_do_toggle())
+                elif kind == "button.start":
+                    src = ev.get("source", "glasses")
+                    clean_src = src if src in ("glasses", "phone") else "glasses"
+                    auto_ep = bool(ev.get("autoEndpoint", True))
+
+                    async def _do_start(s: str = clean_src, ae: bool = auto_ep) -> None:
+                        res = await state.start_recording(source=s, hands_free=ae, auto_endpoint=ae)
+                        await state.send_json("state.sync", state=res)
+
+                    asyncio.create_task(_do_start())
+                elif kind == "button.stop":
+                    async def _do_stop() -> None:
+                        res = await state.stop_and_submit()
+                        await state.send_json("state.sync", state=res)
+
+                    asyncio.create_task(_do_stop())
                 elif kind == "button.cancel":
                     async def _do_cancel() -> None:
                         res = await state.cancel_recording()
@@ -2373,30 +3437,23 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                         preview=bool(ev.get("preview", False)),
                     )
                 elif kind == "chat.send":
+                    raw_imgs = ev.get("images")
                     await state.submit_text_prompt(
                         str(ev.get("text") or ""),
                         speak=bool(ev.get("speak", False)),
                         push_hud=bool(ev.get("pushHud", False)),
                         snap_photo=bool(ev.get("snapPhoto", False)),
                         profile_note=str(ev.get("profileNote") or ""),
+                        uploaded_images=raw_imgs if isinstance(raw_imgs, list) else None,
                     )
                 elif kind == "chat.speak":
                     speak_txt = str(ev.get("text") or "").strip()
                     if speak_txt:
-                        async def _replay_bubble(t: str = speak_txt) -> None:
-                            replay_tid = "replay-" + secrets.token_hex(3)
-                            try:
-                                await state._speak_direct(replay_tid, t)
-                            finally:
-                                if state.phase == "speaking" and state.turn_id != replay_tid:
-                                    state.phase = "idle"
-                                await state.send_json("state.sync", state=state.snapshot())
-
-                        asyncio.create_task(_replay_bubble())
+                        asyncio.create_task(state.speak_standalone(speak_txt, turn_prefix="replay"))
                 elif kind == "chat.hud":
                     hud_txt = str(ev.get("text") or "").strip()
                     if hud_txt:
-                        await state.present_hud_document(hud_txt)
+                        await state.present_hud_document(hud_txt, render=not state.phone_owns_tts())
                         await state.send_json("state.sync", state=state.snapshot())
                 elif kind == "hud.page":
                     act = str(ev.get("action") or "next")
@@ -2442,18 +3499,31 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                 state.bridge_ws = None
                 state.device["phoneConnected"] = False
                 state.device["glassesConnected"] = False
+                # The next bridge may be an older build that still streams PCM and plays server-synthesized audio.
+                state.device["ttsEngine"] = None
+                state.device["audioInput"] = None
+                state._release_direct_turn_watchdog()
+                if state.tts_abort_event is not None:
+                    state.tts_abort_event.set()
                 if state.phase in ("starting", "recording"):
                     state.phase = "idle"
                     state.speech_turn = None
                     if state.mic_ready_event:
                         state.mic_error = "PHONE_DISCONNECTED"
                         state.mic_ready_event.set()
+                elif state.phase == "speaking":
+                    state.tts_cancel.set()
+                    state.phase = "idle"
                 for fut in state.pending_rpc.values():
                     if not fut.done():
                         fut.set_exception(ConnectionError("Android bridge disconnected"))
 
     @contextlib.asynccontextmanager
     async def lifespan(_app: Starlette):
+        if state.audio_cache_dir == AUDIO_CACHE_DIR:
+            with contextlib.suppress(OSError):
+                state.audio_cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+                os.chmod(state.audio_cache_dir, 0o700)
         with contextlib.suppress(Exception):
             info = await state.codex.ensure_master_thread()
             print(f"[jarvisd] Connected to Codex Master Thread: {info['name']} ({info['thread_id']})", flush=True)
@@ -2479,6 +3549,9 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         Route("/api/v1/history", history_endpoint, methods=["GET"]),
         Route("/api/v1/photos/{name}", photo_endpoint, methods=["GET"]),
         Route("/api/v1/chat/send", chat_send_endpoint, methods=["POST"]),
+        Route("/api/v1/chat/audio", chat_audio_endpoint, methods=["POST"]),
+        Route("/api/v1/chat/hud", chat_hud_endpoint, methods=["POST"]),
+        Route("/api/v1/chat/speak", chat_speak_endpoint, methods=["POST"]),
         Route("/api/v1/hud/page", hud_page_endpoint, methods=["POST"]),
         Route("/internal/glasses/hud", internal_hud, methods=["POST"]),
         Route("/internal/glasses/speak", internal_speak, methods=["POST"]),

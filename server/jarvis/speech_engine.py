@@ -126,7 +126,9 @@ def phrase_boundary(pending: str, *, first_chunk: bool = False) -> int:
         return 0
     min_sent = 10 if first_chunk else 1
     for idx, ch in enumerate(pending):
-        if ch in "。！？!?":
+        if ch in "。！？!?…":
+            if idx + 1 < len(pending) and pending[idx + 1] in "。！？!?…":
+                continue
             if idx + 1 >= min_sent:
                 return idx + 1
         elif ch == "\n":

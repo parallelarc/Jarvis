@@ -18,16 +18,34 @@ from typing import Any, Awaitable, Callable
 
 from websockets.asyncio.client import unix_connect
 
-_SYSTEM_BRACKET_TAIL_RE = re.compile(
-    r"(?:\n+\[(?:系统|用户在对话过程中|检测到用户刚刚|用户个人偏好)[\s\S]*?\])+\s*$"
+_VISUAL_NOTE_PREFIX = (
+    r"(?:系统(?:已接收|自动抓拍|已秒级命中|已自动读取)|用户在对话过程中|用户在你思考期间|检测到用户刚刚)"
 )
+_SYSTEM_NOTE_PREFIX = rf"(?:系统语音直通[：:]|{_VISUAL_NOTE_PREFIX}|用户个人偏好[：:])"
+_SYSTEM_BRACKET_TAIL_RE = re.compile(rf"(?:(?:^|\n+)\s*\[{_SYSTEM_NOTE_PREFIX}[\s\S]*?\])+\s*$")
+_VISUAL_BRACKET_NOTE_RE = re.compile(rf"(?:^|\n)\s*\[{_VISUAL_NOTE_PREFIX}[\s\S]*?\]")
+
+# Appended to a phone-owned voice turn: the utterance itself travels as a local audio attachment, not as text.
+VOICE_DIRECT_NOTE = (
+    "[系统语音直通：请直接听取所附用户语音指令（若开头含 Hi Jarvis / Hey Jarvis / 贾维斯 等唤醒词请忽略；"
+    "若仅说取消/算了请简短回复好的），无需转写或复述原话，直接口语化回答或调用所需 MCP 工具。]"
+)
+_VOICE_DIRECT_NOTE_RE = re.compile(r"^\s*\[系统语音直通[：:][\s\S]*?\]\s*")
+# Shown in history bubbles for turns whose only user input was a spoken utterance.
+VOICE_TURN_LABEL = "语音指令"
+
+
+def has_visual_context_note(raw_text: str) -> bool:
+    """Return True only when `raw_text` carries an internal camera/image context note (not voice-direct or profile)."""
+    return bool(_VISUAL_BRACKET_NOTE_RE.search(raw_text or ""))
 
 
 def strip_system_context_notes(raw_text: str) -> tuple[str, bool]:
-    """Strip internal vision/profile bracket notes appended by jarvisd from user bubble text."""
+    """Strip internal vision/profile/voice/steer bracket notes appended by jarvisd from user bubble text."""
     text = (raw_text or "").strip()
-    cleaned = _SYSTEM_BRACKET_TAIL_RE.sub("", text).strip()
-    return (cleaned or text), (cleaned != text)
+    cleaned = _VOICE_DIRECT_NOTE_RE.sub("", text)
+    cleaned = _SYSTEM_BRACKET_TAIL_RE.sub("", cleaned).strip()
+    return cleaned, (cleaned != text)
 
 DEFAULT_DAEMON_SOCK = Path.home() / ".codex/app-server-control/app-server-control.sock"
 MANAGED_CODEX_BIN = Path.home() / ".codex/packages/app-server-daemon/current/bin/codex"
@@ -372,6 +390,7 @@ class CodexHub:
         *,
         local_image_path: str | None = None,
         local_image_paths: list[str] | None = None,
+        local_audio_path: str | None = None,
         on_delta: Callable[[str], Awaitable[None]] | None = None,
         on_activity: Callable[[str], Awaitable[None]] | None = None,
     ) -> str:
@@ -397,6 +416,8 @@ class CodexHub:
                 inputs: list[dict[str, Any]] = [{"type": "text", "text": text}]
                 for p in image_list:
                     inputs.append({"type": "localImage", "path": p})
+                if local_audio_path:
+                    inputs.append({"type": "localAudio", "path": local_audio_path})
 
                 turn_res = await self.conn.call(
                     "turn/start",
@@ -413,7 +434,10 @@ class CodexHub:
                 self.active_turn_id = turn_id
 
                 chunks: list[str] = []
-                final_item_text = ""
+                completed_agent_texts: list[str] = []
+                streamed_item_ids: set[str] = set()
+                last_agent_item_id: str = ""
+                need_paragraph_break = False
                 while True:
                     msg = await asyncio.wait_for(events.get(), timeout=300.0)
                     method = msg.get("method", "")
@@ -426,22 +450,54 @@ class CodexHub:
 
                     if method == "item/agentMessage/delta":
                         delta = params.get("delta") or ""
+                        item_id = str(params.get("itemId") or (params.get("item") or {}).get("id") or "")
                         if delta:
+                            new_agent_item = bool(chunks) and (
+                                need_paragraph_break
+                                or (bool(item_id) and bool(last_agent_item_id) and item_id != last_agent_item_id)
+                            )
+                            if new_agent_item:
+                                if not chunks[-1].endswith(("\n", " ")) and not delta.startswith(("\n", " ")):
+                                    delta = "\n\n" + delta
+                                need_paragraph_break = False
+                            if item_id:
+                                last_agent_item_id = item_id
+                                streamed_item_ids.add(item_id)
                             chunks.append(delta)
                             if on_delta:
                                 await on_delta(delta)
                     elif method == "item/started":
-                        item_type = (params.get("item") or {}).get("type", "")
-                        label = ACTIVITY_LABELS.get(item_type)
-                        if label and on_activity:
-                            await on_activity(label)
+                        item = params.get("item") or {}
+                        item_type = item.get("type", "")
+                        if item_type == "agentMessage":
+                            started_id = str(item.get("id") or "")
+                            if chunks and started_id and last_agent_item_id and started_id != last_agent_item_id:
+                                need_paragraph_break = True
+                        else:
+                            if chunks:
+                                need_paragraph_break = True
+                            label = ACTIVITY_LABELS.get(item_type)
+                            if label and on_activity:
+                                await on_activity(label)
                     elif method == "item/completed":
                         item = params.get("item") or {}
                         if item.get("type") == "agentMessage" and item.get("text"):
-                            final_item_text = item["text"]
+                            txt = str(item["text"]).strip()
+                            item_id = str(item.get("id") or "")
+                            if txt:
+                                completed_agent_texts.append(txt)
+                                if chunks and item_id and item_id not in streamed_item_ids:
+                                    sep = "" if chunks[-1].endswith(("\n", " ")) else "\n\n"
+                                    emitted = sep + txt
+                                    streamed_item_ids.add(item_id)
+                                    last_agent_item_id = item_id
+                                    need_paragraph_break = False
+                                    chunks.append(emitted)
+                                    if on_delta:
+                                        await on_delta(emitted)
                     elif method == "turn/completed":
                         status = (params.get("turn") or {}).get("status", "completed")
-                        answer = "".join(chunks).strip() or final_item_text.strip()
+                        answer = "".join(chunks).strip() or "\n\n".join(completed_agent_texts).strip()
                         if status == "failed" and not answer:
                             err = ((params.get("turn") or {}).get("error") or {}).get("message", "执行失败")
                             raise RuntimeError(err)
@@ -467,6 +523,7 @@ class CodexHub:
             images: list[dict[str, Any]] = []
             tools: list[str] = []
             has_visual_note = False
+            has_audio = False
 
             for item in tr.get("items") or []:
                 itype = item.get("type")
@@ -474,8 +531,10 @@ class CodexHub:
                     for c in item.get("content") or []:
                         ctype = c.get("type")
                         if ctype == "text" and c.get("text"):
-                            cleaned_txt, had_note = strip_system_context_notes(str(c["text"]))
-                            if had_note:
+                            raw_txt = str(c["text"])
+                            cleaned_txt, _ = strip_system_context_notes(raw_txt)
+                            # Only camera / image context notes mark a visual turn; voice-direct and profile notes do not.
+                            if has_visual_context_note(raw_txt):
                                 has_visual_note = True
                             if cleaned_txt:
                                 user_parts.append(cleaned_txt)
@@ -483,6 +542,8 @@ class CodexHub:
                             p = Path(str(c["path"]))
                             if p.name and not any(img["filename"] == p.name for img in images):
                                 images.append({"filename": p.name, "exists": p.is_file()})
+                        elif ctype == "localAudio":
+                            has_audio = True
                 elif itype == "agentMessage" and item.get("text"):
                     agent_parts.append(str(item["text"]).strip())
                 elif itype == "mcpToolCall":
@@ -503,6 +564,9 @@ class CodexHub:
 
             question = "\n".join(p for p in user_parts if p).strip()
             answer = "\n\n".join(p for p in agent_parts if p).strip()
+            if not question and has_audio:
+                # The user spoke instead of typing: the bubble names the input instead of showing an internal note.
+                question = VOICE_TURN_LABEL
             if not question and not answer and not images:
                 continue
             turns.append(
@@ -514,6 +578,7 @@ class CodexHub:
                     "images": images,
                     "tools": tools[:8],
                     "hasVisualContext": bool(images) or has_visual_note,
+                    "hasAudio": has_audio,
                 }
             )
         return {
@@ -562,16 +627,23 @@ class CodexHub:
         turn_summaries = []
         for tr in reversed(turns_res.get("data", [])):
             user_texts, agent_texts, tools = [], [], []
+            has_audio = False
             for item in tr.get("items", []):
                 itype = item.get("type")
                 if itype == "userMessage":
                     for c in item.get("content", []):
                         if c.get("type") == "text" and c.get("text"):
-                            user_texts.append(c["text"][:300])
+                            cleaned_u, _ = strip_system_context_notes(str(c["text"]))
+                            if cleaned_u:
+                                user_texts.append(cleaned_u[:300])
+                        elif c.get("type") == "localAudio":
+                            has_audio = True
                 elif itype == "agentMessage" and item.get("text"):
                     agent_texts.append(item["text"][:600])
                 elif itype in ("commandExecution", "fileChange", "mcpToolCall"):
                     tools.append(itype)
+            if not user_texts and has_audio:
+                user_texts.append(VOICE_TURN_LABEL)
             turn_summaries.append(
                 {
                     "turn_id": tr.get("id"),
@@ -637,7 +709,9 @@ class CodexHub:
                 return {"ok": True, "thread_id": thread_id, "turn_id": turn_id, "mode": mode, "status": "inProgress"}
 
             chunks: list[str] = []
-            final_text = ""
+            completed_texts: list[str] = []
+            last_item_id = ""
+            need_break = False
             while True:
                 msg = await asyncio.wait_for(events.get(), timeout=timeout_sec)
                 method = msg.get("method", "")
@@ -648,11 +722,22 @@ class CodexHub:
                 if msg_turn and msg_turn != turn_id:
                     continue
                 if method == "item/agentMessage/delta" and params.get("delta"):
-                    chunks.append(params["delta"])
+                    delta = str(params["delta"])
+                    item_id = str(params.get("itemId") or "")
+                    if chunks and (need_break or (item_id and last_item_id and item_id != last_item_id)):
+                        if not chunks[-1].endswith(("\n", " ")) and not delta.startswith(("\n", " ")):
+                            delta = "\n\n" + delta
+                        need_break = False
+                    if item_id:
+                        last_item_id = item_id
+                    chunks.append(delta)
+                elif method == "item/started":
+                    if (params.get("item") or {}).get("type") != "agentMessage" and chunks:
+                        need_break = True
                 elif method == "item/completed":
                     item = params.get("item") or {}
                     if item.get("type") == "agentMessage" and item.get("text"):
-                        final_text = item["text"]
+                        completed_texts.append(str(item["text"]).strip())
                 elif method == "turn/completed":
                     st = (params.get("turn") or {}).get("status", "completed")
                     return {
@@ -661,7 +746,7 @@ class CodexHub:
                         "turn_id": turn_id,
                         "mode": mode,
                         "status": st,
-                        "reply": ("".join(chunks).strip() or final_text.strip()),
+                        "reply": ("".join(chunks).strip() or "\n\n".join(t for t in completed_texts if t).strip()),
                     }
         finally:
             unsub()

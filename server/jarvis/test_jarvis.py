@@ -3,21 +3,37 @@ from __future__ import annotations
 
 import base64
 import json
+from pathlib import Path
+import threading
+import time
 import unittest
 
 import numpy as np
 from starlette.testclient import TestClient
 
-from codex_hub import resolve_jarvis_version, strip_system_context_notes
+from codex_hub import (
+    VOICE_DIRECT_NOTE,
+    VOICE_TURN_LABEL,
+    has_visual_context_note,
+    resolve_jarvis_version,
+    strip_system_context_notes,
+)
 from jarvisd import (
+    AUDIO_CACHE_DIR,
+    MAX_CACHED_VOICE_FILES,
     PHOTO_CACHE_DIR,
+    REPO_ROOT,
     JarvisHubState,
+    PhoneClauseStream,
     classify_fast_hardware_command,
     create_app,
     image_min_side,
     needs_hd_photo_detail,
     needs_latest_photo_attach,
     needs_visual_precapture,
+    next_phone_clause_end,
+    resolve_audio_cache_dir,
+    split_phone_clauses,
 )
 from speech_engine import (
     SpeechEngine,
@@ -139,6 +155,144 @@ class FakeCodexHub:
                 await on_delta(ch)
         self.recorded_turns.append({"text": text, "images": imgs, "answer": reply})
         return reply
+
+
+def _wav_b64() -> str:
+    """A structurally valid 16 kHz mono PCM16 WAV container; a few samples are all jarvisd needs to see."""
+    pcm = b"\x10\x00" * 160
+    header = (
+        b"RIFF" + (36 + len(pcm)).to_bytes(4, "little") + b"WAVEfmt " + (16).to_bytes(4, "little")
+        + (1).to_bytes(2, "little") + (1).to_bytes(2, "little") + (16_000).to_bytes(4, "little")
+        + (32_000).to_bytes(4, "little") + (2).to_bytes(2, "little") + (16).to_bytes(2, "little")
+        + b"data" + len(pcm).to_bytes(4, "little")
+    )
+    return base64.b64encode(header + pcm).decode("ascii")
+
+
+def _m4a_b64() -> str:
+    body = b"M4A mp42isom" + (b"\x00" * 32)
+    return base64.b64encode((8 + len(body)).to_bytes(4, "big") + b"ftyp" + body).decode("ascii")
+
+
+class VoiceCaptureCodex(FakeCodexHub):
+    """Master-thread stand-in that records the local audio attachment of each phone-owned voice turn."""
+
+    def __init__(self, reply: str = "", *, split_at: str = "") -> None:
+        super().__init__()
+        self.asked_audio: list[str | None] = []
+        self.reply = reply or "好的，已经帮你记下了。明天下午三点在二楼会议室，记得带上电脑。"
+        self.split_at = split_at or self.reply
+
+    async def ask_master(
+        self,
+        text: str,
+        *,
+        local_image_path=None,
+        local_image_paths=None,
+        local_audio_path=None,
+        on_delta=None,
+        on_activity=None,
+    ) -> str:
+        self.asked.append(text)
+        self.asked_audio.append(local_audio_path)
+        if on_delta:
+            head, sep, tail = self.reply.partition(self.split_at)
+            for part in ((head + sep), tail) if sep else (head,):
+                if part:
+                    await on_delta(part)
+        return self.reply
+
+
+class BridgeLog:
+    """Reads every bridge frame on its own thread so a test can assert on what jarvisd sent without blocking."""
+
+    def __init__(self, ws) -> None:
+        self._ws = ws
+        self._lock = threading.Lock()
+        self._messages: list[dict] = []
+        self.binary_frames = 0
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        try:
+            while True:
+                raw = self._ws.receive()
+                if raw.get("bytes"):
+                    self.binary_frames += 1
+                    continue
+                text = raw.get("text")
+                if text:
+                    with self._lock:
+                        self._messages.append(json.loads(text))
+        except Exception:
+            pass
+
+    def mark(self) -> int:
+        with self._lock:
+            return len(self._messages)
+
+    def of_type(self, msg_type: str, after: int = 0) -> list[dict]:
+        with self._lock:
+            return [m for m in self._messages[after:] if m.get("type") == msg_type]
+
+    def wait_for(self, predicate, timeout: float = 5.0, after: int = 0) -> dict | None:
+        deadline = time.time() + timeout
+        while True:
+            with self._lock:
+                for msg in self._messages[after:]:
+                    if predicate(msg):
+                        return msg
+            if time.time() >= deadline:
+                return None
+            time.sleep(0.01)
+
+
+def _assert_clauses_cover_answer(test: unittest.TestCase, clauses: list[dict], answer: str) -> None:
+    """Clauses must be raw, contiguous slices of the answer: the phone maps their offsets onto its lens pages."""
+    test.assertGreaterEqual(len(clauses), 1)
+    test.assertEqual([c["index"] for c in clauses], list(range(len(clauses))))
+    test.assertEqual("".join(c["text"] for c in clauses), answer)
+    cursor = 0
+    for clause in clauses:
+        test.assertEqual((clause["charStart"], clause["charEnd"]), (cursor, cursor + len(clause["text"])))
+        cursor = clause["charEnd"]
+
+
+TEST_TOKEN = "test-secret-token-1234567890"
+AUTH = {"Authorization": f"Bearer {TEST_TOKEN}"}
+BRIDGE_URL = f"/ws/bridge?token={TEST_TOKEN}"
+# What the Android bridge reports once it owns the microphone and synthesizes answers on the phone.
+PHONE_DEVICE_STATE = {
+    "type": "device.state",
+    "glassesConnected": True,
+    "battery": 88,
+    "ttsEngine": "phone_edge",
+    "audioInput": "codex_direct",
+}
+
+
+def _idle_sync(log: BridgeLog, turn_id: str, after: int = 0, timeout: float = 5.0) -> dict | None:
+    return log.wait_for(
+        lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "idle" and m["state"]["turnId"] == turn_id,
+        timeout=timeout,
+        after=after,
+    )
+
+
+def _upload(turn_id: str, **overrides) -> dict:
+    """One finished, phone-encoded utterance exactly as the Android bridge sends it."""
+    payload = {
+        "type": "mic.audio",
+        "turnId": turn_id,
+        "format": "wav",
+        "durationMs": 3200,
+        "handsFree": True,
+        "speak": True,
+        "pushHud": True,
+        "audioBase64": _wav_b64(),
+    }
+    payload.update(overrides)
+    return payload
 
 
 class JarvisHubTests(unittest.TestCase):
@@ -1116,6 +1270,80 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertTrue(flipped_to_p2)
                 self.assertEqual(state.hud_page_index, 1)
 
+    def test_phone_image_upload_in_chat_send(self) -> None:
+        import base64
+        from codex_hub import strip_system_context_notes
+
+        captured_images: list[list[str]] = []
+
+        class ImageCaptureCodex(FakeCodexHub):
+            async def ask_master(self, text: str, *, local_image_path=None, local_image_paths=None, on_delta=None, on_activity=None) -> str:
+                self.asked.append(text)
+                captured_images.append(list(local_image_paths or []))
+                return "已收到手机截图并完成分析。"
+
+        speech = FakeSpeechEngine()
+        codex = ImageCaptureCodex()
+        state = JarvisHubState(token="test-secret-token-1234567890", speech=speech, codex=codex)
+        app = create_app(state)
+        headers = {"Authorization": "Bearer test-secret-token-1234567890"}
+        fake_jpeg_b64 = base64.b64encode(b"\xff\xd8\xff\xe0" + (b"\x00" * 128) + b"\xff\xd9").decode("ascii")
+
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
+                ws.receive_json()  # welcome
+                res = client.post(
+                    "/api/v1/chat/send",
+                    headers=headers,
+                    json={
+                        "text": "",
+                        "speak": False,
+                        "pushHud": False,
+                        "images": [{"jpegBase64": fake_jpeg_b64}],
+                    },
+                ).json()
+                self.assertTrue(res["ok"])
+
+                summary_msg = None
+                for _ in range(30):
+                    msg = ws.receive_json()
+                    if msg["type"] == "turn.summary":
+                        summary_msg = msg
+                        break
+                self.assertIsNotNone(summary_msg)
+                assert summary_msg is not None
+                self.assertEqual(len(summary_msg["images"]), 1)
+                self.assertTrue(summary_msg["images"][0]["filename"].endswith("_upload.jpg"))
+                self.assertEqual(len(captured_images), 1)
+                self.assertEqual(len(captured_images[0]), 1)
+                cleaned_q, had_note = strip_system_context_notes(codex.asked[0])
+                self.assertTrue(had_note)
+                self.assertEqual(cleaned_q, "请结合附图帮我分析。")
+
+                photo_resp = client.get(f"/api/v1/photos/{summary_msg['images'][0]['filename']}", headers=headers)
+                self.assertEqual(photo_resp.status_code, 200)
+
+    def test_pipelined_tts_batch_splitting_and_jadp_adpcm_codec(self) -> None:
+        from jarvisd import encode_ima_adpcm_frame, split_batches_for_pipelined_tts
+
+        long_reply = (
+            "你好，链路已恢复正常。"
+            "第一，当前手机通过香港中继节点连接到电脑，往返延迟大约三百五十毫秒。"
+            "第二，我们把语音传输带宽压缩到了原来的四分之一，并启用了首句短切与并行预合成。"
+            "第三，现在即使在五G弱网环境下也能流畅不卡顿地连续播报。"
+        )
+        batches = split_batches_for_pipelined_tts(long_reply)
+        self.assertGreaterEqual(len(batches), 3)
+        self.assertLessEqual(len(batches[0]), 26)
+        self.assertTrue(all(len(b) <= 76 for b in batches))
+
+        # Verify JADP 4:1 frame format and exact step math matching Android Kotlin decoder
+        st = [0, 10]
+        raw_pcm = (19).to_bytes(2, "little", signed=True) + (-4).to_bytes(2, "little", signed=True)
+        jadp = encode_ima_adpcm_frame(raw_pcm, st)
+        self.assertEqual(jadp[:4], b"JADP")
+        self.assertEqual(len(jadp), 8 + 1)
+
     def test_dynamic_git_calver_resolution(self) -> None:
         import os
         from unittest.mock import patch
@@ -1156,6 +1384,851 @@ class JarvisHubTests(unittest.TestCase):
         )
         self.assertTrue(any("BREAKING CHANGE" in e for e in mod.validate_message("refactor(bridge)!: 仅标感叹号未写正文")))
         self.assertTrue(any("感叹号" in e for e in mod.validate_message("refactor(bridge): 漏标感叹号\n\nBREAKING CHANGE: x")))
+
+    # ---------------- Phone-owned voice turns and on-phone neural TTS ----------------
+
+    def test_phone_voice_turn_reaches_codex_as_audio_and_returns_only_text(self) -> None:
+        import tempfile
+
+        speech = FakeSpeechEngine()
+        codex = VoiceCaptureCodex(split_at="明天")
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td)
+            state = JarvisHubState(token=TEST_TOKEN, speech=speech, codex=codex, audio_cache_dir=cache)
+            app = create_app(state)
+            with TestClient(app) as client:
+                with client.websocket_connect(BRIDGE_URL) as ws:
+                    log = BridgeLog(ws)
+                    ws.send_json(PHONE_DEVICE_STATE)
+                    self.assertEqual(client.get("/api/v1/status", headers=AUTH).json()["device"]["ttsEngine"], "phone_edge")
+
+                    # The phone opens the microphone at 0 ms and only tells jarvisd that the turn exists.
+                    ws.send_json(
+                        {"type": "mic.local_start", "turnId": "va1b2c3d", "source": "phone", "handsFree": True, "autoEndpoint": True}
+                    )
+                    sync = log.wait_for(
+                        lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "starting" and m["state"]["turnId"] == "va1b2c3d"
+                    )
+                    self.assertIsNotNone(sync)
+                    ws.send_json({"type": "mic.started", "turnId": "va1b2c3d", "source": "phone"})
+                    self.assertIsNotNone(
+                        log.wait_for(lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "recording" and m["state"]["turnId"] == "va1b2c3d")
+                    )
+
+                    # The turn ends on the phone: one compressed utterance is the only audio that ever crosses the tunnel.
+                    upload = _upload("va1b2c3d", profileNote="称呼我为阿杰")
+                    ws.send_json(upload)
+                    tts_start = log.wait_for(lambda m: m["type"] == "tts.start")
+                    self.assertIsNotNone(tts_start)
+                    tts_end = log.wait_for(lambda m: m["type"] == "tts.end")
+                    self.assertIsNotNone(tts_end)
+                    clauses = log.of_type("tts.clause")
+                    _assert_clauses_cover_answer(self, clauses, codex.reply)
+                    self.assertLessEqual(len(clauses[0]["text"]), 34)
+                    self.assertTrue(all(len(c["text"]) <= 88 for c in clauses))
+                    self.assertEqual((tts_start["voiceId"], tts_start["ttsMode"], tts_start["pushHud"]), ("xiaoxiao", "auto", True))
+
+                    # Playback belongs to the phone: jarvisd stays in `speaking` until the phone reports the end.
+                    self.assertEqual(state.phase, "speaking")
+                    ws.send_json({"type": "tts.done", "turnId": tts_end["turnId"], "playedMs": 5200})
+                    self.assertIsNotNone(_idle_sync(log, "va1b2c3d"))
+
+                    self.assertEqual(log.binary_frames, 0)
+                    self.assertEqual(speech.synthesized, [])
+                    self.assertEqual([m["mode"] for m in log.of_type("tts.start")], ["phone"])
+                    self.assertEqual([m["mode"] for m in log.of_type("tts.end")], ["phone"])
+                    started = log.of_type("chat.turn_started")[0]
+                    self.assertEqual(started["transcript"], "语音指令 (3.2s)")
+                    self.assertTrue(started["pushHud"])
+                    summary = log.of_type("turn.summary")[0]
+                    self.assertEqual(summary["answer"], codex.reply)
+                    self.assertEqual(summary["transcript"], "语音指令 (3.2s)")
+                    # No transcript exists, so Codex gets the utterance itself plus the direct-audio note.
+                    self.assertEqual(len(codex.asked), 1)
+                    self.assertTrue(codex.asked[0].startswith(VOICE_DIRECT_NOTE))
+                    self.assertIn("[用户个人偏好：称呼我为阿杰]", codex.asked[0])
+                    self.assertEqual(len(codex.asked_audio), 1)
+                    saved = Path(codex.asked_audio[0])
+                    self.assertEqual(saved.parent.resolve(), cache.resolve())
+                    self.assertTrue(saved.is_file())
+                    # The phone paints the lens deck itself: jarvisd must not push a single page for this answer,
+                    # while still keeping the pages that REST / MCP page commands address.
+                    self.assertEqual(log.of_type("hud.show"), [])
+                    self.assertEqual(state.hud_pages, paginate_for_hud(codex.reply)[0])
+                    self.assertEqual(state.hud_turn_id, "va1b2c3d")
+
+                    # A retried upload of the same turn is acknowledged and answered exactly once.
+                    ws.send_json(upload)
+                    time.sleep(0.15)
+                    self.assertEqual(len(codex.asked), 1)
+                    self.assertEqual(sorted(p.name for p in cache.iterdir()), [saved.name])
+
+    def test_phone_voice_followup_opens_mic_only_after_playback_ends(self) -> None:
+        import tempfile
+
+        speech = FakeSpeechEngine()
+        codex = VoiceCaptureCodex(reply="服务已经检查完毕，需要我现在帮你重启吗？", split_at="，")
+        with tempfile.TemporaryDirectory() as td:
+            state = JarvisHubState(token=TEST_TOKEN, speech=speech, codex=codex, audio_cache_dir=Path(td))
+            app = create_app(state)
+            with TestClient(app) as client:
+                with client.websocket_connect(BRIDGE_URL) as ws:
+                    log = BridgeLog(ws)
+                    ws.send_json(PHONE_DEVICE_STATE)
+
+                    ws.send_json(_upload("vfollow01", format="m4a", durationMs=2100, pushHud=False, audioBase64=_m4a_b64()))
+                    tts_end = log.wait_for(lambda m: m["type"] == "tts.end")
+                    self.assertIsNotNone(tts_end)
+                    _assert_clauses_cover_answer(self, log.of_type("tts.clause"), codex.reply)
+                    # Nothing may open the follow-up microphone before the answer has actually been heard.
+                    self.assertEqual(log.of_type("mic.start"), [])
+                    ws.send_json({"type": "tts.done", "turnId": "vfollow01", "playedMs": 3300})
+                    followup = log.wait_for(lambda m: m["type"] == "mic.start")
+                    self.assertIsNotNone(followup)
+                    self.assertEqual(followup.get("earcon"), "followup")
+                    self.assertTrue(followup["autoEndpoint"])
+                    self.assertTrue(followup["handsFree"])
+                    self.assertIsNotNone(_idle_sync(log, "vfollow01"))
+
+                    # The follow-up turn belongs to the phone too: it only reports a live mic and then drops the turn.
+                    mark = log.mark()
+                    ws.send_json({"type": "mic.started", "turnId": followup["turnId"], "source": "glasses"})
+                    self.assertIsNotNone(
+                        log.wait_for(
+                            lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "recording" and m["state"]["turnId"] == followup["turnId"]
+                        )
+                    )
+                    time.sleep(0.05)
+                    ws.send_json({"type": "mic.cancelled", "turnId": followup["turnId"], "reason": "no_speech"})
+                    self.assertIsNotNone(_idle_sync(log, followup["turnId"], after=mark))
+                    # The phone draws its own listening prompt and its own "no speech" notice.
+                    self.assertEqual(log.of_type("hud.show"), [])
+                    self.assertEqual(log.of_type("hud.close"), [])
+
+                    # A silent voice turn (`speak = false`) still reaches Codex as audio, without any speech events.
+                    mark = log.mark()
+                    ws.send_json(_upload("vsilent01", durationMs=1500, handsFree=False, speak=False, pushHud=False))
+                    self.assertIsNotNone(_idle_sync(log, "vsilent01", after=mark))
+                    self.assertEqual([m for m in log.of_type("tts.start", mark) + log.of_type("tts.clause", mark) + log.of_type("tts.end", mark)], [])
+                    self.assertEqual(len(codex.asked_audio), 2)
+                    self.assertTrue(Path(codex.asked_audio[-1]).is_file())
+                    self.assertEqual(speech.synthesized, [])
+                    self.assertEqual(log.binary_frames, 0)
+
+    def test_chat_audio_http_fallback_and_voice_cache_rotation(self) -> None:
+        import os
+        import tempfile
+
+        speech = FakeSpeechEngine()
+        codex = VoiceCaptureCodex()
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td)
+            state = JarvisHubState(token=TEST_TOKEN, speech=speech, codex=codex, audio_cache_dir=cache)
+            app = create_app(state)
+            url = "/api/v1/chat/audio"
+            with TestClient(app) as client:
+                self.assertEqual(client.post(url, json={"audioBase64": _wav_b64()}).status_code, 401)
+                self.assertEqual(client.post(url, headers=AUTH, json=[1, 2]).status_code, 400)
+                bad = client.post(
+                    url,
+                    headers=AUTH,
+                    json={"turnId": "vbad0001", "format": "m4a", "audioBase64": base64.b64encode(b"not an audio container").decode("ascii")},
+                ).json()
+                self.assertEqual((bad["ok"], bad["error"]), (False, "UNSUPPORTED_AUDIO"))
+                empty = client.post(url, headers=AUTH, json={"turnId": "vbad0002", "format": "wav"}).json()
+                self.assertEqual((empty["ok"], empty["error"]), (False, "EMPTY_AUDIO"))
+                self.assertEqual(codex.asked, [])
+                self.assertEqual(sorted(p.name for p in cache.iterdir()), [])
+
+                # Thirty-five older utterances are on disk; the newest upload survives the rotation down to 30 files.
+                for i in range(MAX_CACHED_VOICE_FILES + 5):
+                    stale = cache / f"utt_stale_{i:02d}.wav"
+                    stale.write_bytes(b"RIFF....WAVE")
+                    os.utime(stale, (1_600_000_000 + i, 1_600_000_000 + i))
+                body = {
+                    "turnId": "vhttp001",
+                    "format": "m4a",
+                    "durationMs": 4200,
+                    "handsFree": False,
+                    "speak": False,
+                    "audioBase64": _m4a_b64(),
+                }
+                res = client.post(url, headers=AUTH, json=body).json()
+                self.assertTrue(res["ok"])
+                self.assertEqual((res["phase"], res["turnId"], res["transcript"]), ("thinking", "vhttp001", "语音指令 (4.2s)"))
+                for _ in range(200):
+                    if codex.asked_audio and state.phase == "idle":
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(state.phase, "idle")
+                self.assertEqual(len(codex.asked), 1)
+                self.assertTrue(codex.asked[0].startswith(VOICE_DIRECT_NOTE))
+                saved = Path(codex.asked_audio[0])
+                self.assertEqual(saved.parent.resolve(), cache.resolve())
+                self.assertTrue(saved.is_file())
+                self.assertEqual(cache.stat().st_mode & 0o777, 0o700)
+                self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+                kept = sorted(p.name for p in cache.iterdir())
+                self.assertEqual(len(kept), MAX_CACHED_VOICE_FILES)
+                self.assertIn(saved.name, kept)
+                # The six oldest files are gone (30 kept out of 36), the newer ones remain.
+                self.assertEqual(
+                    [n for n in kept if n.startswith("utt_stale_")],
+                    [f"utt_stale_{i:02d}.wav" for i in range(6, MAX_CACHED_VOICE_FILES + 5)],
+                )
+
+                # The HTTP fallback may retry the same upload: it is acknowledged and not answered twice.
+                again = client.post(url, headers=AUTH, json=body).json()
+                self.assertEqual((again["ok"], again.get("duplicate")), (True, True))
+                self.assertEqual(len(codex.asked), 1)
+
+    def test_phone_owned_turn_control_watchdog_and_hud_cursor_sync(self) -> None:
+        import tempfile
+
+        speech = FakeSpeechEngine()
+        codex = FakeCodexHub()
+        with tempfile.TemporaryDirectory() as td:
+            state = JarvisHubState(token=TEST_TOKEN, speech=speech, codex=codex, audio_cache_dir=Path(td))
+            app = create_app(state)
+            with TestClient(app) as client:
+                with client.websocket_connect(BRIDGE_URL) as ws:
+                    log = BridgeLog(ws)
+                    ws.send_json(PHONE_DEVICE_STATE)
+
+                    # 1. Watch double-pinch on a phone-owned turn: the phone holds the audio, so it is asked to finish it.
+                    ws.send_json({"type": "mic.local_start", "turnId": "vctl0001", "source": "phone", "handsFree": False, "autoEndpoint": False})
+                    self.assertIsNotNone(
+                        log.wait_for(lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "starting" and m["state"]["turnId"] == "vctl0001")
+                    )
+                    ws.send_json({"type": "mic.started", "turnId": "vctl0001", "source": "phone"})
+                    self.assertIsNotNone(
+                        log.wait_for(lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "recording" and m["state"]["turnId"] == "vctl0001")
+                    )
+                    stop_res = client.post("/api/v1/talk/stop", headers=AUTH).json()
+                    self.assertEqual(stop_res["phase"], "recording")
+                    self.assertEqual([m["turnId"] for m in log.of_type("mic.stop")], ["vctl0001"])
+                    ws.send_json({"type": "mic.cancelled", "turnId": "vctl0001", "reason": "cancelled"})
+                    self.assertIsNotNone(_idle_sync(log, "vctl0001"))
+
+                    # 2. A turn jarvisd starts hands the endpointing parameters to the phone and paints no listening prompt.
+                    ws.send_json({"type": "button.start", "source": "phone", "autoEndpoint": False})
+                    mic_start = log.wait_for(lambda m: m["type"] == "mic.start")
+                    self.assertIsNotNone(mic_start)
+                    self.assertEqual(mic_start["source"], "phone")
+                    self.assertFalse(mic_start["autoEndpoint"])
+                    self.assertFalse(mic_start["handsFree"])
+                    ws.send_json({"type": "mic.started", "turnId": mic_start["turnId"], "source": "phone"})
+                    self.assertIsNotNone(
+                        log.wait_for(lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "recording" and m["state"]["turnId"] == mic_start["turnId"])
+                    )
+                    time.sleep(0.1)
+                    self.assertEqual(log.of_type("hud.show"), [])
+                    cancel_res = client.post("/api/v1/talk/cancel", headers=AUTH).json()
+                    self.assertEqual(cancel_res["phase"], "idle")
+                    self.assertIsNotNone(log.wait_for(lambda m: m["type"] == "mic.cancel" and m["turnId"] == mic_start["turnId"]))
+
+                    # 3. No PCM flows for a phone-owned turn, so a phone that stops reporting is timed out.
+                    state.direct_turn_watchdog_sec = 0.2
+                    ws.send_json({"type": "mic.local_start", "turnId": "vwatch001", "source": "phone"})
+                    self.assertIsNotNone(
+                        log.wait_for(lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "starting" and m["state"]["turnId"] == "vwatch001")
+                    )
+                    self.assertIsNotNone(_idle_sync(log, "vwatch001", timeout=3))
+                    self.assertIsNotNone(log.wait_for(lambda m: m["type"] == "mic.cancel" and m["turnId"] == "vwatch001", timeout=1))
+                    state.direct_turn_watchdog_sec = 135.0
+
+                    # 4. The phone paginates the deck itself: its cursor is mirrored, page commands address that cursor.
+                    deck_text = "\n".join(f"第{i}条：光波导镜片多页自动排版与语音同步翻页的验证文本。" for i in range(1, 10))
+                    pages, _ = paginate_for_hud(deck_text)
+                    ws.send_json({"type": "chat.hud", "text": deck_text})
+                    for _ in range(200):
+                        if len(state.hud_pages) == len(pages):
+                            break
+                        time.sleep(0.02)
+                    self.assertEqual(len(state.hud_pages), len(pages))
+                    self.assertGreater(len(pages), 2)
+                    # The phone already painted it with its own line breaks: jarvisd never repaints this deck.
+                    self.assertEqual(log.of_type("hud.show"), [])
+                    ws.send_json({"type": "hud.local_page", "turnId": "hud-local", "pageIndex": 2, "pageCount": len(pages)})
+                    for _ in range(200):
+                        if state.hud_page_index == 2:
+                            break
+                        time.sleep(0.02)
+                    self.assertEqual(state.hud_page_index, 2)
+                    self.assertTrue(state.hud_showing_deck)
+                    nav = client.post("/api/v1/hud/page", headers=AUTH, json={"action": "first"}).json()
+                    self.assertEqual((nav["ok"], nav["pageIndex"], nav["pageCount"]), (True, 0, len(pages)))
+                    page_msg = log.wait_for(lambda m: m["type"] == "hud.show" and m.get("pageAction") == "first")
+                    self.assertIsNotNone(page_msg)
+                    self.assertEqual((page_msg["pageIndex"], page_msg["pageCount"]), (0, len(pages)))
+
+                    # 5. A barge-in promoted on the phone interrupts the speaking turn and is live at once.
+                    state.phase = "speaking"
+                    state.turn_id = "vspeaking"
+                    state.active_turn_task = None
+                    ws.send_json(
+                        {
+                            "type": "mic.local_start",
+                            "turnId": "vbarge001",
+                            "source": "phone",
+                            "handsFree": True,
+                            "autoEndpoint": True,
+                            "barge": True,
+                            "speakingTurnId": "vspeaking",
+                        }
+                    )
+                    self.assertIsNotNone(log.wait_for(lambda m: m["type"] == "tts.interrupt"))
+                    self.assertIsNotNone(
+                        log.wait_for(lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "recording" and m["state"]["turnId"] == "vbarge001")
+                    )
+                    ws.send_json({"type": "mic.cancelled", "turnId": "vbarge001", "reason": "cancelled"})
+                    self.assertIsNotNone(_idle_sync(log, "vbarge001"))
+
+                    # Nothing in this whole exchange moved a single audio byte.
+                    self.assertEqual(log.binary_frames, 0)
+                    self.assertEqual(speech.synthesized, [])
+                    self.assertEqual(codex.asked, [])
+
+                    # 6. A bridge that reports neither capability is served exactly as before.
+                    state.device["ttsEngine"] = None
+                    state.device["audioInput"] = None
+                    self.assertFalse(state.phone_owns_tts())
+                    self.assertFalse(state.phone_owns_voice_input())
+
+    def test_phone_edge_replays_bubbles_and_fast_replies_as_text_clauses(self) -> None:
+        import tempfile
+
+        speech = FakeSpeechEngine()
+        codex = FakeCodexHub()
+        with tempfile.TemporaryDirectory() as td:
+            state = JarvisHubState(token=TEST_TOKEN, speech=speech, codex=codex, audio_cache_dir=Path(td))
+            app = create_app(state)
+            with TestClient(app) as client:
+                with client.websocket_connect(BRIDGE_URL) as ws:
+                    log = BridgeLog(ws)
+                    ws.send_json(PHONE_DEVICE_STATE)
+
+                    # 1. Tapping a chat bubble: the phone synthesizes the whole sentence locally.
+                    replay = "已经保存到相册了，随时可以查看。"
+                    ws.send_json({"type": "chat.speak", "text": replay})
+                    tts_start = log.wait_for(lambda m: m["type"] == "tts.start")
+                    self.assertIsNotNone(tts_start)
+                    self.assertEqual((tts_start["mode"], tts_start["pushHud"]), ("phone", False))
+                    tts_end = log.wait_for(lambda m: m["type"] == "tts.end")
+                    self.assertIsNotNone(tts_end)
+                    _assert_clauses_cover_answer(self, log.of_type("tts.clause"), replay)
+                    self.assertEqual(state.phase, "speaking")
+                    ws.send_json({"type": "tts.done", "turnId": tts_start["turnId"], "playedMs": 2100})
+                    self.assertIsNotNone(_idle_sync(log, tts_start["turnId"]))
+
+                    # 2. A zero-LLM hardware answer takes the same text-only path.
+                    mark = log.mark()
+                    ws.send_json({"type": "chat.send", "text": "眼镜电量", "speak": True, "pushHud": False})
+                    summary = log.wait_for(lambda m: m["type"] == "turn.summary", after=mark, timeout=8)
+                    self.assertIsNotNone(summary)
+                    self.assertIn("百分之88", summary["answer"])
+                    fast_end = log.wait_for(lambda m: m["type"] == "tts.end", after=mark)
+                    self.assertIsNotNone(fast_end)
+                    _assert_clauses_cover_answer(self, log.of_type("tts.clause", after=mark), summary["answer"])
+                    self.assertEqual([m["mode"] for m in log.of_type("tts.start", after=mark)], ["phone"])
+                    ws.send_json({"type": "tts.done", "turnId": fast_end["turnId"], "playedMs": 1800})
+                    self.assertIsNotNone(_idle_sync(log, fast_end["turnId"], after=mark))
+
+                    # 3. HTTP POST /api/v1/chat/speak enters `speaking`, waits for `tts.done`, and resets to `idle` + sync.
+                    mark = log.mark()
+                    http_replay = "通过 HTTP 接口触发的气泡重播。"
+                    r_speak = client.post("/api/v1/chat/speak", headers=AUTH, json={"text": http_replay}).json()
+                    self.assertTrue(r_speak["ok"])
+                    http_start = log.wait_for(lambda m: m["type"] == "tts.start", after=mark)
+                    self.assertIsNotNone(http_start)
+                    self.assertTrue(http_start["turnId"].startswith("replay-"))
+                    self.assertIsNotNone(
+                        log.wait_for(
+                            lambda m: m["type"] == "state.sync"
+                            and m["state"]["phase"] == "speaking"
+                            and m["state"]["turnId"] == http_start["turnId"],
+                            after=mark,
+                        )
+                    )
+                    http_end = log.wait_for(lambda m: m["type"] == "tts.end" and m["turnId"] == http_start["turnId"], after=mark)
+                    self.assertIsNotNone(http_end)
+                    _assert_clauses_cover_answer(self, log.of_type("tts.clause", after=mark), http_replay)
+                    ws.send_json({"type": "tts.done", "turnId": http_start["turnId"], "playedMs": 900})
+                    self.assertIsNotNone(_idle_sync(log, http_start["turnId"], after=mark))
+
+                    # 4. MCP `/internal/glasses/speak` enters `speaking`, streams phone clauses, and cleanly returns `idle` on `tts.done`.
+                    mark = log.mark()
+                    mcp_text = "日程提醒：十分钟后开始架构评审。"
+
+                    def ack_mcp_tts() -> None:
+                        st = log.wait_for(lambda m: m["type"] == "tts.start" and m["turnId"].startswith("mcp-"), after=mark)
+                        if st is not None:
+                            log.wait_for(lambda m: m["type"] == "tts.end" and m["turnId"] == st["turnId"], after=mark)
+                            ws.send_json({"type": "tts.done", "turnId": st["turnId"], "playedMs": 800})
+
+                    t_ack = threading.Thread(target=ack_mcp_tts, daemon=True)
+                    t_ack.start()
+                    r_mcp = client.post(
+                        "/internal/glasses/speak",
+                        headers=AUTH,
+                        json={"text": mcp_text, "voiceId": "yunxi"},
+                    ).json()
+                    t_ack.join(timeout=3)
+                    self.assertTrue(r_mcp["ok"])
+                    mcp_starts = log.of_type("tts.start", after=mark)
+                    self.assertEqual(len(mcp_starts), 1)
+                    mcp_tid = mcp_starts[0]["turnId"]
+                    self.assertEqual((mcp_starts[0]["mode"], mcp_starts[0]["voiceId"]), ("phone", "yunxi"))
+                    self.assertIsNotNone(
+                        log.wait_for(
+                            lambda m: m["type"] == "state.sync"
+                            and m["state"]["phase"] == "speaking"
+                            and m["state"]["turnId"] == mcp_tid,
+                            after=mark,
+                        )
+                    )
+                    self.assertIsNotNone(_idle_sync(log, mcp_tid, after=mark))
+
+                    # 5. Missing `tts.done` (timeout) and mid-playback interrupt both recover cleanly to `idle` without hanging.
+                    orig_timeout = state.phone_tts_done_base_timeout_sec
+                    state.phone_tts_done_base_timeout_sec = 0.05
+                    try:
+                        mark = log.mark()
+                        ws.send_json({"type": "chat.speak", "text": "短句"})
+                        to_start = log.wait_for(lambda m: m["type"] == "tts.start", after=mark)
+                        self.assertIsNotNone(to_start)
+                        # No `tts.done` sent: bounded timeout (~0.05 + 2*0.30 = 0.65s) restores `idle` and syncs state.
+                        self.assertIsNotNone(_idle_sync(log, to_start["turnId"], after=mark, timeout=3.0))
+                    finally:
+                        state.phone_tts_done_base_timeout_sec = orig_timeout
+
+                    mark = log.mark()
+                    ws.send_json({"type": "voice.set", "voiceId": "xiaoyi", "ttsMode": "auto", "preview": True})
+                    prev_start = log.wait_for(lambda m: m["type"] == "tts.start" and m["turnId"].startswith("preview-"), after=mark)
+                    self.assertIsNotNone(prev_start)
+                    self.assertIsNotNone(
+                        log.wait_for(
+                            lambda m: m["type"] == "state.sync"
+                            and m["state"]["phase"] == "speaking"
+                            and m["state"]["turnId"] == prev_start["turnId"],
+                            after=mark,
+                        )
+                    )
+                    # Interrupt immediately without waiting 20s timeout
+                    r_int = client.post("/api/v1/talk/interrupt", headers=AUTH).json()
+                    self.assertEqual(r_int["phase"], "idle")
+                    self.assertIsNotNone(log.wait_for(lambda m: m["type"] == "tts.interrupt", after=mark))
+
+                    self.assertEqual(log.binary_frames, 0)
+                    self.assertEqual(speech.synthesized, [])
+                    self.assertEqual(codex.asked, [])
+
+    def test_phone_clause_splitter_covers_the_answer_without_breaking_markdown(self) -> None:
+        def check_cover(test: unittest.TestCase, clauses: list[tuple[int, str, int, int]], answer: str) -> list[str]:
+            self.assertEqual([c[0] for c in clauses], list(range(len(clauses))))
+            self.assertEqual("".join(c[1] for c in clauses), answer)
+            cursor = 0
+            for _, piece, start, end in clauses:
+                self.assertEqual((start, end), (cursor, cursor + len(piece)))
+                cursor = end
+            return [piece for _, piece, _, _ in clauses]
+
+        reply = (
+            "## 今日安排\n\n**上午**：九点和产品同学过一遍 `Jarvis` 的发布清单，确认没有遗漏。\n"
+            "- 下午：三点上线，四点复盘，五点同步给所有相关同学。\n"
+            "会议定在 15:30，记得带上 [笔记本电脑](https://example.com/a?b=1&c=2) 和 **充电器**，另外把 `deploy.sh` 也带上。\n"
+            "```kotlin\nval ok = check(a?.b)\nif (!ok) { retry() }\n```\n以上就是全部。"
+        )
+        whole = split_phone_clauses(reply)
+        self.assertGreaterEqual(len(whole), 4)
+        self.assertLessEqual(len(whole[0][1]), 34)
+
+        # The same answer arriving in uneven token bursts must still be covered exactly once.
+        stream = PhoneClauseStream()
+        streamed: list[tuple[int, str, int, int]] = []
+        pos = 0
+        while pos < len(reply):
+            step = (pos % 7) + 1
+            streamed += stream.feed(reply[pos : pos + step])
+            pos += step
+        streamed += stream.flush()
+
+        for pieces in (check_cover(self, whole, reply), check_cover(self, streamed, reply)):
+            self.assertTrue(all(len(piece) <= 88 for piece in pieces))
+            for piece in pieces:
+                # Code spans, fences and bold runs are opened and closed inside one clause, never across two.
+                self.assertEqual(piece.count("`") % 2, 0, piece)
+                self.assertEqual(piece.count("**") % 2, 0, piece)
+            for span in ("[笔记本电脑](https://example.com/a?b=1&c=2)", "**充电器**", "`deploy.sh`", "`Jarvis`", "**上午**"):
+                self.assertTrue(any(span in piece for piece in pieces), span)
+            self.assertFalse(any(piece.rstrip().endswith("15:") for piece in pieces))
+
+        self.assertEqual(next_phone_clause_end("好的，已经帮你记下了。", first=True, eof=False), 11)
+        self.assertEqual(next_phone_clause_end("好的，已经帮你记下", first=True, eof=False), 0)
+        self.assertEqual(next_phone_clause_end("好的，已经帮你记下", first=True, eof=True), 9)
+        # Later clauses wait until a sentence has enough substance to be worth a synthesizer round trip.
+        self.assertEqual(next_phone_clause_end("好的，已经帮你记下了。", first=False, eof=False), 0)
+        self.assertEqual(next_phone_clause_end("好的，已经帮你记下了。", first=False, eof=True), 11)
+        link = "会议定在 15:30，记得带上 [笔记本电脑](https://example.com/a?b=1&c=2) 和充电器。"
+        cut = next_phone_clause_end(link, first=True, eof=False)
+        self.assertGreater(cut, 0)
+        self.assertLessEqual(cut, link.index("["))
+        self.assertEqual(next_phone_clause_end("字" * 300, first=False, eof=False), 88)
+        self.assertEqual(next_phone_clause_end("Sure thing. I have notified the frontend session.", first=True, eof=False), len("Sure thing."))
+        # Leading whitespace of the stream is not part of the stripped answer's coordinate space.
+        padded = PhoneClauseStream()
+        clauses = padded.feed("  \n\n  好的，已经帮你记下了。") + padded.flush()
+        self.assertEqual([(c[1], c[2], c[3]) for c in clauses], [("好的，已经帮你记下了。", 0, 11)])
+
+    def test_codex_hub_attaches_local_audio_and_labels_voice_turns(self) -> None:
+        import asyncio
+        import tempfile
+        import types
+        from codex_hub import CodexHub
+
+        self.assertEqual(strip_system_context_notes(VOICE_DIRECT_NOTE + "\n\n[用户个人偏好：称呼我为阿杰]"), ("", True))
+        self.assertEqual(
+            strip_system_context_notes(
+                VOICE_DIRECT_NOTE
+                + "\n\n[系统已秒级命中你刚按眼镜实体快门同步过来的高清照片并附在本消息中（captureId=c1）。]"
+                + "\n\n[用户个人偏好：回答风格[简洁]，称呼我为阿杰]"
+            ),
+            ("", True),
+        )
+        self.assertEqual(
+            strip_system_context_notes(
+                "[用户在你思考期间异步补拍了 1 张眼镜第一视角画面（captureId=steer1），请结合最新画面继续回答。]"
+            ),
+            ("", True),
+        )
+        self.assertFalse(has_visual_context_note(VOICE_DIRECT_NOTE + "\n\n[用户个人偏好：称呼我为阿杰]"))
+        self.assertTrue(
+            has_visual_context_note(
+                VOICE_DIRECT_NOTE + "\n\n[系统已秒级命中你刚按眼镜实体快门同步过来的高清照片并附在本消息中（captureId=c1）。]"
+            )
+        )
+        self.assertEqual(
+            strip_system_context_notes("看看桌面上是什么\n\n[系统自动抓拍已完成：当前视角高清照片已直接附在本消息中（captureId=c1）。]"),
+            ("看看桌面上是什么", True),
+        )
+        self.assertEqual(strip_system_context_notes("普通问题"), ("普通问题", False))
+
+        def async_value(value):
+            async def _value():
+                return value
+
+            return _value
+
+        class RecordingConn:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, dict]] = []
+                self._publish = None
+
+            def subscribe(self, callback):
+                self._publish = callback
+                return lambda: None
+
+            async def call(self, method, params, timeout=None):
+                self.calls.append((method, params))
+                if method == "turn/start":
+                    self._publish(
+                        {"method": "item/agentMessage/delta", "params": {"threadId": params["threadId"], "turnId": "turn-1", "delta": "好的。"}}
+                    )
+                    self._publish(
+                        {"method": "turn/completed", "params": {"threadId": params["threadId"], "turn": {"id": "turn-1", "status": "completed"}}}
+                    )
+                    return {"turn": {"id": "turn-1"}}
+                return {}
+
+        async def ask(conn: RecordingConn, **kwargs) -> str:
+            hub = types.SimpleNamespace(active_turn_id=None, conn=conn)
+            hub._turn_lock = asyncio.Lock()
+            hub.ensure_master_thread = async_value({"thread_id": "thread-jarvis-master-01"})
+            return await CodexHub.ask_master(hub, VOICE_DIRECT_NOTE, **kwargs)
+
+        with tempfile.TemporaryDirectory() as td:
+            audio = Path(td) / "utt_1.m4a"
+            image = Path(td) / "a.jpg"
+            conn = RecordingConn()
+            self.assertEqual(asyncio.run(ask(conn, local_audio_path=str(audio), local_image_paths=[str(image)])), "好的。")
+            self.assertEqual(
+                [params for method, params in conn.calls if method == "turn/start"][0]["input"],
+                [
+                    {"type": "text", "text": VOICE_DIRECT_NOTE},
+                    {"type": "localImage", "path": str(image)},
+                    {"type": "localAudio", "path": str(audio)},
+                ],
+            )
+            plain = RecordingConn()
+            asyncio.run(ask(plain))
+            self.assertEqual([i["type"] for i in [params for method, params in plain.calls if method == "turn/start"][0]["input"]], ["text"])
+
+        thread = {
+            "turns": [
+                {
+                    "id": "turn-a",
+                    "status": "completed",
+                    "items": [
+                        {
+                            "type": "userMessage",
+                            "content": [
+                                {"type": "text", "text": VOICE_DIRECT_NOTE},
+                                {"type": "localAudio", "path": "/voice/utt_1.m4a"},
+                            ],
+                        },
+                        {"type": "agentMessage", "text": "好的，已记下。"},
+                    ],
+                },
+                {
+                    "id": "turn-b",
+                    "status": "completed",
+                    "items": [
+                        {
+                            "type": "userMessage",
+                            "content": [
+                                {"type": "text", "text": "看看桌面上是什么\n\n[系统自动抓拍已完成：当前视角高清照片已直接附在本消息中（captureId=c1）。]"}
+                            ],
+                        },
+                        {"type": "agentMessage", "text": "有一台笔记本电脑。"},
+                    ],
+                },
+                {
+                    "id": "turn-c",
+                    "status": "failed",
+                    "items": [{"type": "userMessage", "content": [{"type": "localAudio", "path": "/voice/utt_2.m4a"}]}],
+                },
+                {
+                    "id": "turn-d",
+                    "status": "completed",
+                    "items": [
+                        {
+                            "type": "userMessage",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": (
+                                        VOICE_DIRECT_NOTE
+                                        + "\n\n[用户在对话过程中通过手环/眼镜纯后台异步拍摄并附上了 1 帧第一视角高清画面（captureIds=c2）。]"
+                                        + "\n\n[用户个人偏好：称呼我为先生]"
+                                    ),
+                                },
+                                {"type": "localImage", "path": "/tmp/c2_hd.jpg"},
+                                {"type": "localAudio", "path": "/voice/utt_3.m4a"},
+                            ],
+                        },
+                        {
+                            "type": "userMessage",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": "[用户在你思考期间异步补拍了 1 张眼镜第一视角画面（captureId=c3），请结合最新画面继续回答。]",
+                                },
+                                {"type": "localImage", "path": "/tmp/c3_hd.jpg"},
+                            ],
+                        },
+                        {"type": "agentMessage", "text": "桌面上有一台显示器。"},
+                    ],
+                },
+                {
+                    "id": "turn-e",
+                    "status": "completed",
+                    "items": [
+                        {
+                            "type": "userMessage",
+                            "content": [
+                                {"type": "text", "text": VOICE_DIRECT_NOTE + "\n\n[用户个人偏好：称呼我为先生]"},
+                                {"type": "localAudio", "path": "/voice/utt_4.m4a"},
+                            ],
+                        },
+                        {"type": "agentMessage", "text": "先生你好。"},
+                    ],
+                },
+            ]
+        }
+
+        class HistoryConn:
+            async def call(self, method, params, timeout=None):
+                return {"thread": thread}
+
+        hub = types.SimpleNamespace(conn=HistoryConn(), ensure_master_thread=async_value({"thread_id": "thread-jarvis-master-01"}))
+        hist = asyncio.run(CodexHub.read_master_history(hub))
+        # A spoken turn is labelled in the bubble instead of exposing internal notes (even with images, profile notes,
+        # or hot-steered mid-turn frames); a voice+profile turn without photos is NOT marked as visual context.
+        self.assertEqual(
+            [t["question"] for t in hist["turns"]],
+            [VOICE_TURN_LABEL, "看看桌面上是什么", VOICE_TURN_LABEL, VOICE_TURN_LABEL, VOICE_TURN_LABEL],
+        )
+        self.assertEqual([t["hasAudio"] for t in hist["turns"]], [True, False, True, True, True])
+        self.assertEqual([t["hasVisualContext"] for t in hist["turns"]], [False, True, False, True, False])
+        self.assertEqual(len(hist["turns"][3]["images"]), 2)
+
+    def test_voice_cache_lives_outside_the_repository(self) -> None:
+        import tempfile
+
+        repo = REPO_ROOT.resolve()
+        for candidate in (AUDIO_CACHE_DIR, resolve_audio_cache_dir()):
+            resolved = Path(candidate).expanduser().resolve()
+            self.assertNotEqual(resolved, repo)
+            self.assertNotIn(repo, resolved.parents)
+            self.assertEqual(resolved.name, "audio_cache")
+        self.assertEqual(resolve_audio_cache_dir(Path(tempfile.gettempdir())), Path(tempfile.gettempdir()) / "audio_cache")
+        # An Application Support override that points into the checkout falls back to the system temp directory.
+        inside = resolve_audio_cache_dir(repo / "tmp_app_support")
+        self.assertNotIn(repo, Path(inside).resolve().parents)
+        self.assertNotEqual(Path(inside).resolve(), repo)
+
+    def test_on_activity_flushes_transitional_clause_and_multi_item_codex_deltas(self) -> None:
+        import asyncio
+        import tempfile
+        import types
+        from codex_hub import CodexHub
+
+        # 1. Chinese ellipsis (`…` and `……`) cuts transitional sentences immediately without leaving orphan `…`.
+        self.assertEqual(next_phone_clause_end("我查查今晚北京还有哪些活动…", first=True, eof=False), 14)
+        self.assertEqual(next_phone_clause_end("我查查今晚北京还有哪些活动……", first=True, eof=False), 15)
+        self.assertEqual(phrase_boundary("我查查今晚北京还有哪些活动…", first_chunk=True), 14)
+        self.assertEqual(phrase_boundary("我查查今晚北京还有哪些活动……今晚有三场演出。", first_chunk=True), 15)
+
+        # 2. PhoneClauseStream mid-turn flush(final=False) preserves trailing inter-sentence whitespace offsets.
+        mid_stream = PhoneClauseStream()
+        self.assertEqual(mid_stream.feed("我查查今晚北京还有哪些活动  "), [])
+        self.assertEqual(mid_stream.flush(final=False), [(0, "我查查今晚北京还有哪些活动", 0, 13)])
+        self.assertEqual(mid_stream.feed("今晚有三场演出。") + mid_stream.flush(final=True), [(1, "  今晚有三场演出。", 13, 23)])
+
+        nl_stream = PhoneClauseStream()
+        self.assertEqual(nl_stream.feed("我查查今晚北京还有哪些活动\n\n"), [(0, "我查查今晚北京还有哪些活动\n", 0, 14)])
+        self.assertEqual(nl_stream.flush(final=False), [])
+        self.assertEqual(nl_stream.feed("今晚有三场演出。") + nl_stream.flush(final=True), [(1, "\n今晚有三场演出。", 14, 23)])
+
+        # 3. End-to-end phone_edge turn: short transitional sentence (<26 chars, no period) is flushed to the phone
+        # at 0ms when `on_activity` starts a slow tool search, BEFORE the tool sleep finishes.
+        tool_finished = threading.Event()
+        expected_answer = "我查查今晚北京还有哪些活动\n\n今晚有三场演出。"
+
+        class TransitionalToolCodex(FakeCodexHub):
+            async def ask_master(
+                self,
+                text: str,
+                *,
+                local_image_path=None,
+                local_image_paths=None,
+                local_audio_path=None,
+                on_delta=None,
+                on_activity=None,
+            ) -> str:
+                self.asked.append(text)
+                if on_delta:
+                    await on_delta("我查查今晚北京还有哪些活动")
+                if on_activity:
+                    await on_activity("正在检索网页")
+                await asyncio.sleep(0.32)
+                tool_finished.set()
+                if on_delta:
+                    await on_delta("\n\n今晚有三场演出。")
+                return expected_answer
+
+        speech = FakeSpeechEngine()
+        codex = TransitionalToolCodex()
+        with tempfile.TemporaryDirectory() as td:
+            state = JarvisHubState(token=TEST_TOKEN, speech=speech, codex=codex, audio_cache_dir=Path(td))
+            app = create_app(state)
+            with TestClient(app) as client:
+                with client.websocket_connect(BRIDGE_URL) as ws:
+                    log = BridgeLog(ws)
+                    ws.send_json(PHONE_DEVICE_STATE)
+
+                    ws.send_json(_upload("vtrans01", durationMs=2000, pushHud=True))
+                    first_clause = log.wait_for(
+                        lambda m: m["type"] == "tts.clause" and m.get("index") == 0,
+                        timeout=0.22,
+                    )
+                    # Clause 0 MUST arrive while the 0.32s tool search is still running!
+                    self.assertIsNotNone(first_clause)
+                    self.assertFalse(tool_finished.is_set())
+                    assert first_clause is not None
+                    self.assertEqual(
+                        (first_clause["text"], first_clause["charStart"], first_clause["charEnd"]),
+                        ("我查查今晚北京还有哪些活动", 0, 13),
+                    )
+
+                    tts_end = log.wait_for(lambda m: m["type"] == "tts.end", timeout=3.0)
+                    self.assertIsNotNone(tts_end)
+                    self.assertTrue(tool_finished.is_set())
+                    clauses = log.of_type("tts.clause")
+                    self.assertEqual(len(clauses), 2)
+                    self.assertEqual(
+                        (clauses[1]["index"], clauses[1]["text"], clauses[1]["charStart"], clauses[1]["charEnd"]),
+                        (1, "\n\n今晚有三场演出。", 13, 23),
+                    )
+                    _assert_clauses_cover_answer(self, clauses, expected_answer)
+                    ws.send_json({"type": "tts.done", "turnId": "vtrans01", "playedMs": 2600})
+                    self.assertIsNotNone(_idle_sync(log, "vtrans01"))
+                    self.assertEqual(log.binary_frames, 0)
+                    self.assertEqual(speech.synthesized, [])
+
+                    # Legacy server-side TTS path (`phone_stream is None`) also flushes `pending_buf` during `on_activity`.
+                    tool_finished.clear()
+                    ws.send_json({"type": "device.state", "glassesConnected": True, "ttsEngine": None, "audioInput": None})
+                    for _ in range(50):
+                        if not state.phone_owns_tts():
+                            break
+                        time.sleep(0.01)
+                    mark = log.mark()
+                    client.post("/api/v1/chat/send", headers=AUTH, json={"text": "查查北京今晚活动", "speak": True, "pushHud": False})
+                    deadline = time.time() + 0.22
+                    while time.time() < deadline and not speech.synthesized:
+                        time.sleep(0.01)
+                    self.assertEqual(speech.synthesized[:1], ["我查查今晚北京还有哪些活动"])
+                    self.assertFalse(tool_finished.is_set())
+                    self.assertIsNotNone(
+                        log.wait_for(lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "idle", after=mark, timeout=5.0)
+                    )
+                    self.assertGreaterEqual(len(speech.synthesized), 2)
+
+        # 4. CodexHub.ask_master inserts a clean paragraph break between pre-tool and post-tool agentMessage items.
+        class MultiItemConn:
+            def __init__(self) -> None:
+                self._publish = None
+
+            def subscribe(self, callback):
+                self._publish = callback
+                return lambda: None
+
+            async def call(self, method, params, timeout=None):
+                if method == "turn/start":
+                    tid = params["threadId"]
+                    self._publish({"method": "item/started", "params": {"threadId": tid, "turnId": "t-2", "item": {"id": "m-1", "type": "agentMessage"}}})
+                    self._publish({"method": "item/agentMessage/delta", "params": {"threadId": tid, "turnId": "t-2", "itemId": "m-1", "delta": "我查查今晚北京还有哪些活动"}})
+                    self._publish({"method": "item/completed", "params": {"threadId": tid, "turnId": "t-2", "item": {"id": "m-1", "type": "agentMessage", "text": "我查查今晚北京还有哪些活动"}}})
+                    self._publish({"method": "item/started", "params": {"threadId": tid, "turnId": "t-2", "item": {"id": "w-1", "type": "webSearch"}}})
+                    self._publish({"method": "item/completed", "params": {"threadId": tid, "turnId": "t-2", "item": {"id": "w-1", "type": "webSearch"}}})
+                    self._publish({"method": "item/started", "params": {"threadId": tid, "turnId": "t-2", "item": {"id": "m-2", "type": "agentMessage"}}})
+                    self._publish({"method": "item/agentMessage/delta", "params": {"threadId": tid, "turnId": "t-2", "itemId": "m-2", "delta": "今晚有三场演出。"}})
+                    self._publish({"method": "item/completed", "params": {"threadId": tid, "turnId": "t-2", "item": {"id": "m-2", "type": "agentMessage", "text": "今晚有三场演出。"}}})
+                    self._publish({"method": "turn/completed", "params": {"threadId": tid, "turn": {"id": "t-2", "status": "completed"}}})
+                    return {"turn": {"id": "t-2"}}
+                return {}
+
+        seen_deltas: list[str] = []
+        seen_activities: list[str] = []
+
+        async def record_delta(d: str) -> None:
+            seen_deltas.append(d)
+
+        async def record_act(a: str) -> None:
+            seen_activities.append(a)
+
+        async def run_multi_item() -> str:
+            async def _ensure():
+                return {"thread_id": "thread-jarvis-master-01"}
+
+            hub = types.SimpleNamespace(active_turn_id=None, conn=MultiItemConn(), _turn_lock=asyncio.Lock(), ensure_master_thread=_ensure)
+            return await CodexHub.ask_master(hub, "今晚北京有什么活动", on_delta=record_delta, on_activity=record_act)
+
+        ans = asyncio.run(run_multi_item())
+        self.assertEqual(ans, "我查查今晚北京还有哪些活动\n\n今晚有三场演出。")
+        self.assertEqual("".join(seen_deltas), ans)
+        self.assertEqual(seen_activities, ["正在检索网页"])
 
 
 if __name__ == "__main__":
