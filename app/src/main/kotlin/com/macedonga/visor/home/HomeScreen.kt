@@ -115,10 +115,6 @@ import com.macedonga.visor.stage.variantsOf
 import com.macedonga.visor.ui.allows
 import com.macedonga.visor.ui.rememberHaptics
 import com.macedonga.visor.ui.rememberTrailingFold
-import com.macedonga.visor.update.REPO_URL
-import com.macedonga.visor.update.StarAsk
-import com.macedonga.visor.update.StarSheet
-import com.macedonga.visor.update.openLink
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -153,7 +149,6 @@ class HomeViewModel @Inject constructor(
     val pairs: Pairs,
     val band: BandLink,
     val bands: Bands,
-    val star: StarAsk,
     val jarvis: JarvisBridge,
 ) : ViewModel() {
     /** The LE link is up: the glasses are right here, whatever RFCOMM says. */
@@ -613,4 +608,3 @@ private const val REFRESH_MS = 60_000L
 private const val ADD_PAGE = "+"
 // The ghost on the add page sways more than a pair at rest.
 private const val GHOST_LIVELINESS = 1f
-private const val STAR_DELAY_MS = 4_000L

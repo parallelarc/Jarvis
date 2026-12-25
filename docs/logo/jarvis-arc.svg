@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="160" height="160">
+  <defs>
+    <radialGradient id="jarvis-bg" cx="50%" cy="42%" r="65%">
+      <stop offset="0%" stop-color="#0E1E30" />
+      <stop offset="55%" stop-color="#070D16" />
+      <stop offset="100%" stop-color="#030508" />
+    </radialGradient>
+    <linearGradient id="jarvis-cyan" x1="36%" y1="30%" x2="64%" y2="72%">
+      <stop offset="0%" stop-color="#F5FCFF" />
+      <stop offset="48%" stop-color="#45E3FF" />
+      <stop offset="100%" stop-color="#0095FF" />
+    </linearGradient>
+  </defs>
+  <rect width="108" height="108" rx="24" fill="url(#jarvis-bg)" />
+  <circle cx="54" cy="54" r="34" fill="none" stroke="#29D8FF" stroke-opacity="0.14" stroke-width="0.9" />
+  <path d="M54,26 A28,28 0 0,1 80.5,45 M80.5,63 A28,28 0 0,1 54,82 M33.8,73.4 A28,28 0 0,1 27.5,45"
+        fill="none" stroke="#29D8FF" stroke-opacity="0.48" stroke-width="2.4" stroke-linecap="round" />
+  <path d="M45,35 L66,35 L66,41 L61,41 L61,60 C61,68.8 54.8,74.5 46.2,74.5 C40.4,74.5 36.2,71.6 34.2,66.8 L39.8,63.8 C41.1,66.8 43.3,68.3 46.3,68.3 C51.2,68.3 54.4,65.2 54.4,59.8 L54.4,41 L45,41 Z"
+        fill="url(#jarvis-cyan)" />
+  <circle cx="40.5" cy="48.5" r="3.8" fill="url(#jarvis-cyan)" />
+</svg>

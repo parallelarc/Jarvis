@@ -1,21 +1,27 @@
 # Jarvis 架构演进与里程碑
 
-[返回首页](README.md) · [服务端手册](server/jarvis/README.md)
+[返回首页](README.md) · [工程规范 (AGENTS.md)](AGENTS.md) · [Meta 眼镜 SDK 手册](docs/sdk/README.md)
 
-## 设计原则（Jarvis v2）
+---
 
-1. **单一主控会话调度全局**：手机、手表、眼镜始终只连接 Mac 上唯一的 **「Jarvis · 眼镜主控」** Codex 会话，无需在小屏幕或镜片上翻页挑选会话 ID；跨项目任务由主控会话通过 `codex_orchestrator` MCP 直接查看、新建或指挥电脑上的其他 Codex 会话。
-2. **Android 纯硬件外设化**：Android 客户端不维护对话历史或模型状态，仅通过一条持久双向 WebSocket 向 `jarvisd` 提供麦克风连续流（自动跨 60 秒固件采样边界续流）、蓝牙音频流式播放、28sp 提词器中文 HUD 与相机快门/Airship 高清原图拉取。
-3. **运行时网络解耦**：废除编译期写死证书与 IP，统一单端口 HTTP/WebSocket + Bearer Token，局域网、USB 与 Tailscale 外网 5G 随时切换无需重新编译 APK。
+## 已落地核心里程碑（Jarvis v2.0）
 
-## 能力矩阵
-
-| 模块 | 状态 | 说明 |
+| 模块 | 状态 | 核心技术突破 |
 | --- | --- | --- |
-| Mac 单端口常驻中枢 (`jarvisd`) | 已落地 | 统一承载 Android 持久 WS、Watch Toggle REST API 与内部硬件 RPC |
-| Codex 共享守护进程直连 | 已落地 | 通过 `ws+unix://` 直连 `~/.codex/app-server-control/app-server-control.sock`，零 `OTHER_WRITER` 抢锁 |
-| `codex_orchestrator` 常驻 MCP | 已落地 | 支持列出、检查、新建、打断及向本机任意 Codex 会话派发/追加（`steer`）指令 |
-| `visor_glasses` 常驻 MCP | 已落地 | 24/7 可用，支持电量/状态查询、提词器 HUD 投屏、语音通知播报、快门预览与 Airship 全分辨率原图获取 |
-| 长语音流式转写与自动续流 | 已落地 | Android 驱动层捕获 `6101` 自动无缝续开下一段 `svc15` 流；Mac 端 `Zipformer` 实时上屏 + `SenseVoice` 分段定稿 |
-| 锁屏通知与 Apple Watch 遥控 | 已落地 | 前台服务持有会话，锁屏通知栏与 `/api/v1/talk/toggle`（快捷指令 / 原生 watchOS 双指互点）同步控制 |
-| 单眼镜加密配对恢复 | 已落地 | 从 Visor 加密备份仅更新当前眼镜配对密钥，保留本机其余设置 |
+| **Mac 单端口中枢与 Codex 主控直连** | 已落地 | `jarvisd`（`:18768`）统一承载 Android 持久 WS、手机对话流 REST 与 Watch Toggle；通过 `ws+unix://` 直连共享 Codex 守护进程 `Jarvis · 眼镜主控`，零抢锁 |
+| **三大常驻 MCP 工具矩阵（46 项）** | 已落地 | `visor_glasses`（27 项）、`visor_phone`（14 项）、`codex_orchestrator`（5 项）全自动免审批热注册，打通眼镜、随身手机与全电脑多项目会话调度 |
+| **免掏手机离线唤醒与零死麦窗** | 已落地 | 保持高通唤醒 DSP 总门控常开并静音原生叮咚音、自动清理残留 `390` 录入锁、`0ms` 秒关原生 Meta 浮层、首帧真实 PCM 到达才提示「正在听」 |
+| **跨 60 秒连续收音与双引擎零间隔 TTS** | 已落地 | 捕获 `6101` 自动跨 60 秒续流 + `SenseVoice` 分段定稿；纯 IPv4 直连流式神经语音 + 首句秒出/后续多句合并预取（句间 0ms 停顿）+ 8-bit MLX Qwen3 离线兜底 |
+| **零界面 12.2MP 快门与 `svc10` 无感高清传图** | 已落地 | `ROBUSTA` 原生 12.2MP 快门 + `svc10 addWifi/dropWifi` 会话内并发挂载 5GHz Wi-Fi Direct（**0.45 秒**传完 3MB 原图、彻底消除 `"Open the Meta AI to reconnect"` 横幅与 `240×320` 糊图） |
+| **光波导多页排版与语音时间轴同步翻页** | 已落地 | `600×600` 视窗 30 列×6 行自动分页与避头标点，按蓝牙真实播放时钟自动同步翻页，同时支持语音「下一页/上一页」、手机翻页条与虚拟手环控页 |
+| **子流 1 软件虚拟肌电手环 (`VirtualBand`)** | 已落地 | 基于 `svc150` 租约与 `svc36/svc79` 自适应信任在手机内存模拟 Neural Band（`svc52822`），无物理手环亦可远程唤醒/滑动/确认镜片 UI |
+| **Jarvis 2.0 极夜黑 + 电光青深度定制客户端** | 已落地 | 全套专属 Arc-HUD 图标与电光青开屏动画、三栏无重复底部导航（主界面 / 对话 / 我的），并将高功耗 `Live AI` 收纳至默认折叠的实验室归档舱 |
+| **Meta 眼镜 SDK 标准文档与单一真源治理** | 已落地 | 建立 `docs/sdk/` 全中文 9 篇协议与避坑标准文档，统一中文 `AGENTS.md` 并通过 `CLAUDE.md -> AGENTS.md` 软链接消除双份维护负担 |
+
+---
+
+## 下一阶段演进方向
+
+1. **户外 5G 无感漫游与开机自启固化**：完善 Mac 端 `~/Library/LaunchAgents/com.parallelarc.jarvisd.plist` 登录自启与手机-Mac Tailscale 虚拟网段自动漫游切换。
+2. **后台 Codex 任务完成主动播报**：当被主控派发任务的后台项目 Codex 会话执行完毕或遇到阻塞时，主动向眼镜推送轻提示音、一页结论 HUD 与简短语音汇报。
+3. **长期个人记忆与主控上下文自动压缩**：维护结构化本机 `JARVIS_MEMORY.md`，并在主控会话超长时自动归档摘要，保持毫秒级首字响应。

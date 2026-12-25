@@ -1,52 +1,25 @@
-name: Bug report
-description: Something in Visor does not work as it should.
+name: 问题记录 (Bug Report)
+description: 记录 Jarvis 眼镜连接、语音唤醒、多页 HUD、高清拍照或 Mac jarvisd 协同异常。
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        Security problems go through the Security tab, not here. See SECURITY.md.
-        Remove serial numbers, Bluetooth addresses, tokens and API keys from everything you paste.
+        提交前请务必隐去眼镜序列号、蓝牙 MAC 地址、`jarvis.token` 与任何 API 密钥（详见 `SECURITY.md` 与 `docs/sdk/08-pitfalls-and-troubleshooting.md`）。
   - type: textarea
-    id: what
+    id: symptom
     attributes:
-      label: What happened
-      description: What you did, what you expected, and what happened instead.
-    validations:
-      required: true
-  - type: textarea
-    id: steps
-    attributes:
-      label: Steps to reproduce
-      placeholder: |
-        1. Open the Live view
-        2. ...
-    validations:
-      required: true
-  - type: input
-    id: version
-    attributes:
-      label: Visor version
-      description: Settings, About.
-    validations:
-      required: true
-  - type: input
-    id: glasses
-    attributes:
-      label: Glasses and firmware
-      placeholder: Ray-Ban Meta (Gen 2), 72387580077200100
-    validations:
-      required: true
-  - type: input
-    id: phone
-    attributes:
-      label: Phone and Android version
-      placeholder: Pixel 9, Android 16
+      label: 现象描述
+      description: 做了什么操作，预期表现是什么，实际发生了什么？
     validations:
       required: true
   - type: textarea
-    id: log
+    id: env
     attributes:
-      label: Event log
-      description: Settings, Advanced, Event log, Share. Paste the part around the problem.
-      render: text
+      label: 硬件与版本环境
+      description: 眼镜型号与固件号（如 Meta Ray-Ban Display v131）、手机型号与系统版本、连接方式（局域网 / USB / Tailscale）。
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志片段
+      description: 可附上手机端事件日志（event_log）或 Mac 端 `server/jarvis/jarvis.sh logs` 的相关片段。

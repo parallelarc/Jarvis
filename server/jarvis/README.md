@@ -1,53 +1,42 @@
 # Jarvis Mac 常驻中枢 (`server/jarvis`)
 
-单端口（默认 `18768`）统一承载 Android 眼镜硬件桥持久 WebSocket、Apple Watch 双指互点 REST 接口、本地流式/分段中文语音管线，以及接入本机共享 Codex 守护进程的两大常驻 MCP 服务。
+单端口（默认 `18768`）统一承载 Android 眼镜硬件外设桥持久 WebSocket（`/ws/bridge`）、手机「对话」Tab 历史流与手动触发接口、Apple Watch 双指互点 REST 接口、本地流式/分段中文语音识别、零句间间隔双引擎神经语音合成、镜片多页 HUD 时间轴同步翻页，以及接入本机共享 Codex 守护进程的**三大常驻 MCP 服务（共 46 项工具）**。
 
-## 常用命令
+> 完整双向协议帧字段与全部 46 项 MCP 工具签名详见 [../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md)。
+
+---
+
+## 1. 服务管理命令
 
 ```sh
-./jarvis.sh start      # 注册双 MCP + 确保「Jarvis · 眼镜主控」会话就绪 + 启动后台服务
+./jarvis.sh start      # 热注册三大 MCP + 确保「Jarvis · 眼镜主控」会话就绪 + 启动 launchd 后台服务
 ./jarvis.sh status     # 查看运行 PID、局域网/USB/Tailscale 地址、Token 与最近日志
-./jarvis.sh restart    # 重启后台服务
-./jarvis.sh stop       # 停止后台服务并移除 USB 端口转发
-./jarvis.sh logs       # 实时跟踪日志
+./jarvis.sh restart    # 修改 server/jarvis/*.py 后必须执行重启使新代码生效！
+./jarvis.sh stop       # 停止后台服务并清理 USB 端口转发
+./jarvis.sh logs       # 实时跟踪 jarvisd.log 与 jarvisd-error.log
 ```
 
-## HTTP 与 WebSocket 接口
+---
 
-所有 `/api/v1/*`（除 `/api/v1/health`）与 `/ws/bridge` 均通过 `Authorization: Bearer <token>` 或 `?token=<token>` 鉴权：
+## 2. 核心源码文件职责
 
-- `GET /api/v1/health`：存活检查
-- `GET /api/v1/status`：返回手机/眼镜在线状态、电量、当前阶段（`idle | starting | recording | thinking | speaking`）、录音秒数、实时转写、上轮摘要及当前绑定的主控会话信息
-- `POST /api/v1/talk/toggle`：**Apple Watch 双指互点核心接口**
-  - 空闲时：通知手机开启眼镜麦克风，**等待眼镜首帧有效音频确认后**才返回 `phase=recording`
-  - 收音中：停止收音、完成 `SenseVoice` 高精度定稿并异步送入「Jarvis · 眼镜主控」会话
-  - 思考/播报中：立即打断当前播报与轮次，并开启新一轮收音
-- `POST /api/v1/talk/start` / `stop` / `cancel` / `interrupt`：显式幂等控制接口
-- `GET / POST /api/v1/master-thread`：查看或切换绑定的主控 Codex 会话（传 `{"threadId": "..."}`）
-- `GET / POST /api/v1/voice`：查看或动态切换贾维斯默认播报音色与引擎模式（支持 `xiaoxiao` 晓晓女声 / `xiaoyi` 晓伊女声 / `yunxi` 云希男声 / `yunjian` 云健男声，以及 `auto` 96kbps 流式神经音色+8-bit MLX 离线兜底 / `local` 纯本机离线模式）
-- `WS /ws/bridge`：Android `JarvisBridge` 唯一持久双向多路复用连接
+| 文件 | 说明 |
+| --- | --- |
+| `jarvisd.py` | Starlette 单端口核心状态机：语音轮次生命周期、硬件口令零延迟快路、高清实拍预抓取、多句合并 TTS 预取协程、多页 HUD 音频时钟同步翻页 |
+| `speech_engine.py` | 语音处理引擎：`Sherpa-ONNX Zipformer` 实时流式字幕、`SenseVoice` 离线高精度分段定稿、唤醒前缀剥离、全双工反回声校验、`paginate_for_hud` 光波导分页排版器 |
+| `neural_voice.py` | 在线流式高拟真神经语音（`晓晓 / 晓伊 / 云希 / 云健`）：常驻纯 IPv4 `TCPConnector` 连接池、直连优先与失效代理自动熔断、`speech.config + ssml` 原子连发、响度母带软限幅 |
+| `qwen_voice.py` | Apple Silicon 本机离线 `Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit`（`0.34s` 低延迟流式步长，断网自动无缝接管） |
+| `codex_hub.py` | 通过 `ws+unix://` 直连 `~/.codex/app-server-control/app-server-control.sock`，管理 `Jarvis · 眼镜主控` 会话、历史读取、热注入图片（`steer`）与跨会话调度 |
+| `mcp_glasses.py` | `visor_glasses` 常驻 MCP 服务（27 项眼镜感知、相机、多页 HUD、导航、计时器与虚拟手环工具） |
+| `mcp_phone.py` | `visor_phone` 常驻 MCP 服务（14 项随身手机 GPS、天气、日历、媒体、通知快捷回复、电话与短信工具） |
+| `mcp_orchestrator.py` | `codex_orchestrator` 常驻 MCP 服务（5 项全电脑 Codex 会话列表、检查、派发/热注入、新建与中止工具） |
+| `register_mcp.py` | 将三大 MCP 服务与免审批策略写入本机 Codex 守护进程并热重载 |
+| `test_jarvis.py` | 覆盖语音分段、唤醒零死麦窗、高清图门禁、多句合并 TTS、多页语音同步 HUD、全双工反回声打断与三大 MCP 的完整单测与集成测试套件 |
 
-## 两大常驻 MCP 工具集
+---
 
-由 `register_mcp.py` 自动写入并热加载到本机 Codex 守护进程（`~/.codex/app-server-control/app-server-control.sock`）：
-
-1. **`visor_glasses`**（随时从眼镜语音或电脑键盘调用）：
-   - `glasses_status`：查看眼镜连接、电量、固件与语音状态
-   - `glasses_hud_show` / `glasses_hud_close`：在眼镜 28sp 提词器 HUD 上显示或关闭中文卡片
-   - `glasses_speak`：通过当前高拟真贾维斯音色（支持男女声热切换）向眼镜播报语音通知
-   - `glasses_take_photo`：纯后台无感触发眼镜异步实拍并返回预览图与 `captureId`
-   - `glasses_capture_video_clip`：纯后台无感录制眼镜短视频并抽取多帧时间线关键帧
-   - `glasses_get_hd_photo`：按 `captureId`（或 `latest`）通过 Airship 拉取全分辨率高清原图
-   - `glasses_list_captures`：列出眼镜最近拍摄的媒体记录
-2. **`codex_orchestrator`**（供「Jarvis · 眼镜主控」调度全电脑工作）：
-   - `codex_list_sessions`：列出本机活跃/最近的 Codex 会话
-   - `codex_inspect_session`：查看指定会话的工作目录、状态与最近几轮进展
-   - `codex_send_to_session`：向指定会话派发新指令或向运行中的轮次无缝追加指令（`turn/steer`）
-   - `codex_create_session`：在指定项目目录新建命名 Codex 会话并启动任务
-   - `codex_interrupt_session`：中止指定会话正在执行的任务
-
-## 运行单元测试
+## 3. 运行测试套件
 
 ```sh
-"$HOME/Library/Caches/visor-build/p1/venv/bin/python" -m unittest discover -v
+"$HOME/Library/Caches/visor-build/p1/venv/bin/python" -m unittest -v test_jarvis.py
 ```
