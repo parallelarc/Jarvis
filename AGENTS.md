@@ -11,9 +11,10 @@
 1. **Android 端是“零 AI 逻辑”的纯硬件外设桥**（`app/.../jarvis/JarvisBridge.kt`）：
    - 手机端只负责与眼镜维持底层 AirShield 加密蓝牙（BLE L2CAP / RFCOMM）与按需 5GHz Wi-Fi Direct 连接，驱动**离线唤醒拦截、跨 60 秒连续麦克风收音、蓝牙 A2DP 24kHz 流式播报、28sp 提词器多页 HUD 渲染、12.2MP 原生快门与无感导图、软件虚拟肌电手环（子流 1）及手机伴侣能力**；
    - 手机端**不存储主对话推理逻辑**，通过唯一一条持久多路复用 WebSocket（`/ws/bridge`）连接 Mac 端 `jarvisd`。
+   - **手机自持语音轮次与端侧神经 TTS**（`PhoneVoiceCapture.kt` / `PhoneNeuralTts.kt`）：端侧能量 VAD 断句并整段编码为 AAC-LC 后以单个 `mic.audio` 上传，`jarvisd` 跳过 ASR、把语音原样交给 Codex 主控并只回传纯文本 `tts.clause`；手机直连 Edge ReadAloud 合成、经 A2DP 播放并按播放头位置 0ms 同步翻页。手机 ↔ Mac 隧道（5G / Tailscale DERP）**双向都不传实时 PCM**，只传信令、文本与整段压缩语音。
    - 原版实时持续视频流对话（`Live AI`）作为高功耗实验能力，**完整保留但默认折叠收纳于「我的 → Jarvis 语音助手 → 实验室归档」与「高级设置」中**，不得干扰日常 `Hi Jarvis` 唤醒主链路。
 2. **Mac 端 `jarvisd`（`server/jarvis/jarvisd.py`，默认端口 `18768`）是统一状态与语音中枢**：
-   - 承载实时流式 + 分段离线 ASR（`Sherpa-ONNX Zipformer + SenseVoice`）、零间隔预合成双引擎 TTS（常驻 IPv4 `Edge Neural ReadAloud` + 本机 Apple Silicon `8-bit MLX Qwen3-TTS` 自动离线兜底）、多页 HUD 排版与音频时间轴同步翻页；
+   - 承载实时流式 + 分段离线 ASR（`Sherpa-ONNX Zipformer + SenseVoice`）、零间隔预合成双引擎 TTS（常驻 IPv4 `Edge Neural ReadAloud` + 本机 Apple Silicon `8-bit MLX Qwen3-TTS` 自动离线兜底）、多页 HUD 排版与音频时间轴同步翻页（服务于未上报 `audioInput = "codex_direct"` / `ttsEngine = "phone_edge"` 的旧版桥；手机直通轮次在 Mac 端不转写、不合成）；
    - 通过本机共享 Unix Socket（`~/.codex/app-server-control/app-server-control.sock`）直连持久 Codex 主控会话 **`Jarvis · 眼镜主控`**，并通过三大常驻 MCP 服务（`jarvis_glasses` 27 项 + `jarvis_phone` 14 项 + `codex_orchestrator` 5 项 = **46 项免审批工具**）接管眼镜、手机与全电脑 Codex 会话调度。
 
 ---
@@ -27,6 +28,7 @@
 | `core/protocol`、`core/transport`、`core/session` | DataX 帧封装、ECDH/ECDSA 握手、L2CAP/RFCOMM/TCP 管道、AirShield 多子流与 `svc10` 双链路切换 | [docs/sdk/01-transport-and-airshield.md](docs/sdk/01-transport-and-airshield.md) |
 | 全量 `svc*` 服务总线 | `svc5` ~ `svc53210` 所有服务号、MessageType、Thrift/Protobuf 字段字典 | [docs/sdk/02-service-catalog.md](docs/sdk/02-service-catalog.md) |
 | `core/assistant`、`server/jarvis/*voice*.py` | 离线唤醒 DSP 门控、0ms 原生浮层消隐、60s 自动续流收音、零间隔流式 TTS 与全双工打断 | [docs/sdk/03-voice-wake-and-audio.md](docs/sdk/03-voice-wake-and-audio.md) |
+| `app/.../jarvis/PhoneVoiceCapture.kt`、`PhoneNeuralTts.kt`、`server/jarvis/codex_hub.py` | 手机自持语音轮次（端侧 VAD + AAC 编码）、`localAudio` 直通 Codex、端侧神经 TTS 与镜片 0ms 翻页 | [docs/sdk/03-voice-wake-and-audio.md](docs/sdk/03-voice-wake-and-audio.md) · [docs/sdk/07-jarvisd-bridge-and-mcp-api.md](docs/sdk/07-jarvisd-bridge-and-mcp-api.md) |
 | `core/media`、`core/connection/Shutter.kt` | `ROBUSTA` 12.2MP 快门、`svc20` Airship 传图、`svc10` 0.45s 无感 Wi-Fi 同步、异步短视频抽帧 | [docs/sdk/04-camera-and-media-pipeline.md](docs/sdk/04-camera-and-media-pipeline.md) |
 | `core/connection/Teleprompter.kt`、`app/.../band` | `600×600` 光波导多页 HUD 排版、语音同步翻页、Display 系统工具、`svc52822` 虚拟手环 | [docs/sdk/05-display-hud-and-virtual-band.md](docs/sdk/05-display-hud-and-virtual-band.md) |
 | `core/settings`、`core/media/GlassesConfig.kt` | `svc31` / `svc33` RLDrive 设置读写节流、Wi-Fi BugReport MobileConfig 参数读写 | [docs/sdk/06-settings-and-mobileconfig.md](docs/sdk/06-settings-and-mobileconfig.md) |
@@ -35,18 +37,19 @@
 
 ---
 
-## 3. 硬件与协议十大红线（Agent 严禁违反）
+## 3. 硬件与协议十一大红线（Agent 严禁违反）
 
 1. **严禁修改 Android `applicationId`（必须保持 `com.macedonga.visor.lab`）**：眼镜配对私钥与虚拟手环身份绑定在 Android Keystore 与该应用沙箱下，改包名会导致无法覆盖升级并丢失眼镜配对。
 2. **严禁将眼镜 `wakeword_enabled` 设为 `false`**：在 `v131` 固件上，`wakeword_enabled` 是高通唤醒 DSP 芯片的总电源门控；设为 `false` 会导致自定义唤醒词（`Hi Jarvis` / `Hey Jarvis`）彻底失灵。屏蔽原生 Meta 必须采用组合方案：`wakeword_enabled = "true"` + `wakeword_sound_enabled = "false"` + 停用旧版内置回复器 + `MT_START_INTERACTION (1023)` 内 0ms 瞬时发送 `dismissNativeWakeOverlayNow` + 启动时 `closeStaleWakeEnrollmentSessions()` 清理残留 `EV_SESSION_BEGIN (390)` 录入锁。
-3. **严禁在麦克风尚未收到真实首帧 PCM 前上屏显示「请直接说话 / 正在听」**：必须等 `CustomWakeWord.streamContinuous` 或手机麦产生真实非零音频帧（`notifyMicLive` -> `mic.started`）后才渲染「正在听」，杜绝唤醒后前 2~3 秒漏字死麦窗。
+3. **严禁在麦克风尚未收到真实首帧 PCM 前上屏显示「请直接说话 / 正在听」**：必须等 `CustomWakeWord.streamContinuous` 或手机麦产生真实非零音频帧（`notifyMicLive` -> `mic.started`）后才渲染「正在听」，杜绝唤醒后前 2~3 秒漏字死麦窗。手机自持轮次同样如此：「● 正在听 mm:ss」只能由首帧之后的本地秒级刷新器渲染，`jarvisd` 不得代推任何收音提示。
 4. **严禁将 `svc18 / svc20` 的 `capture.preview` 蓝牙缩略图直接喂给视觉大模型**：`greatwhite`（`v131`）上照片和视频的 `capture.preview` 均只有 `240×320`（约 20KB，极度模糊）。AI 识图必须确保边长 `>= 480px`（标准路径：`ROBUSTA` 12.2MP 原生快门 + `svc10` Wi-Fi Direct 拉取 `1920×2560` 或 `3024×4032` 高清图）。
 5. **严禁在导图时调用 `connection.pause()` 断开蓝牙主会话**：暂停主会话会导致眼镜立即弹出 `"Open the Meta AI to reconnect"` 横幅。Wi-Fi Direct 导图必须走 `MediaImport.overWifi` 中的 `connection.addWifi(wifiTarget)` → `awaitOnCurrentSession` → `connection.dropWifi()`（`svc10 SwitchTransportLink` 无缝多链路切换）。
 6. **严禁遗漏 `svc20` Airship 的 `type 7` 收尾帧**：在 Airship 文件传输中，无论接收完成还是拒绝接收，都必须发送 `type 7`（drop）结束该资产传输，否则眼镜端发送队列会永久卡死。
 7. **严禁在 `glassesSettings.state.collect` 中无去重/无签名门控地调用 `writeQuietly`**：`v131` 固件上 `svc31` 会先返回 `0xc001`，等待约 `3.5s`（`SETTLE_MILLIS`）后回退写入 `svc33` RLDrive 生效；若在状态收集器中无节流触发写入，会引发 20Hz 死循环报文风暴。
 8. **严禁在 `VirtualBand`（子流 1）上使用 `GlassesSession.supervise()` 无限自动重连**：子流 1 建立前必须先通过 `svc150`（`DeviceLease`）应答 `NotifyLease.OK`，并由 `SmartBandTrustExchange` 自适应响应 `svc36` 或 `svc79`；子流关闭时必须干净拆链，不得高频重连冲击外层蓝牙 RFCOMM。
-9. **严禁在 `NeuralVoice` 中预开闲置 WebSocket 或复用已消费完 `turn.end` 的连接**：Edge ReadAloud 服务端会在 `speech.config` 后约 2.5 秒无 `ssml` 时主动断连，且复用旧连接易触发 `3.8s` 句间卡死。必须保持常驻 IPv4（`AF_INET`、`trust_env=False`）`TCPConnector` 连接池，每次合成时将 `speech.config` 与 `ssml` 原子连发，配合 `jarvisd` 首句秒出 + 后续多句合并预取（Coalescing Prefetch）。
+9. **严禁在 `NeuralVoice` 中预开闲置 WebSocket 或复用已消费完 `turn.end` 的连接**：Edge ReadAloud 服务端会在 `speech.config` 后约 2.5 秒无 `ssml` 时主动断连，且复用旧连接易触发 `3.8s` 句间卡死。必须保持常驻 IPv4（`AF_INET`、`trust_env=False`）`TCPConnector` 连接池，每次合成时将 `speech.config` 与 `ssml` 原子连发，配合 `jarvisd` 首句秒出 + 后续多句合并预取（Coalescing Prefetch）。手机端 `PhoneNeuralTts` 遵循同一约束：每句新建连接、`speech.config` 与 `ssml` 原子连发、收完 `turn.end` 即弃用，并用至多 2 句并发预取消除句间空档。
 10. **严禁在自动化构建或后台巡检时未经用户请求向眼镜扬声器外放 TTS 测试语音**：验证语音合成管线应在内存回调或单元测试中校验字节流，避免突然打扰佩戴中的用户。
+11. **严禁让实时 PCM 音频穿过手机 ↔ Mac 隧道（任一方向）**：该链路经 5G / Tailscale DERP 中继，往返延迟约 `350ms`，麦克风帧与 TTS 音频帧都必须留在手机本地——上行只允许端侧断句后的单个 `mic.audio` 压缩文件（`m4a` / `wav`，WebSocket 不可用时改走 `POST /api/v1/chat/audio`），下行只允许纯文本 `tts.clause`。`jarvisd` 仅对未上报 `audioInput = "codex_direct"` / `ttsEngine = "phone_edge"` 的旧版桥保留原始二进制帧链路；上传的语音只能缓存在 `~/Library/Application Support/Jarvis/audio_cache`（仅保留最新 30 个文件），严禁落入仓库。
 
 ---
 
@@ -107,6 +110,6 @@ server/jarvis/jarvis.sh restart
   - Git Tag 唯一标准格式为 **`vYY.MMDD.HHMM`**（固定 `UTC+8` / `Asia/Shanghai` 时区；若同一分钟内连续打多个 Tag 则追加序号 **`vYY.MMDD.HHMM.N`**，一键打标命令：`git tag "v$(TZ=Asia/Shanghai date +%y.%m%d.%H%M)"`）。
   - Android `versionName` / `versionCode`（按 `floor(epochSeconds / 60) * 10 + N` 无溢出映射）与 `jarvisd` 运行时版本号均通过 `git describe --tags --always` 全自动派生；未经人类机主明确授权，Agent **严禁擅自创建、修改或推送版本 Tag**。
 - **文档与代码注释彻底去版本化**：全仓 Markdown 文档与源码注释严禁写入当前项目版本号或版本代数，保持长期泛化性与稳定性，确保每次打 Tag 无需修改任何文件。
-- **零机密泄露**：严禁在日志、终端回显、代码、单测或 Git 提交中暴露 `secrets/jarvis.token`、`~/.android/jarvis-lab/lab.p12`、`lab.pass`、API Key、用户真实蓝牙 MAC 地址、眼镜序列号、录音音频（`*.wav` / `*.pcm`）或实拍照片。
+- **零机密泄露**：严禁在日志、终端回显、代码、单测或 Git 提交中暴露 `secrets/jarvis.token`、`~/.android/jarvis-lab/lab.p12`、`lab.pass`、API Key、用户真实蓝牙 MAC 地址、眼镜序列号、录音音频（`*.wav` / `*.pcm` / `*.m4a`）或实拍照片。
 - **构建产物隔离**：`*.apk`、`__pycache__/`、`build/`、模型权重与临时缓存一律不得入库。
 - **软链接一致性门禁**：`pre-commit` 自动校验 `test -L CLAUDE.md` 为真且指向同目录 `AGENTS.md`，并执行 `git diff --cached --check` 拦截尾随空白或冲突标记。

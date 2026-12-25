@@ -15,6 +15,8 @@
 - **户外 5G 漫游**（Tailscale 组网）：`http://<Mac-Tailscale-100.x.y.z>:18768`
 - **本机内部 MCP 专用路由**（`127.0.0.1` 限定 + Bearer 校验）：`/internal/glasses/*` 与 `/internal/phone/*`
 
+手机经 5G / Tailscale DERP 中继接入时往返延迟约 `350ms`。因此手机在 `device.state` 中上报 `audioInput = "codex_direct"` 与 `ttsEngine = "phone_edge"` 之后，隧道里**不再出现任何二进制音频帧**，只传 JSON 信令、回答文本分句与整段压缩语音（见 3.3）；未上报这两项能力的旧版桥继续使用原有的二进制帧链路。
+
 ---
 
 ## 2. REST API 接口清单（`/api/v1/*`）
@@ -22,12 +24,13 @@
 | 方法与路径 | 用途与行为说明 |
 | --- | --- |
 | `GET /api/v1/health` | 存活探测，返回 `{"ok": true, "service": "jarvisd", "version": "<git-derived>", "phase": ...}` |
-| `GET /api/v1/status` | 全局快照：当前阶段（`idle\|starting\|recording\|thinking\|speaking`）、实时转写、多页 HUD 页码状态（`hud.pageIndex / pageCount`）、音色配置、手机与眼镜硬件遥测及绑定的 Codex 主控会话 |
+| `GET /api/v1/status` | 全局快照：当前阶段（`idle\|starting\|recording\|thinking\|speaking`）、实时转写、多页 HUD 页码状态（`hud.pageIndex / pageCount`）、音色配置、手机与眼镜硬件遥测（含端侧能力 `device.ttsEngine / audioInput`）及绑定的 Codex 主控会话 |
 | `POST /api/v1/talk/toggle` | **Apple Watch 双指互点 / 快捷指令一键主接口**：空闲时开启眼镜麦并等待首帧真实音频确认后返回；收音中停止并提交；思考或播报中立即打断并重开收音 |
-| `POST /api/v1/talk/start\|stop\|cancel\|interrupt` | 显式幂等语音会话控制接口 |
+| `POST /api/v1/talk/start\|stop\|cancel\|interrupt` | 显式幂等语音会话控制接口。对上报 `audioInput = "codex_direct"` 的手机，`start` 把 `handsFree / autoEndpoint / noSpeechTimeoutSec` 交给手机端断句，`stop` / `cancel` 只下发 `mic.stop` / `mic.cancel`，由手机完成编码上传或丢弃 |
 | `POST /api/v1/chat/send` | 手机「对话」Tab 手动文字直接触发主控会话（支持 `speak`、`pushHud`、`snapPhoto`、`profileNote`） |
-| `POST /api/v1/hud/page` | 镜片多页 HUD 翻页控制（`{"action": "next"\|"prev"\|"first"\|"last"\|"goto"\|"close", "page": 0}`） |
-| `GET /api/v1/history` | 读取 `Jarvis · 眼镜主控` 会话历史轮次、工具调用与实拍附图列表（自动剥离系统注入的上下文括号备注） |
+| `POST /api/v1/chat/audio` | 手机自持语音轮次的整段压缩语音上传（`/ws/bridge` 不可用时的兜底通道），字段与 `mic.audio` 相同（不含 `type`）；按 `turnId` 去重，重复上传返回 `duplicate: true`，无效音频返回 `400` 与 `EMPTY_AUDIO` / `UNSUPPORTED_AUDIO` / `AUDIO_TOO_LARGE` |
+| `POST /api/v1/hud/page` | 镜片多页 HUD 翻页控制（`{"action": "next"\|"prev"\|"first"\|"last"\|"goto"\|"close", "page": 0}`）；手机自绘的文稿只移动页码游标，不重绘页面 |
+| `GET /api/v1/history` | 读取 `Jarvis · 眼镜主控` 会话历史轮次、工具调用与实拍附图列表（自动剥离系统注入的上下文括号备注；纯语音轮次显示为「语音指令」并带 `hasAudio: true`） |
 | `GET /api/v1/photos/{name}` | 受 Bearer 鉴权与路径防穿越保护的实拍缓存图读取接口（供手机对话气泡缩略图与全屏高清预览加载） |
 | `GET \| POST /api/v1/voice` | 查询或热切换播报音色（`xiaoxiao` / `xiaoyi` / `yunxi` / `yunjian`）与合成模式（`auto` 在线高拟真+离线兜底 / `local` 纯本机 8-bit MLX），支持 `preview: true` 试听 |
 | `GET \| POST /api/v1/master-thread` | 查询或重新绑定 Mac Codex 主控会话 ID |
@@ -39,25 +42,58 @@
 单一 WebSocket 连接同时承载 **UTF-8 JSON 信令帧** 与 **二进制音频帧**：
 
 ### 3.1 二进制帧（Binary Frames）
+
+仅出现在未上报 `audioInput = "codex_direct"` / `ttsEngine = "phone_edge"` 的旧版桥链路上；上报了这两项能力的手机在任何方向都不会收发二进制帧。
+
 - **上行（Android → Mac）**：`16 kHz, 16-bit, Mono PCM LE` 麦克风实时采样流（每帧约 `40ms = 1280B`）。
-- **下行（Mac → Android）**：`24 kHz, 16-bit, Mono PCM LE` 经过响度母带限幅处理的 TTS 播报音频流。
+- **下行（Mac → Android）**：`24 kHz, 16-bit, Mono PCM LE` 经过响度母带限幅处理的 TTS 播报音频流（`ttsCodec = "adpcm"` 时为 `JADP` 4:1 压缩帧）。
 
 ### 3.2 核心 JSON 信令方向速查
 - **Android → Mac**：
-  - `device.state`：上报眼镜连接状态、电量、充电盒电量、音量、`hinge`（镜腿开合）、`mount`（佩戴状态）、虚拟手环就绪度、自定义唤醒词与固件号；
+  - `device.state`：上报眼镜连接状态、电量、充电盒电量、音量、`hinge`（镜腿开合）、`mount`（佩戴状态）、虚拟手环就绪度、自定义唤醒词与固件号，以及端侧能力 `ttsEngine = "phone_edge"` / `audioInput = "codex_direct"`；
   - `wake.detected` → `mic.started` / `mic.rollover` / `mic.stopped` / `mic.error`：硬件唤醒与连续麦克风生命周期；
-  - `barge.start` / `barge.pcm` / `barge.abort`：播报期间全双工插话候选语音流；
+  - `mic.local_start` / `mic.audio` / `mic.cancelled`：手机自持语音轮次的开启簿记、整段压缩语音上传与放弃（见 3.3）；
+  - `hud.local_page`：手机自绘文稿翻页后的页码游标同步，`jarvisd` 只镜像不重绘；
+  - `barge.start` / `barge.pcm` / `barge.abort`：播报期间全双工插话候选语音流（仅旧版桥）；
   - `tts.done`：Android `AudioTrack` 硬件真实播放完毕回执（驱动免唤醒追问续听与语音同步翻页收尾）；
   - `camera.preview_pushed` / `camera.hd_upgraded` / `camera.context_queued`：实体快门秒推、后台 12MP 原图自动升级与异步拍图/录视频入队；
   - `chat.send` / `chat.speak` / `chat.hud` / `hud.page` / `button.toggle` / `button.cancel` / `voice.set`：手机端 UI 交互事件；
   - `camera.result` / `rpc.result`：异步硬件 RPC 响应。
 - **Mac → Android**：
   - `bridge.welcome` / `state.sync`：全量状态同步；
-  - `mic.start` / `mic.stop` / `mic.cancel` / `earcon.play`：收音与提示音控制；
-  - `tts.start` / `tts.end` / `tts.interrupt`（含 `promoteBargeTurnId` 无损升格打断流）：音频播报控制；
-  - `hud.show` / `hud.close`：驱动 `svc28` 28sp 提词器 HUD；
-  - `chat.turn_started` / `chat.activity` / `chat.delta` / `turn.summary`：手机对话流实时流式渲染；
+  - `mic.start` / `mic.stop` / `mic.cancel` / `earcon.play`：收音与提示音控制（`mic.start` 携带 `handsFree` / `autoEndpoint` / `noSpeechTimeoutSec` / `promptHud` 供手机端断句使用）；
+  - `tts.start` / `tts.end` / `tts.interrupt`（含 `promoteBargeTurnId` 无损升格打断流）：音频播报控制；`tts.start.mode = "phone"` 时改为纯文本分句链路（见 3.3）；
+  - `tts.clause`：下发给手机端合成的回答原文分句；
+  - `hud.show` / `hud.close`：驱动 `svc28` 28sp 提词器 HUD；分页文稿额外携带 `pageIndex` / `pageCount` / `turnId`，翻页指令另带 `pageAction`；
+  - `chat.turn_started` / `chat.activity` / `chat.delta` / `turn.summary`：手机对话流实时流式渲染（`chat.turn_started.pushHud` 声明该回答是否投屏镜片）；
   - `camera.*` / `glasses.control` / `band.control` / `phone.control`：带 `requestId` 的硬件 RPC 请求。
+
+### 3.3 手机自持语音轮次（隧道零 PCM）
+
+手机上报 `audioInput = "codex_direct"` 与 `ttsEngine = "phone_edge"` 后：麦克风在手机本地开启、断句并整段编码，回答在手机本地合成与播放；`jarvisd` 既不转写也不合成，隧道双向都没有实时音频帧。
+
+**上行 · 整段语音**（WebSocket 帧或 `POST /api/v1/chat/audio` 请求体）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `type` | `"mic.audio"` | 走 HTTP 时不带此字段 |
+| `turnId` | string | 与 `mic.local_start` 一致；`jarvisd` 以它去重，重传只回答一次 |
+| `format` | `"m4a"` \| `"wav"` | AAC-LC `24kbps` 容器，或编码器不可用时的 16kHz PCM16 WAV 兜底 |
+| `durationMs` | int | 录音时长，用于生成「语音指令 (x.xs)」气泡 |
+| `handsFree` | bool | 免唤醒轮次；回答以问句结尾时在播报结束后自动打开追问麦克风 |
+| `speak` / `pushHud` | bool | 是否播报、是否把回答投到镜片文稿 |
+| `profileNote` | string | 用户个人偏好备注，原样附在提示词之后 |
+| `audioBase64` | string | 整段语音文件的 Base64 |
+
+**下行 · 文本分句**：
+
+| 消息 | 字段 | 说明 |
+| --- | --- | --- |
+| `tts.start` | `turnId`、`mode = "phone"`、`voiceId`、`ttsMode`、`pushHud` | 开启一轮手机端播报；`voiceId` / `ttsMode` 为 Mac 端当前音色配置 |
+| `tts.clause` | `turnId`、`index`、`text`、`charStart`、`charEnd` | 回答原文的连续切片；`charStart / charEnd` 是在最终回答中的字符偏移，与手机自绘文稿的分页偏移同一坐标系 |
+| `tts.end` | `turnId`、`mode = "phone"` | 再无新分句；手机播完最后一帧后回 `tts.done`，`jarvisd` 才离开 `speaking` |
+
+**轮次簿记**：`mic.local_start`（`turnId`、`source`、`handsFree`、`autoEndpoint`、可选 `barge`）让 `jarvisd` 登记手机自行开启的轮次并在需要时打断当前回答；`barge = true` 表示复用已在录音的麦克风、无需再等 `mic.started`。`mic.cancelled`（`turnId`、`reason = "cancelled" | "no_speech"`）表示手机已自行放弃该轮。`jarvisd` 以 `135s` 看门狗兜底复位失联轮次，上传的语音缓存在 `~/Library/Application Support/Jarvis/audio_cache`（仅保留最新 `30` 个文件），并作为 `{"type": "localAudio", "path": ...}` 输入交给 Codex 主控。
 
 ---
 
