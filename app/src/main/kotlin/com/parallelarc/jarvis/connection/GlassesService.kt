@@ -252,20 +252,15 @@ class GlassesService : Service() {
         } else if (intent?.action == ACTION_RELOAD) {
             reload(targetFrom(intent))
         } else {
-            targetFrom(intent)?.let(::switchTo)
+            val target = targetFrom(intent)
+            if (target != null && target.serial != connection.state.value.target?.serial) {
+                reload(target)
+            }
         }
         return START_STICKY
     }
 
-    /** Another pair asked for: the session with this one ends first, as the glasses hold one each. */
-    private fun switchTo(target: GlassesTarget) {
-        if (target.serial == connection.state.value.target?.serial) return
-        if (live.usingWifi || media.importing.value) return
-        // Asked twice in a row, the second finds this pair already chosen.
-        scope.launch { connection.restart(scope, target) { it.target?.serial == target.serial } }
-    }
-
-    /** Restarts the session from the store after a backup restores or replaces keys. */
+    /** Restarts the session from the store after setup or a backup restores/replaces keys. */
     private fun reload(target: GlassesTarget?) {
         if (live.usingWifi || media.importing.value) return
         scope.launch { connection.restart(scope, target) }

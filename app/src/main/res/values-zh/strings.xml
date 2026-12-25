@@ -57,8 +57,6 @@
     <string name="ago_hours">%d 小时前</string>
     <string name="ago_days">%d 天前</string>
     <string name="pill_importing">正在导入 %d%%</string>
-    <string name="pill_seen">已查看 %s</string>
-    <string name="pill_not_connected">未连接</string>
     <string name="mood_importing">导入中</string>
     <string name="mood_asleep">已休眠</string>
     <string name="mood_in_case">在眼镜盒中</string>
@@ -589,14 +587,12 @@
     <string name="glasses_link_off">未连接</string>
     <string name="glasses_disconnect">断开连接</string>
     <string name="glasses_connect">连接</string>
-    <string name="glasses_other_batteries">%1$d%% · 充电盒 %2$d%%</string>
     <string name="glasses_section_account">Meta 账户</string>
     <string name="glasses_logged_in">已登录 Meta</string>
     <string name="glasses_logged_out">未登录 Meta</string>
     <string name="glasses_log_out">退出登录</string>
     <string name="glasses_change_owner">更改所有者</string>
     <string name="glasses_section_setup">设置</string>
-    <string name="glasses_set_up_new">设置其他眼镜</string>
     <string name="glasses_forget">忽略这副眼镜</string>
     <string name="glasses_forget_title">忽略这副眼镜？</string>
     <string name="glasses_forget_text">Jarvis 将断开连接并删除其密钥。如需再次使用，请重新设置。</string>

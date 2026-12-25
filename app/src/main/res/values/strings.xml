@@ -56,8 +56,6 @@
     <string name="ago_hours">%d h ago</string>
     <string name="ago_days">%d d ago</string>
     <string name="pill_importing">Importing %d%%</string>
-    <string name="pill_seen">Seen %s</string>
-    <string name="pill_not_connected">Not connected</string>
     <string name="mood_importing">Importing</string>
     <string name="mood_asleep">Asleep</string>
     <string name="mood_in_case">In the case</string>
@@ -610,14 +608,12 @@
     <string name="glasses_link_off">Not connected</string>
     <string name="glasses_disconnect">Disconnect</string>
     <string name="glasses_connect">Connect</string>
-    <string name="glasses_other_batteries">%1$d%% · case %2$d%%</string>
     <string name="glasses_section_account">Meta account</string>
     <string name="glasses_logged_in">Logged in to Meta</string>
     <string name="glasses_logged_out">Not logged in to Meta</string>
     <string name="glasses_log_out">Log out</string>
     <string name="glasses_change_owner">Change owner</string>
     <string name="glasses_section_setup">Setup</string>
-    <string name="glasses_set_up_new">Set up other glasses</string>
     <string name="glasses_forget">Forget these glasses</string>
     <string name="glasses_forget_title">Forget these glasses?</string>
     <string name="glasses_forget_text">Jarvis disconnects and drops their key. To use them, set them up again.</string>

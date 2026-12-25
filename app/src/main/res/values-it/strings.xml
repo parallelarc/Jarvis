@@ -55,8 +55,6 @@
     <string name="ago_hours">%d h fa</string>
     <string name="ago_days">%d g fa</string>
     <string name="pill_importing">Importazione %d%%</string>
-    <string name="pill_seen">Visti %s</string>
-    <string name="pill_not_connected">Non collegati</string>
     <string name="mood_importing">Importazione</string>
     <string name="mood_asleep">A riposo</string>
     <string name="mood_in_case">Nella custodia</string>
@@ -606,14 +604,12 @@
     <string name="glasses_link_off">Non collegati</string>
     <string name="glasses_disconnect">Scollega</string>
     <string name="glasses_connect">Collega</string>
-    <string name="glasses_other_batteries">%1$d%% · custodia %2$d%%</string>
     <string name="glasses_section_account">Account Meta</string>
     <string name="glasses_logged_in">Accesso a Meta eseguito</string>
     <string name="glasses_logged_out">Accesso a Meta non eseguito</string>
     <string name="glasses_log_out">Esci</string>
     <string name="glasses_change_owner">Cambia proprietario</string>
     <string name="glasses_section_setup">Configurazione</string>
-    <string name="glasses_set_up_new">Configura altri occhiali</string>
     <string name="glasses_forget">Dimentica questi occhiali</string>
     <string name="glasses_forget_title">Dimenticare questi occhiali?</string>
     <string name="glasses_forget_text">Jarvis si scollega e scarta la loro chiave. Per usarli, configurali di nuovo.</string>

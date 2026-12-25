@@ -29,6 +29,7 @@ import com.parallelarc.jarvis.core.connection.isDisplayProduct
 import com.parallelarc.jarvis.core.connection.parseBuild
 import com.parallelarc.jarvis.core.connection.productId
 import com.parallelarc.jarvis.core.connection.productName
+import com.parallelarc.jarvis.core.identity.IdentityStore
 import com.parallelarc.jarvis.core.identity.look.GlassesLook as MetaLook
 import com.parallelarc.jarvis.core.media.Capture as GlassesCapture
 import com.parallelarc.jarvis.core.media.CaptureType as GlassesCaptureType
@@ -78,14 +79,13 @@ import com.macedonga.visor.kit.protocol.VideoKind
 import com.macedonga.visor.kit.protocol.problem
 import com.macedonga.visor.kit.server.Caller
 import com.macedonga.visor.kit.server.Routes
-import com.parallelarc.jarvis.pairs.KnownPair
 import com.parallelarc.jarvis.pairs.Looks
-import com.parallelarc.jarvis.pairs.Pairs
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Base64
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -102,9 +102,9 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** What the VDK's methods and topics do in Jarvis: each one is a thing Jarvis already does for its own screens. */
@@ -122,7 +122,7 @@ class KitRoutes @Inject constructor(
     private val tools: KitTools,
     private val notices: KitNotices,
     private val developer: DeveloperMode,
-    private val pairs: Pairs,
+    private val store: IdentityStore,
     private val looks: Looks,
     private val live: LiveStream,
     private val kitLive: KitLive,
@@ -142,9 +142,10 @@ class KitRoutes @Inject constructor(
         answer(Methods.GLASSES_PAIRS) { _, _ -> pairsNow() }
         stream(Topics.GLASSES_PAIRS) { _, _ ->
             val active = combine(connection.pair, connection.state.map { it.link }) { pair, link -> pair to link }
-            combine(pairs.all, lastSeen.seen, looks.all, bands.all, active) { all, seen, looks, bands, (pair, link) ->
-                all.filterNot { it.demo }.map { kitPair(it, pair, link, seen[it.serial], looks[it.serial], bands) }
-            }.onStart { readPairs() }.distinctUntilChanged()
+            combine(lastSeen.seen, looks.all, bands.all, active) { seen, allLooks, allBands, (pair, link) ->
+                val serial = pair ?: withContext(Dispatchers.IO) { runCatching { store.chosen()?.serial }.getOrNull() }
+                if (serial == null) emptyList() else listOf(kitPair(serial, link, seen[serial], allLooks[serial], allBands))
+            }.distinctUntilChanged()
         }
         answer(Methods.GLASSES_SELECT) { _, selection -> select(selection.serial) }
         // Over Wi-Fi while the Live runs, over Bluetooth otherwise. On a Display the touchpad and the band come through
@@ -324,50 +325,38 @@ class KitRoutes @Inject constructor(
         )
     }
 
-    // Jarvis reads its pairs from the identity store when its home first asks; after a fresh start, the kit asks.
-    private suspend fun readPairs() {
-        if (pairs.stored.value != null) return
-        pairs.refresh()
-        withTimeoutOrNull(READ_MS) { pairs.stored.first { it != null } }
-    }
-
     private suspend fun pairsNow(): List<GlassesPair> {
-        readPairs()
-        val pair = connection.pair.value
-        val link = connection.state.value.link
-        return pairs.all.value.filterNot { it.demo }.map {
-            kitPair(it, pair, link, lastSeen.seen.value[it.serial], looks.all.value[it.serial], bands.all.value)
-        }
+        val chosen = withContext(Dispatchers.IO) { runCatching { store.chosen() }.getOrNull() }
+        val serial = connection.pair.value ?: chosen?.serial ?: return emptyList()
+        return listOf(
+            kitPair(
+                serial = serial,
+                link = connection.state.value.link,
+                seen = lastSeen.seen.value[serial],
+                look = looks.all.value[serial],
+                bands = bands.all.value,
+            ),
+        )
     }
 
-    private fun kitPair(pair: KnownPair, active: String?, link: LinkState, seen: PairSeen?, look: MetaLook?, bands: List<BandRecord>) = GlassesPair(
-        serial = pair.serial,
+    private fun kitPair(serial: String, link: LinkState, seen: PairSeen?, look: MetaLook?, bands: List<BandRecord>) = GlassesPair(
+        serial = serial,
         name = seen?.name,
-        active = pair.serial == active,
-        link = if (pair.serial == active) kitLink(link) else Link.DISCONNECTED,
+        active = true,
+        link = kitLink(link),
         product = seen?.product,
         display = seen?.product?.let(::isDisplayProduct),
         look = look?.let { GlassesLook(it.style, it.styleName, it.color, it.colorName, it.lens, it.lensName, it.size) },
         battery = seen?.glasses,
         caseBattery = seen?.case,
         lastSeen = seen?.at?.takeIf { it > 0 },
-        band = bands.firstOrNull { it.glasses == pair.serial }?.serial,
+        band = bands.firstOrNull { it.glasses == serial }?.serial,
     )
 
-    /** Makes [serial] the active pair, as the person's pick on the home does, and answers once Jarvis has switched. */
-    private suspend fun select(serial: String): GlassesPair {
-        readPairs()
-        if (pairs.all.value.none { it.serial == serial && !it.demo }) {
-            throw KitException(ErrorCode.INVALID_PARAMS, "Jarvis has no pair $serial set up.", reason = "not_found")
-        }
-        if (serial != connection.pair.value) {
-            if (live.usingWifi || media.importing.value) throw KitException(ErrorCode.BUSY, "A Live view or an import holds the glasses.")
-            pairs.connect(serial)
-            withTimeoutOrNull(SWITCH_MS) { connection.pair.first { it == serial } }
-                ?: throw KitException(ErrorCode.TIMEOUT, "Jarvis did not switch to $serial.")
-        }
-        return pairsNow().first { it.serial == serial }
-    }
+    /** Single-glasses mode: returns the paired glasses if [serial] matches, otherwise not_found. */
+    private suspend fun select(serial: String): GlassesPair =
+        pairsNow().firstOrNull { it.serial == serial }
+            ?: throw KitException(ErrorCode.INVALID_PARAMS, "Jarvis has no pair $serial set up.", reason = "not_found")
 
     private fun kitInput(input: GlassesTouch): GlassesInput {
         val source = when (input.source) {
@@ -678,7 +667,6 @@ class KitRoutes @Inject constructor(
         // AirShield, 79 constellation), and firmware updates (29).
         val KEPT_SERVICES = setOf(ServiceId.IDENTITY.value, 54, 79, 29)
         const val WAKE_MS = 20_000L
-        const val SWITCH_MS = 5_000L
         const val READ_MS = 3_000L
         const val ANSWER_MS = 8_000L
         const val LIST_MS = 15_000L

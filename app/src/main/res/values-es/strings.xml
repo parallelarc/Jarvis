@@ -55,8 +55,6 @@
     <string name="ago_hours">hace %d h</string>
     <string name="ago_days">hace %d d</string>
     <string name="pill_importing">Importando %d%%</string>
-    <string name="pill_seen">Visto %s</string>
-    <string name="pill_not_connected">No conectadas</string>
     <string name="mood_importing">Importando</string>
     <string name="mood_asleep">En reposo</string>
     <string name="mood_in_case">En el estuche</string>
@@ -598,14 +596,12 @@
     <string name="glasses_link_off">No conectadas</string>
     <string name="glasses_disconnect">Desconectar</string>
     <string name="glasses_connect">Conectar</string>
-    <string name="glasses_other_batteries">%1$d%% · estuche %2$d%%</string>
     <string name="glasses_section_account">Cuenta de Meta</string>
     <string name="glasses_logged_in">Sesión iniciada en Meta</string>
     <string name="glasses_logged_out">Sin sesión en Meta</string>
     <string name="glasses_log_out">Cerrar sesión</string>
     <string name="glasses_change_owner">Cambiar propietario</string>
     <string name="glasses_section_setup">Configuración</string>
-    <string name="glasses_set_up_new">Configurar otras gafas</string>
     <string name="glasses_forget">Olvidar estas gafas</string>
     <string name="glasses_forget_title">¿Olvidar estas gafas?</string>
     <string name="glasses_forget_text">Jarvis se desconecta y borra su clave. Para usarlas, vuelve a configurarlas.</string>

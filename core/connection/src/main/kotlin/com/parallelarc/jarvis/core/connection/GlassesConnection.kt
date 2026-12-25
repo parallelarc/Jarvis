@@ -36,12 +36,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** The one object that decides which glasses, holds one session, and publishes one state. */
+/** The one object that holds the single glasses session and publishes its state. */
 class GlassesConnection(
     private val store: IdentityStore,
     private val hosts: SessionHostFactory,
-    // False for a quick look at another pair, which leaves the choice of pair as it was.
-    private val chooses: Boolean = true,
 ) {
 
     private val _state = MutableStateFlow(GlassesState())
@@ -181,10 +179,9 @@ class GlassesConnection(
         lastOverride = override
         _running.value = true
         job = scope.launch {
-            // Off the caller's dispatcher: the store is files. The pair connected to is the one chosen from now on.
             val bundle = withContext(Dispatchers.IO) {
                 val bundle = if (override != null) store.load(override.serial) else store.chosen()
-                if (chooses) (override?.serial ?: bundle?.serial)?.let(store::choose)
+                (override?.serial ?: bundle?.serial)?.let(store::choose)
                 bundle
             }
             val target = override ?: bundle?.let {
@@ -195,7 +192,7 @@ class GlassesConnection(
                 return@launch
             }
 
-            if (chooses) _pair.value = target.serial
+            _pair.value = target.serial
             _state.value = GlassesState(target = target)
             val opened = hosts.create(target, bundle)
             host = opened

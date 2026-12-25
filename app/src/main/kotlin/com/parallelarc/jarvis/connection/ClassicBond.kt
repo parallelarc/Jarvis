@@ -17,7 +17,6 @@ import com.parallelarc.jarvis.core.media.MediaImport
 import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.core.transport.LeKeeper
 import com.parallelarc.jarvis.log.EventLog
-import com.parallelarc.jarvis.pairs.Pairs
 import com.parallelarc.jarvis.phone.companionId
 import com.parallelarc.jarvis.phone.disassociateCompanion
 import com.parallelarc.jarvis.phone.removeCompanionBond
@@ -57,7 +56,6 @@ class ClassicBond @Inject constructor(
     private val keeper: LeKeeper,
     private val live: LiveStream,
     private val media: MediaImport,
-    private val pairs: Pairs,
     private val log: EventLog,
 ) {
     enum class Action { PROBE, REBOND, UNDO }
@@ -343,7 +341,6 @@ class ClassicBond @Inject constructor(
             val moved = store.update(serial) { if (it.glassesAddress.equals(address, ignoreCase = true)) it else it.copy(glassesAddress = address) }
             if (moved) note("pair address now $address")
         }
-        pairs.refresh()
         keeper.hold(address)
         connection.restart(scope, GlassesTarget(GlassesLink.Bluetooth(address), serial))
         val up = withTimeoutOrNull(SESSION_MS) { connection.state.first { it.link == LinkState.READY } } != null

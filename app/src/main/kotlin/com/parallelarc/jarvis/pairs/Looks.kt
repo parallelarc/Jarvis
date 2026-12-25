@@ -107,20 +107,18 @@ class Looks @Inject constructor(
     private val picturing = Mutex()
     private val askedPictures = mutableSetOf<String>()
 
-    /** Ask Meta once per launch for the pictures of [serials]; a failed query is asked again. */
-    fun wantPictures(serials: List<String>) {
+    /** Ask Meta once per launch for the picture of [serial]; a failed query is asked again. */
+    fun wantPicture(serial: String) {
         scope.launch {
             picturing.withLock {
-                val missing = serials.filter { it !in _pictures.value && it !in askedPictures }
-                if (missing.isEmpty() || !login.source.hasCachedLogin) return@withLock
-                val where = runCatching { login.source.withToken { fetchPairPictures(it, missing) } }
+                if (serial in _pictures.value || serial in askedPictures || !login.source.hasCachedLogin) return@withLock
+                val where = runCatching { login.source.withToken { fetchPairPictures(it, listOf(serial)) } }
                     .onFailure { log.add("Pictures: ${it.message}") }.getOrNull() ?: return@withLock
-                askedPictures += missing
-                for ((serial, picture) in where) {
-                    // The app is dark: the picture made for a dark background.
-                    val bitmap = runCatching { download(picture.dark ?: picture.light) }.onFailure { log.add("Pictures: $serial: ${it.message}") }.getOrNull()
-                    if (bitmap != null) _pictures.value = _pictures.value + (serial to bitmap)
-                }
+                askedPictures += serial
+                val picture = where[serial] ?: return@withLock
+                // The app is dark: the picture made for a dark background.
+                val bitmap = runCatching { download(picture.dark ?: picture.light) }.onFailure { log.add("Pictures: $serial: ${it.message}") }.getOrNull()
+                if (bitmap != null) _pictures.value = _pictures.value + (serial to bitmap)
             }
         }
     }
@@ -137,29 +135,9 @@ class Looks @Inject constructor(
         }
     }
 
-    /** Debug builds: a demo pair's look and Meta's picture at [picture], in memory only; a null look takes them away. */
-    fun demo(serial: String, look: GlassesLook?, picture: String?) {
-        if (look == null) {
-            _all.value = _all.value - serial
-            _pictures.value = _pictures.value - serial
-            return
-        }
-        _all.value = _all.value + (serial to look)
-        picture ?: return
-        scope.launch {
-            runCatching { download(picture) }.onSuccess { _pictures.value = _pictures.value + (serial to it) }
-                .onFailure { log.add("Pictures: demo: ${it.message}") }
-        }
-    }
-
-    /** Ask for another pair's look, if it is not known yet; the current pair's stays as it is. */
-    fun want(serial: String) {
-        if (serial in _all.value) return
-        scope.launch { lock.withLock { fetch(serial, force = false) } }
-    }
-
     private suspend fun ensure(serial: String, force: Boolean) = lock.withLock {
         this.serial = serial
+        wantPicture(serial)
         val kept = _all.value[serial]
         _look.value = kept
         if (kept != null) {

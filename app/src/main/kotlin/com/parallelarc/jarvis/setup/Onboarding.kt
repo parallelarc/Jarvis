@@ -250,7 +250,7 @@ class OnboardingViewModel @Inject constructor(
         watching?.cancel()
         watching = viewModelScope.launch {
             bonded = withContext(Dispatchers.IO) { nearby.bonded() }
-            setUpHere = withContext(Dispatchers.IO) { runCatching { store.all().map { it.glassesAddress.uppercase() }.toSet() }.getOrDefault(emptySet()) }
+            setUpHere = withContext(Dispatchers.IO) { runCatching { listOfNotNull(store.chosen()?.glassesAddress?.uppercase()).toSet() }.getOrDefault(emptySet()) }
             takeWanted(bonded)
             var lastError: String? = null
             while (true) {

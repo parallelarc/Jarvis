@@ -49,7 +49,6 @@ import com.parallelarc.jarvis.core.connection.SVC_STATUS
 import com.parallelarc.jarvis.core.connection.Teleprompter
 import com.parallelarc.jarvis.core.connection.isDisplayBuild
 import com.parallelarc.jarvis.core.identity.IdentityStore
-import com.parallelarc.jarvis.core.identity.look.GlassesLook
 import com.parallelarc.jarvis.core.media.AirshipReceiver
 import com.parallelarc.jarvis.core.media.Albums
 import com.parallelarc.jarvis.core.media.AppInstall
@@ -77,7 +76,6 @@ import com.parallelarc.jarvis.dat.DatLayout
 import com.parallelarc.jarvis.dat.ToolkitStore
 import com.parallelarc.jarvis.display.CaptionPacks
 import com.parallelarc.jarvis.gallery.PhoneLibrary
-import com.parallelarc.jarvis.home.PairSeen
 import com.macedonga.visor.kit.protocol.Layout
 import com.macedonga.visor.kit.protocol.BriefingCard
 import com.macedonga.visor.kit.protocol.LayoutAlign
@@ -100,9 +98,6 @@ import com.parallelarc.jarvis.notify.PhoneContacts
 import com.parallelarc.jarvis.outside.DeveloperMode
 import com.parallelarc.jarvis.outside.GlassesMotion
 import com.parallelarc.jarvis.outside.NetworkClients
-import com.parallelarc.jarvis.pairs.KnownPair
-import com.parallelarc.jarvis.pairs.Looks
-import com.parallelarc.jarvis.pairs.Pairs
 import com.parallelarc.jarvis.phone.PhoneActions
 import com.parallelarc.jarvis.phone.PhoneLine
 import com.parallelarc.jarvis.setup.Provisioner
@@ -148,8 +143,6 @@ class DebugReceiver : BroadcastReceiver() {
     @Inject lateinit var config: GlassesConfig
     @Inject lateinit var liveSettings: LiveSettingsStore
     @Inject lateinit var mcp: McpHub
-    @Inject lateinit var pairs: Pairs
-    @Inject lateinit var looks: Looks
     @Inject lateinit var phone: PhoneActions
     @Inject lateinit var line: PhoneLine
     @Inject lateinit var prompter: Teleprompter
@@ -193,8 +186,6 @@ class DebugReceiver : BroadcastReceiver() {
             "STATUS" -> resultData = status()
             // The phone's thread list as Jarvis reads it for the glasses' Messages: --ei count.
             "THREADS" -> resultData = texts.describeThreads(intent.getIntExtra("count", 15))
-            // A second pair on the home, a black Skyler, never connected; --ez on false takes it away.
-            "DEMO_PAIR" -> resultData = demoPair(intent.getBooleanExtra("on", true))
             // Changes the owner of the connected pair again, reusing the owner key, as setup does; the steps go to the log.
             "PROVISION" -> resultData = (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address
                 ?.let { provisioner.start(it); "started on $it; follow LOG" } ?: "no pair over Bluetooth"
@@ -901,19 +892,6 @@ class DebugReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun demoPair(on: Boolean): String {
-        if (!on) {
-            pairs.demo(null, null)
-            looks.demo(DEMO_SERIAL, null, null)
-            return "demo pair gone"
-        }
-        val look = GlassesLook("skyler", "Skyler", "shiny_black", "Shiny Black", "clear", "Clear", null)
-        looks.demo(DEMO_SERIAL, look, DEMO_PICTURE)
-        val seen = PairSeen(glasses = 64, case = 88, at = System.currentTimeMillis() - 2 * 3_600_000L, folded = true)
-        pairs.demo(KnownPair(DEMO_SERIAL, "00:00:00:00:00:00"), seen)
-        return "demo pair on: swipe the home's stage"
-    }
-
     private fun status(): String {
         val s = connection.state.value
         val b = s.device?.battery
@@ -975,11 +953,7 @@ class DebugReceiver : BroadcastReceiver() {
 
     private companion object {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        const val DEMO_SERIAL = "DEMO00SKYLER00"
         const val SCAN_SHOWN = 25
-        // Meta's own picture of a black Skyler, as its asset service hands it out.
-        const val DEMO_PICTURE = "https://scontent.xx.fbcdn.net/mci_ab/uap/asset_manager/name_revision/?ab_b=e&ab_page=AssetManagerNameAndRevision" +
-            "&ab_entry=RBM2-Skyler-ShinyBlack-Clear-Concord&set=mwa_device_image_assets&revision=1837680503843762&density=3&mode=dark"
     }
 
     // The card an app would write with the VDK's builder and blocks.

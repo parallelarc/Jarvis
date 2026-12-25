@@ -9,7 +9,6 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,20 +47,13 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -207,90 +198,7 @@ fun StatusPill(
     }
 }
 
-/** A pair not connected, in one capsule: how it is or when it last said, its batteries as last read, and Connect. */
-@Composable
-fun OtherPairPill(mood: Mood, seen: PairSeen?, peeking: Boolean, onConnect: (() -> Unit)?, modifier: Modifier = Modifier) {
-    val colors = Jarvis.colors
-    val said = seen?.at?.takeIf { it > 0 }
-    val fresh = said != null && rememberNow() - said < FRESH_MS
-    Row(
-        modifier
-            .clip(RoundedCornerShape(50))
-            .background(colors.surface)
-            .then(if (onConnect != null) Modifier.clickable(onClickLabel = stringResource(R.string.glasses_connect), onClick = onConnect) else Modifier)
-            .animateContentSize(spring(dampingRatio = 0.8f, stiffness = 300f))
-            .padding(start = 16.dp, end = if (onConnect != null) 4.dp else 16.dp, top = 4.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val words = when {
-            peeking || fresh -> stringResource(moodWords(mood))
-            said != null -> stringResource(R.string.pill_seen, shortAgo(said))
-            else -> stringResource(R.string.pill_not_connected)
-        }
-        Text(words, style = Jarvis.type.label, color = colors.textSecondary, modifier = Modifier.padding(vertical = 5.dp))
-        val glasses = seen?.glasses
-        if (glasses != null && !peeking) {
-            Spacer(Modifier.size(12.dp))
-            Row(Modifier.graphicsLayer { alpha = if (fresh) 1f else 0.6f }, verticalAlignment = Alignment.CenterVertically) {
-                Level(JarvisIcons.Glasses, stringResource(R.string.glasses_battery), glasses, critical = false)
-                seen.case?.let {
-                    Spacer(Modifier.size(14.dp))
-                    Level(JarvisIcons.Case, stringResource(R.string.glasses_case_label), it, critical = false)
-                }
-            }
-        }
-        if (onConnect != null) {
-            Spacer(Modifier.size(12.dp))
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(colors.textPrimary)
-                    .padding(horizontal = 14.dp, vertical = 5.dp),
-            ) {
-                Text(stringResource(R.string.glasses_connect), style = Jarvis.type.label, color = colors.canvas)
-            }
-        }
-    }
-}
-
-/** Which page the stage shows: a dot per pair, the shown one drawn out, then a plus for another pair. A tap goes there. */
-@Composable
-fun PairPager(names: List<String>, index: Int, onGo: (Int) -> Unit, modifier: Modifier = Modifier) {
-    val colors = Jarvis.colors
-    val add = stringResource(R.string.glasses_set_up_new)
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        repeat(names.size + 1) { i ->
-            val on by animateFloatAsState(if (i == index) 1f else 0f, spring(dampingRatio = 0.8f, stiffness = 400f), label = "dot")
-            val tint = lerp(colors.textTertiary, colors.textPrimary, on)
-            val label = names.getOrNull(i) ?: add
-            Box(
-                Modifier
-                    .clip(RoundedCornerShape(50))
-                    .clickable(onClickLabel = label) { onGo(i) }
-                    .semantics {
-                        contentDescription = label
-                        selected = i == index
-                    }
-                    .sizeIn(minWidth = 24.dp, minHeight = 48.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (i < names.size) {
-                    Box(Modifier.size(width = (5 + 9 * on).dp, height = 5.dp).clip(RoundedCornerShape(50)).background(tint))
-                } else {
-                    // Drawn rather than an icon: at this size the icon's strokes go thin.
-                    Canvas(Modifier.size(9.dp)) {
-                        val w = 1.6.dp.toPx()
-                        val r = CornerRadius(w / 2)
-                        drawRoundRect(tint, Offset(0f, (size.height - w) / 2), Size(size.width, w), r)
-                        drawRoundRect(tint, Offset((size.width - w) / 2, 0f), Size(w, size.height), r)
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** The shown pair's name, with a pencil that says a tap renames it. */
+/** The paired glasses' name, with a pencil that says a tap renames it. */
 @Composable
 fun PairName(name: String, onRename: () -> Unit, modifier: Modifier = Modifier) {
     val colors = Jarvis.colors
@@ -579,12 +487,11 @@ fun Places(
     onMedia: () -> Unit,
     onLive: () -> Unit,
     modifier: Modifier,
-    forThisPair: Boolean = true,
     camera: Boolean = true,
 ) {
     Column(modifier) {
         NavRow(JarvisIcons.Gallery, stringResource(R.string.home_place_media), null, onMedia)
-        if (camera) NavRow(JarvisIcons.Live, stringResource(R.string.home_place_live), null, onLive, enabled = forThisPair)
+        if (camera) NavRow(JarvisIcons.Live, stringResource(R.string.home_place_live), null, onLive)
     }
 }
 
@@ -656,8 +563,6 @@ fun moodWords(mood: Mood): Int = when (mood) {
     Mood.IN_CASE -> R.string.mood_in_case
 }
 
-// A reading newer than this, from a quick look, counts as now.
-private const val FRESH_MS = 5 * 60_000L
 private const val FIRST_MS = 350f
 private const val STEP_MS = 80f
 private const val RISE_MS = 620f

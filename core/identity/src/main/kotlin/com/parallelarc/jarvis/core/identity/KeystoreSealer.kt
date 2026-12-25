@@ -12,10 +12,16 @@ import javax.crypto.spec.GCMParameterSpec
 /** The blob is not one of ours, or it is damaged. */
 class SealingException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-/** Seals data with an AES-GCM key kept in the Android Keystore. */
-class KeystoreSealer(private val alias: String = DEFAULT_ALIAS) {
+/** Seals and unseals identity blobs. */
+interface Sealer {
+    fun seal(data: ByteArray): ByteArray
+    fun unseal(blob: ByteArray): ByteArray
+}
 
-    fun seal(data: ByteArray): ByteArray {
+/** Seals data with an AES-GCM key kept in the Android Keystore. */
+class KeystoreSealer(private val alias: String = DEFAULT_ALIAS) : Sealer {
+
+    override fun seal(data: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, key())
         cipher.updateAAD(MAGIC)
@@ -26,7 +32,7 @@ class KeystoreSealer(private val alias: String = DEFAULT_ALIAS) {
     }
 
     /** @throws SealingException if the blob is not ours, is damaged, or will not open. */
-    fun unseal(blob: ByteArray): ByteArray {
+    override fun unseal(blob: ByteArray): ByteArray {
         if (!blob.startsWithMagic()) throw SealingException("not a sealed blob")
         if (blob.size < MAGIC.size + IV_BYTES) {
             throw SealingException("the store is damaged")

@@ -59,8 +59,6 @@
     <string name="ago_hours">%d ч назад</string>
     <string name="ago_days">%d д назад</string>
     <string name="pill_importing">Импорт %d%%</string>
-    <string name="pill_seen">Были в сети %s</string>
-    <string name="pill_not_connected">Не подключены</string>
     <string name="mood_importing">Импорт</string>
     <string name="mood_asleep">В спящем режиме</string>
     <string name="mood_in_case">В футляре</string>
@@ -632,14 +630,12 @@
     <string name="glasses_link_off">Не подключены</string>
     <string name="glasses_disconnect">Отключить</string>
     <string name="glasses_connect">Подключить</string>
-    <string name="glasses_other_batteries">%1$d%% · футляр %2$d%%</string>
     <string name="glasses_section_account">Аккаунт Meta</string>
     <string name="glasses_logged_in">Вход в Meta выполнен</string>
     <string name="glasses_logged_out">Вход в Meta не выполнен</string>
     <string name="glasses_log_out">Выйти</string>
     <string name="glasses_change_owner">Сменить владельца</string>
     <string name="glasses_section_setup">Настройка</string>
-    <string name="glasses_set_up_new">Настроить другие очки</string>
     <string name="glasses_forget">Забыть эти очки</string>
     <string name="glasses_forget_title">Забыть эти очки?</string>
     <string name="glasses_forget_text">Jarvis отключится и удалит их ключ. Чтобы пользоваться очками, настройте их заново.</string>

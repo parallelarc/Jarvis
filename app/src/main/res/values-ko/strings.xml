@@ -53,8 +53,6 @@
     <string name="ago_hours">%d시간 전</string>
     <string name="ago_days">%d일 전</string>
     <string name="pill_importing">가져오는 중 %d%%</string>
-    <string name="pill_seen">마지막 연결 %s</string>
-    <string name="pill_not_connected">연결되지 않음</string>
     <string name="mood_importing">가져오는 중</string>
     <string name="mood_asleep">절전 모드</string>
     <string name="mood_in_case">케이스에 보관 중</string>
@@ -595,14 +593,12 @@
     <string name="glasses_link_off">연결되지 않음</string>
     <string name="glasses_disconnect">연결 해제</string>
     <string name="glasses_connect">연결</string>
-    <string name="glasses_other_batteries">%1$d%% · 케이스 %2$d%%</string>
     <string name="glasses_section_account">Meta 계정</string>
     <string name="glasses_logged_in">Meta에 로그인됨</string>
     <string name="glasses_logged_out">Meta에 로그인되지 않음</string>
     <string name="glasses_log_out">로그아웃</string>
     <string name="glasses_change_owner">소유자 변경</string>
     <string name="glasses_section_setup">설정</string>
-    <string name="glasses_set_up_new">다른 안경 설정</string>
     <string name="glasses_forget">이 안경 등록 해제</string>
     <string name="glasses_forget_title">이 안경을 등록 해제할까요?</string>
     <string name="glasses_forget_text">Jarvis가 연결을 끊고 키를 삭제합니다. 다시 사용하려면 처음부터 설정해야 합니다.</string>

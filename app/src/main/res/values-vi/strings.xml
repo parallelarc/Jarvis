@@ -53,8 +53,6 @@
     <string name="ago_hours">%d giờ trước</string>
     <string name="ago_days">%d ngày trước</string>
     <string name="pill_importing">Đang nhập %d%%</string>
-    <string name="pill_seen">Thấy lúc %s</string>
-    <string name="pill_not_connected">Chưa kết nối</string>
     <string name="mood_importing">Đang nhập</string>
     <string name="mood_asleep">Đang ngủ</string>
     <string name="mood_in_case">Trong hộp sạc</string>
@@ -588,14 +586,12 @@
     <string name="glasses_link_off">Chưa kết nối</string>
     <string name="glasses_disconnect">Ngắt kết nối</string>
     <string name="glasses_connect">Kết nối</string>
-    <string name="glasses_other_batteries">%1$d%% · hộp sạc %2$d%%</string>
     <string name="glasses_section_account">Tài khoản Meta</string>
     <string name="glasses_logged_in">Đã đăng nhập Meta</string>
     <string name="glasses_logged_out">Chưa đăng nhập Meta</string>
     <string name="glasses_log_out">Đăng xuất</string>
     <string name="glasses_change_owner">Đổi chủ sở hữu</string>
     <string name="glasses_section_setup">Thiết lập</string>
-    <string name="glasses_set_up_new">Thiết lập kính khác</string>
     <string name="glasses_forget">Quên cặp kính này</string>
     <string name="glasses_forget_title">Quên cặp kính này?</string>
     <string name="glasses_forget_text">Jarvis sẽ ngắt kết nối và xóa khóa của kính. Muốn dùng lại, hãy thiết lập lại.</string>

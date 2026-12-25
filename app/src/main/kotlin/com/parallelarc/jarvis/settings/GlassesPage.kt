@@ -35,7 +35,6 @@ import com.parallelarc.jarvis.connection.GlassesService
 import com.parallelarc.jarvis.connection.LinkKind
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.GlassesLink
-import com.parallelarc.jarvis.core.connection.GlassesTarget
 import com.parallelarc.jarvis.core.connection.parseBuild
 import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.core.identity.IdentityBundle
@@ -70,10 +69,10 @@ class GlassesPageModel @Inject constructor(
     val looks: Looks,
     val lastSeen: LastSeen,
 ) : ViewModel() {
-    private val _glasses = MutableStateFlow<List<IdentityBundle>>(emptyList())
+    private val _paired = MutableStateFlow<IdentityBundle?>(null)
 
-    /** The glasses set up on this phone. */
-    val glasses: StateFlow<List<IdentityBundle>> = _glasses.asStateFlow()
+    /** The single glasses set up on this phone, if any. */
+    val paired: StateFlow<IdentityBundle?> = _paired.asStateFlow()
 
     fun refresh() {
         login.refresh()
@@ -92,7 +91,7 @@ class GlassesPageModel @Inject constructor(
     }
 
     private fun reload() {
-        _glasses.value = runCatching { store.all() }.getOrDefault(emptyList())
+        _paired.value = runCatching { store.chosen() }.getOrNull()
     }
 }
 
@@ -103,9 +102,8 @@ fun GlassesPage(open: (NavKey) -> Unit, model: GlassesPageModel = hiltViewModel(
     val back = LocalBack.current
     val glasses by model.connection.state.collectAsStateWithLifecycle()
     val running by model.connection.running.collectAsStateWithLifecycle()
-    val bundles by model.glasses.collectAsStateWithLifecycle()
+    val paired by model.paired.collectAsStateWithLifecycle()
     val seen by model.lastSeen.seen.collectAsStateWithLifecycle()
-    val looks by model.looks.all.collectAsStateWithLifecycle()
     val login by model.login.status.collectAsStateWithLifecycle()
     val le by model.kind.overLe.collectAsStateWithLifecycle()
     LifecycleResumeEffect(Unit) {
@@ -120,7 +118,7 @@ fun GlassesPage(open: (NavKey) -> Unit, model: GlassesPageModel = hiltViewModel(
     val searching = running && !ready && glasses.link != LinkState.DISCONNECTED && glasses.link != LinkState.LOST
     val device = glasses.device
     val info = glasses.info
-    val serial = glasses.target?.serial ?: info?.serial
+    val serial = glasses.target?.serial ?: info?.serial ?: paired?.serial
     val name = pairName(serial?.let { seen[it] }, look)
     var renaming by remember { mutableStateOf(false) }
     var pickingLens by remember { mutableStateOf(false) }
@@ -251,19 +249,6 @@ fun GlassesPage(open: (NavKey) -> Unit, model: GlassesPageModel = hiltViewModel(
                             }
                         }
                     },
-                    *bundles.filter { it.serial != serial }.map { b ->
-                        @Composable {
-                            val other = seen[b.serial]
-                            RowFrame(
-                                pairName(other, looks[b.serial]), onClick = null,
-                                sub = other?.glasses?.let { g -> other.case?.let { c -> stringResource(R.string.glasses_other_batteries, g, c) } ?: "$g%" },
-                            ) {
-                                ActionPill(stringResource(R.string.glasses_connect), {
-                                    GlassesService.start(context, GlassesTarget(GlassesLink.Bluetooth(b.glassesAddress), b.serial))
-                                }, quiet = true, modifier = Modifier.padding(start = 12.dp))
-                            }
-                        }
-                    }.toTypedArray(),
                 )
             }
         }
@@ -295,15 +280,11 @@ fun GlassesPage(open: (NavKey) -> Unit, model: GlassesPageModel = hiltViewModel(
             Column {
                 SectionLabel(stringResource(R.string.glasses_section_setup))
                 Rows(
-                    {
-                        ValueRow(
-                            stringResource(if (serial == null && bundles.isEmpty()) R.string.home_set_up else R.string.glasses_set_up_new),
-                            null, onClick = { open(OnboardingKey()) },
-                        )
-                    },
-                    if (serial != null) row {
+                    if (serial == null) row {
+                        ValueRow(stringResource(R.string.home_set_up), null, onClick = { open(OnboardingKey()) })
+                    } else row {
                         RowFrame(stringResource(R.string.glasses_forget), onClick = { forgetting = true })
-                    } else null,
+                    },
                 )
             }
         }

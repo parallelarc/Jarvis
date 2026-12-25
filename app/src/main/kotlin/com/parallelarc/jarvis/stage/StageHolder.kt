@@ -2,9 +2,6 @@ package com.parallelarc.jarvis.stage
 
 import android.content.Context
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -18,8 +15,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 
 /** The glasses, their light and pose for the life of the activity: loaded once, drawn by the one [SharedStage]. */
 class StageHolder(private val context: Context, markAtLaunch: Boolean) {
@@ -32,21 +27,8 @@ class StageHolder(private val context: Context, markAtLaunch: Boolean) {
     var lastFolded = false
     /** Turned by a finger; springs back to 0. */
     val yaw = Animatable(0f)
-    /** Sideways out of the light, in stage widths: a pair leaving for the next one. */
-    val slide = Animatable(0f)
-    /** A pair Jarvis has no model for, or one not connected, shows as Meta pictures it; null shows the model. */
+    /** A pair Jarvis has no model for shows as Meta pictures it; null shows the model. */
     var picture by mutableStateOf<ImageBitmap?>(null)
-
-    /** The pair slides out [direction] (1 to the left), [swap] puts the next one up, and it slides in from the far side. */
-    suspend fun page(direction: Int, swap: () -> Unit) {
-        coroutineScope {
-            launch { yaw.animateTo(0f, tween(PAGE_OUT_MS, easing = FastOutLinearInEasing)) }
-            slide.animateTo(-direction.toFloat(), tween(PAGE_OUT_MS, easing = FastOutLinearInEasing))
-        }
-        swap()
-        slide.snapTo(direction.toFloat())
-        slide.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 260f))
-    }
 
     /** The [SharedStage]'s scope: a spring a screen starts finishes after the screen goes. */
     internal lateinit var scope: CoroutineScope
@@ -61,9 +43,6 @@ class StageHolder(private val context: Context, markAtLaunch: Boolean) {
     private val handover = mutableFloatStateOf(1f)
     private var startedAt = 0L
     private var started = false
-    // How much of a ghost the pair was when the newest spot took it, and is now: 0 solid, 1 a ghost.
-    private var ghostFrom = 0f
-    private var ghostNow = 0f
 
     private var made: GlassesRenderer? = null
 
@@ -87,7 +66,6 @@ class StageHolder(private val context: Context, markAtLaunch: Boolean) {
 
     private fun startHandover() {
         from.set(now)
-        ghostFrom = ghostNow
         handover.floatValue = 0f
         started = false
     }
@@ -119,15 +97,6 @@ class StageHolder(private val context: Context, markAtLaunch: Boolean) {
         return now
     }
 
-    /** How much of a ghost the pair is this frame: it fills in or fades out as it travels between spots. */
-    internal fun ghost(): Float {
-        val newest = spots.lastOrNull() ?: return ghostNow
-        val target = if (newest.ghost) 1f else 0f
-        val t = handover.floatValue
-        ghostNow = if (t >= 1f) target else ghostFrom + (target - ghostFrom) * t
-        return ghostNow
-    }
-
     /** A point of the pair's view, as fractions of the stage, on the window: where the stage is now, [widthPx] wide. */
     fun onWindow(fx: Float, fy: Float, widthPx: Float): Offset {
         val p = placement()
@@ -152,5 +121,3 @@ fun rememberStageHolder(markAtLaunch: Boolean): StageHolder {
     DisposableEffect(stage) { onDispose { stage.destroy() } }
     return stage
 }
-
-private const val PAGE_OUT_MS = 200

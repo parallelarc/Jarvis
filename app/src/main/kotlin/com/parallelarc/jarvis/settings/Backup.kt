@@ -71,7 +71,6 @@ import com.parallelarc.jarvis.notify.NotifyChoice
 import com.parallelarc.jarvis.outside.DeveloperMode
 import com.parallelarc.jarvis.outside.NetworkClient
 import com.parallelarc.jarvis.outside.NetworkClients
-import com.parallelarc.jarvis.pairs.Pairs
 import com.parallelarc.jarvis.phone.SpotifySearch
 import com.parallelarc.jarvis.update.Updates
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -125,7 +124,6 @@ class Backups @Inject constructor(
     private val spotify: SpotifySearch,
     private val developer: DeveloperMode,
     private val networkClients: NetworkClients,
-    private val pairs: Pairs,
     private val log: EventLog,
 ) {
     private val prefs = context.getSharedPreferences("backup", Context.MODE_PRIVATE)
@@ -378,7 +376,6 @@ class Backups @Inject constructor(
             }
             check(identities.load(pair.serial) == pair)
         }
-        pairs.refresh()
         GlassesService.reload(context, GlassesTarget(GlassesLink.Bluetooth(pair.glassesAddress), pair.serial))
         Restored(0, voiceChecked = true, identitiesRestored = 1, pairingOnly = true)
     }
@@ -601,10 +598,10 @@ class Backups @Inject constructor(
         val currentSerial = creds.optString("currentSerial").takeIf { it.isNotBlank() }
         if (parsedBundles.isNotEmpty()) {
             identities.importAll(parsedBundles, currentSerial)
-            pairs.refresh()
         }
         val afterBundle = runCatching { identities.chosen() }.getOrNull()
-        val activeChanged = parsedBundles.isNotEmpty() && (beforeBundle == null || beforeBundle != afterBundle)
+        val restoredCount = if (parsedBundles.isNotEmpty() && afterBundle != null) 1 else 0
+        val activeChanged = restoredCount > 0 && (beforeBundle == null || beforeBundle != afterBundle)
 
         creds.optJSONObject("metaLogin")?.let { m ->
             val frla = m.optString("frla")
@@ -658,8 +655,8 @@ class Backups @Inject constructor(
             networkClients.restore(n.optBoolean("on"), n.optBoolean("lan"), clients)
         }
 
-        log.add("Backup: restored credentials (${parsedBundles.size} pairs)")
-        parsedBundles.size to activeChanged
+        log.add("Backup: restored credentials ($restoredCount pair)")
+        restoredCount to activeChanged
     }
 
     private companion object {

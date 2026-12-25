@@ -3,30 +3,37 @@ package com.parallelarc.jarvis.core.identity
 import java.io.File
 import java.io.IOException
 
-/** Where bundles live. */
-class IdentityStore(directory: File, private val sealer: KeystoreSealer) {
+/** Where the single paired glasses' identity bundle lives. */
+class IdentityStore(directory: File, private val sealer: Sealer) {
 
     private val directory: File = directory.absoluteFile
 
     private val path: File get() = File(directory, STORE_FILE)
 
     @Synchronized
-    fun all(): List<IdentityBundle> {
+    private fun readRaw(): List<IdentityBundle> {
         if (!path.exists()) return emptyList()
         return bundlesFromJson(String(sealer.unseal(path.readBytes()), Charsets.UTF_8))
     }
 
-    /** The bundle for [serial]. */
-    fun load(serial: String): IdentityBundle? = all().firstOrNull { it.serial == serial }
+    /** At most one active pair (even when migrating from a legacy multi-pair file). */
+    @Synchronized
+    fun all(): List<IdentityBundle> = listOfNotNull(chosen())
 
-    /** The pair last chosen, else the newest set up. */
+    /** The bundle for [serial], if it is the paired glasses. */
+    @Synchronized
+    fun load(serial: String): IdentityBundle? = chosen()?.takeIf { it.serial == serial }
+
+    /** The single paired glasses (migrating legacy stores by picking [currentSerial] or newest). */
+    @Synchronized
     fun chosen(): IdentityBundle? {
-        val bundles = all()
+        val bundles = readRaw()
+        if (bundles.isEmpty()) return null
         val current = currentSerial()
         return bundles.firstOrNull { it.serial == current } ?: bundles.maxByOrNull { it.createdAt }
     }
 
-    /** The serial last chosen, kept beside the store and unsealed: it is no secret, and reading it needs no key. */
+    /** The paired serial, kept beside the store and unsealed: it is no secret, and reading it needs no key. */
     fun currentSerial(): String? = currentPath.takeIf { it.isFile }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
 
     @Synchronized
@@ -39,41 +46,42 @@ class IdentityStore(directory: File, private val sealer: KeystoreSealer) {
     private val currentPath: File get() = File(directory, CURRENT_FILE)
 
     /** The one owner key this account uses, or null before the first setup. */
-    fun ownerKeyPem(): ByteArray? = all().firstOrNull()?.privateKeyPem
+    fun ownerKeyPem(): ByteArray? = chosen()?.privateKeyPem
 
-    /** Add or replace by serial, then reseal the whole file. */
+    /** Store [bundle] as the sole paired glasses, replacing any previous pair. */
     @Synchronized
     fun save(bundle: IdentityBundle) {
-        write(all().filter { it.serial != bundle.serial } + bundle)
+        write(listOf(bundle))
+        choose(bundle.serial)
     }
 
     /** Change the bundle for [serial] in place; false when it is gone or unchanged. */
     @Synchronized
     fun update(serial: String, change: (IdentityBundle) -> IdentityBundle): Boolean {
-        val bundles = all()
-        val old = bundles.firstOrNull { it.serial == serial } ?: return false
+        val old = load(serial) ?: return false
         val new = change(old)
         if (new == old) return false
-        write(bundles.map { if (it.serial == serial) new else it })
+        write(listOf(new))
+        choose(new.serial)
         return true
     }
 
-    /** Forget the glasses with [serial]: their bundle goes, the others stay. */
+    /** Forget the glasses with [serial]. */
     @Synchronized
     fun remove(serial: String) {
-        write(all().filter { it.serial != serial })
-        if (currentSerial() == serial) currentPath.delete()
+        if (load(serial) == null && currentSerial() != serial) return
+        write(emptyList())
+        currentPath.delete()
     }
 
-    /** Merge [bundles] by serial and reseal under this phone's keystore; an unreadable store is replaced. */
+    /** Restore a single pair from [bundles] (picking [current] or the newest) and reseal under this phone's keystore. */
     @Synchronized
     fun importAll(bundles: List<IdentityBundle>, current: String? = null) {
         if (bundles.isEmpty()) return
-        val existing = runCatching { all() }.getOrDefault(emptyList())
-        val incoming = bundles.map { it.serial }.toSet()
-        write(existing.filter { it.serial !in incoming } + bundles)
-        val serial = current?.takeIf { it.isNotEmpty() } ?: bundles.lastOrNull()?.serial
-        if (serial != null) choose(serial)
+        val chosen = current?.takeIf { it.isNotEmpty() }?.let { s -> bundles.firstOrNull { it.serial == s } }
+            ?: bundles.maxByOrNull { it.createdAt }
+            ?: bundles.last()
+        save(chosen)
     }
 
     private fun write(bundles: List<IdentityBundle>) {

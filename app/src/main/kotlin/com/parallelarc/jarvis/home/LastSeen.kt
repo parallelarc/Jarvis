@@ -189,12 +189,6 @@ class LastSeen @Inject constructor(
         update(serial) { it.copy(name = name, nameToSend = !sent) }
     }
 
-    /** Hold [seen] for [serial] in memory only: a debug build's demo pair. */
-    @Synchronized
-    fun keep(serial: String, seen: PairSeen) {
-        _seen.value = _seen.value + (serial to seen)
-    }
-
     /** A pair forgotten: what it last said goes too. */
     @Synchronized
     fun forget(serial: String) {

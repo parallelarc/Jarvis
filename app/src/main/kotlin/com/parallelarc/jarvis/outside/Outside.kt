@@ -101,7 +101,7 @@ class Outside @Inject constructor(
         unanswered = false
     }
 
-    private suspend fun readPaired() = withContext(Dispatchers.IO) { runCatching { store.all().isNotEmpty() }.getOrNull() }
+    private suspend fun readPaired() = withContext(Dispatchers.IO) { runCatching { store.chosen() != null }.getOrNull() }
 
     private suspend fun newestMoment() = moments(recentShots(context, albums), max = 1).firstOrNull().orEmpty()
 
