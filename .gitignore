@@ -67,6 +67,10 @@ bin/
 *.bundle
 .venv/
 .pytest_cache/
+# User audio of any kind (uploaded voice turns, lab dumps) never belongs in the repository.
+*.m4a
+*.wav
+*.pcm
 server/voice-lab/models/
 server/voice-lab/*.wav
 server/voice-lab/*.pcm

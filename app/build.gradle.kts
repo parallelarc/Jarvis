@@ -62,8 +62,10 @@ android {
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
         buildConfigField("boolean", "TAGGED", resolvedIsTagged.toString())
-        val seedToken = providers.fileContents(rootProject.layout.projectDirectory.file("secrets/jarvis.token"))
-            .asText.orNull?.trim().orEmpty().replace("\"", "")
+        val seedToken = (
+            providers.environmentVariable("JARVIS_SEED_TOKEN").orNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: providers.fileContents(rootProject.layout.projectDirectory.file("secrets/jarvis.token")).asText.orNull?.trim().orEmpty()
+            ).replace("\"", "")
         val seedUrl = providers.environmentVariable("JARVIS_SEED_URL").orNull
             ?: providers.exec { commandLine("ipconfig", "getifaddr", "en0") }.standardOutput.asText.orNull?.trim()?.takeIf { it.isNotEmpty() }?.let { "http://$it:18768" }
             ?: "http://127.0.0.1:18768"
