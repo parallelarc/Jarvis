@@ -1,3 +1,6 @@
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+
 plugins {
     id("jarvis.android.application")
     id("jarvis.android.compose")
@@ -6,15 +9,59 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
+fun gitOutput(vararg args: String): String =
+    providers.exec {
+        commandLine("git", *args)
+        isIgnoreExitValue = true
+    }.standardOutput.asText.orNull?.trim().orEmpty()
+
+fun stripLeadingTagV(raw: String): String =
+    if (raw.startsWith("v") && raw.getOrNull(1)?.isDigit() == true) raw.substring(1) else raw
+
+// Tag format: vYY.MMDD.HHMM (or vYY.MMDD.HHMM.N for multiple tags within the same minute, UTC+8).
+// Maps to monotonically increasing Int32 versionCode = floor(epochSeconds / 60) * 10 + N (~3.0e8, >350 years headroom).
+val calverTagRegex = Regex("""^v?(\d{2})\.(\d{2})(\d{2})\.(\d{2})(\d{2})(?:\.(\d+))?(?:-(\d+)-g[0-9a-fA-F]+)?$""")
+
+fun deriveVersionCode(versionLabel: String, commitEpochSec: Long?): Int {
+    val commitCode = commitEpochSec?.let { ((it / 60L) * 10L).toInt() }
+    val m = calverTagRegex.matchEntire(versionLabel.trim())
+    if (m != null) {
+        val yy = m.groupValues[1].toInt()
+        val month = m.groupValues[2].toInt()
+        val day = m.groupValues[3].toInt()
+        val hour = m.groupValues[4].toInt()
+        val minute = m.groupValues[5].toInt()
+        val seq = (m.groupValues[6].toIntOrNull() ?: 0).coerceIn(0, 9)
+        val ahead = m.groupValues[7].toIntOrNull() ?: 0
+        val tagCode = runCatching {
+            val epochMin = ZonedDateTime.of(2000 + yy, month, day, hour, minute, 0, 0, ZoneOffset.ofHours(8)).toEpochSecond() / 60L
+            (epochMin * 10L + seq).toInt()
+        }.getOrNull()
+        if (tagCode != null) {
+            return if (ahead > 0 && commitCode != null) maxOf(tagCode, commitCode) else tagCode
+        }
+    }
+    return commitCode ?: 19
+}
+
+val envVersionName = (providers.environmentVariable("JARVIS_VERSION_NAME").orElse(providers.environmentVariable("VISOR_VERSION_NAME"))).orNull?.trim()?.takeIf { it.isNotEmpty() }
+val envVersionCode = (providers.environmentVariable("JARVIS_VERSION_CODE").orElse(providers.environmentVariable("VISOR_VERSION_CODE"))).orNull?.trim()?.toIntOrNull()
+val gitDescribeRaw = gitOutput("describe", "--tags", "--always")
+val gitExactTagRaw = gitOutput("describe", "--tags", "--exact-match", "HEAD")
+val gitHeadEpochSec = gitOutput("log", "-1", "--format=%ct").toLongOrNull()
+val resolvedVersionName = stripLeadingTagV(envVersionName ?: gitDescribeRaw.ifEmpty { "dev" })
+val resolvedVersionCode = envVersionCode ?: deriveVersionCode(resolvedVersionName, gitHeadEpochSec)
+val resolvedIsTagged = envVersionName != null || gitExactTagRaw.isNotEmpty()
+
 android {
     namespace = "com.parallelarc.jarvis"
 
     defaultConfig {
         applicationId = "com.macedonga.visor.lab"
-        // Preserve the installed application identity and allow local version overrides.
-        versionCode = (providers.environmentVariable("JARVIS_VERSION_CODE").orElse(providers.environmentVariable("VISOR_VERSION_CODE"))).orNull?.toInt() ?: 19
-        versionName = (providers.environmentVariable("JARVIS_VERSION_NAME").orElse(providers.environmentVariable("VISOR_VERSION_NAME"))).orNull ?: "0.1.0"
-        buildConfigField("boolean", "TAGGED", (providers.environmentVariable("JARVIS_VERSION_NAME").orElse(providers.environmentVariable("VISOR_VERSION_NAME"))).isPresent.toString())
+        // Preserve the installed application identity and derive version metadata automatically from Git tags.
+        versionCode = resolvedVersionCode
+        versionName = resolvedVersionName
+        buildConfigField("boolean", "TAGGED", resolvedIsTagged.toString())
         val seedToken = providers.fileContents(rootProject.layout.projectDirectory.file("secrets/jarvis.token"))
             .asText.orNull?.trim().orEmpty().replace("\"", "")
         val seedUrl = providers.environmentVariable("JARVIS_SEED_URL").orNull

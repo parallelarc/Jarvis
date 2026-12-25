@@ -124,14 +124,23 @@ class Updates @Inject constructor(@ApplicationContext private val context: Conte
     }
 }
 
-/** 1.2.10 against 1.2.9 by number; a release is newer than its own pre-releases (1.2.0-beta.1). */
+private val GIT_DESCRIBE_AHEAD = Regex("""-\d+-g[0-9a-fA-F]+.*$""")
+
+/** Compares dotted numeric versions (`YY.MMDD.HHMM[.N]`); commits ahead of a tag are newer than that tag, pre-releases older. */
 internal fun newerThan(a: String, b: String): Boolean {
+    val ca = a.trim().let { if (it.startsWith("v") && it.getOrNull(1)?.isDigit() == true) it.substring(1) else it }
+    val cb = b.trim().let { if (it.startsWith("v") && it.getOrNull(1)?.isDigit() == true) it.substring(1) else it }
     fun parts(v: String) = v.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
-    val x = parts(a)
-    val y = parts(b)
+    val x = parts(ca)
+    val y = parts(cb)
     for (i in 0 until maxOf(x.size, y.size)) {
         val d = x.getOrElse(i) { 0 } - y.getOrElse(i) { 0 }
         if (d != 0) return d > 0
     }
-    return '-' !in a && '-' in b
+    val aAhead = GIT_DESCRIBE_AHEAD.containsMatchIn(ca)
+    val bAhead = GIT_DESCRIBE_AHEAD.containsMatchIn(cb)
+    if (aAhead != bAhead) return aAhead
+    val aPre = '-' in ca && !aAhead
+    val bPre = '-' in cb && !bAhead
+    return !aPre && bPre
 }

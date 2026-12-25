@@ -2,7 +2,7 @@
   <img src="docs/logo/jarvis-arc.svg" width="96" height="96" alt="Jarvis Arc-HUD Logo" />
 </p>
 
-<h1 align="center">Jarvis · 贾维斯 (v0.1.0)</h1>
+<h1 align="center">Jarvis · 贾维斯</h1>
 
 <p align="center">
   <strong>Meta Ray-Ban Display 第一视角全能中文语音与视觉主控系统</strong><br/>
@@ -13,7 +13,7 @@
 
 ## 系统总览
 
-**Jarvis**（当前基线 `v0.1.0`）将 **Meta Ray-Ban Display 智能眼镜**（`greatwhite`）、**Android 极夜黑 + 电光青硬件外设桥** 与 **macOS 常驻中枢 `jarvisd`** 深度融为一体，使佩戴者随时随地用自然中文直连 Mac 上的 **「Jarvis · 眼镜主控」Codex 会话**，并由主控会话统一调度电脑上的所有项目会话、随身手机与眼镜硬件。
+**Jarvis** 将 **Meta Ray-Ban Display 智能眼镜**（`greatwhite`）、**Android 极夜黑 + 电光青硬件外设桥** 与 **macOS 常驻中枢 `jarvisd`** 深度融为一体，使佩戴者随时随地用自然中文直连 Mac 上的 **「Jarvis · 眼镜主控」Codex 会话**，并由主控会话统一调度电脑上的所有项目会话、随身手机与眼镜硬件。
 
 ```text
  [Meta Ray-Ban Display (v131)]
@@ -22,7 +22,7 @@
     │  • svc28 原生提词器 28sp 中文多页自动排版 HUD（按真实蓝牙音频时间轴自动翻页）
     │  • ROBUSTA 12.2MP 零界面快门 + 0.45s 高清原图直传 + 子流 1 软件虚拟肌电手环 (svc52822)
     ▼
- [Android · Jarvis 客户端 (v0.1.0 · com.macedonga.visor.lab · 极夜黑 + 电光青三栏界面)]
+ [Android · Jarvis 客户端 (com.macedonga.visor.lab · 极夜黑 + 电光青三栏界面)]
     │  • Tab 1 主界面：3D 眼镜舞台、一键语音控制、镜片多页翻页条、虚拟手环遥控与异步拍图/录像喂 AI
     │  • Tab 2 对话流：语音+文字统一对话历史、实拍高清图预览、手动文字直接触发、单条气泡播报/投屏
     │  • Tab 3 我的：个人称呼与偏好记忆、男女高拟真音色热切换、Mac 网络配置与眼镜全量硬件设置

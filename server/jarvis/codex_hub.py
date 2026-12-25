@@ -33,6 +33,28 @@ DEFAULT_DAEMON_SOCK = Path.home() / ".codex/app-server-control/app-server-contro
 MANAGED_CODEX_BIN = Path.home() / ".codex/packages/app-server-daemon/current/bin/codex"
 APP_SUPPORT = Path(os.getenv("JARVIS_APP_SUPPORT", Path.home() / "Library/Application Support/Jarvis"))
 MASTER_STATE_FILE = APP_SUPPORT / "master_thread.json"
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def resolve_jarvis_version() -> str:
+    """Derive runtime version dynamically from JARVIS_VERSION_NAME or `git describe --tags --always` (strip leading 'v')."""
+    raw = (os.getenv("JARVIS_VERSION_NAME") or os.getenv("VISOR_VERSION_NAME") or "").strip()
+    if not raw:
+        try:
+            proc = subprocess.run(
+                ["git", "-C", str(REPO_ROOT), "describe", "--tags", "--always"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+                check=False,
+            )
+            if proc.returncode == 0:
+                raw = proc.stdout.strip()
+        except Exception:
+            raw = ""
+    if raw.startswith("v") and len(raw) > 1 and raw[1].isdigit():
+        raw = raw[1:]
+    return raw or "dev"
 DEFAULT_MASTER_CWD = Path.home() / "Projects"
 MASTER_TITLE = "Jarvis · 眼镜主控"
 
@@ -108,7 +130,7 @@ class CodexDaemonConnection:
             await self.call(
                 "initialize",
                 {
-                    "clientInfo": {"name": self.client_name, "title": "Jarvis Hub", "version": "0.1.0"},
+                    "clientInfo": {"name": self.client_name, "title": "Jarvis Hub", "version": resolve_jarvis_version()},
                     "capabilities": {"experimentalApi": True},
                 },
                 timeout=8.0,

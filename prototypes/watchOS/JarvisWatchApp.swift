@@ -3,7 +3,7 @@ import Foundation
 import SwiftUI
 import WatchKit
 
-/// Complete standalone watchOS SwiftUI client for Jarvis (`jarvisd`, vX.X.X).
+/// Complete standalone watchOS SwiftUI client for Jarvis (`jarvisd`).
 /// Supports tap & Apple Watch Double-Tap (`.handGestureShortcut(.primaryAction)`),
 /// fires wrist haptics only after `jarvisd` confirms the glasses microphone is actively recording,
 /// and provides a secondary Cancel / Stop button.

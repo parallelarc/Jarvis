@@ -32,7 +32,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 import uvicorn
 
-from codex_hub import CodexHub
+from codex_hub import CodexHub, resolve_jarvis_version
 from speech_engine import (
     SpeechEngine,
     SpeechTurnSession,
@@ -1856,7 +1856,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         return require_auth(request)
 
     async def health(_: Request) -> JSONResponse:
-        return JSONResponse({"ok": True, "service": "jarvisd", "version": "0.1.0", "phase": state.phase})
+        return JSONResponse({"ok": True, "service": "jarvisd", "version": resolve_jarvis_version(), "phase": state.phase})
 
     async def get_status(request: Request) -> JSONResponse:
         if err := require_auth(request):

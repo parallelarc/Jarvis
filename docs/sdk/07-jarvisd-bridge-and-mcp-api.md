@@ -21,7 +21,7 @@
 
 | 方法与路径 | 用途与行为说明 |
 | --- | --- |
-| `GET /api/v1/health` | 存活探测，返回 `{"ok": true, "service": "jarvisd", "version": "0.1.0", "phase": ...}` |
+| `GET /api/v1/health` | 存活探测，返回 `{"ok": true, "service": "jarvisd", "version": "<git-derived>", "phase": ...}` |
 | `GET /api/v1/status` | 全局快照：当前阶段（`idle\|starting\|recording\|thinking\|speaking`）、实时转写、多页 HUD 页码状态（`hud.pageIndex / pageCount`）、音色配置、手机与眼镜硬件遥测及绑定的 Codex 主控会话 |
 | `POST /api/v1/talk/toggle` | **Apple Watch 双指互点 / 快捷指令一键主接口**：空闲时开启眼镜麦并等待首帧真实音频确认后返回；收音中停止并提交；思考或播报中立即打断并重开收音 |
 | `POST /api/v1/talk/start\|stop\|cancel\|interrupt` | 显式幂等语音会话控制接口 |

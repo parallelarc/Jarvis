@@ -1,4 +1,4 @@
-"""Unit and integration tests for Jarvis Hub (vX.X.X: jarvisd, speech segmentation, Watch toggle, Android WS bridge, and Codex RPC)."""
+"""Unit and integration tests for Jarvis Hub (jarvisd, speech segmentation, Watch toggle, Android WS bridge, and Codex RPC)."""
 from __future__ import annotations
 
 import base64
@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 from starlette.testclient import TestClient
 
-from codex_hub import strip_system_context_notes
+from codex_hub import resolve_jarvis_version, strip_system_context_notes
 from jarvisd import (
     PHOTO_CACHE_DIR,
     JarvisHubState,
@@ -1115,6 +1115,18 @@ class JarvisHubTests(unittest.TestCase):
                         break
                 self.assertTrue(flipped_to_p2)
                 self.assertEqual(state.hud_page_index, 1)
+
+    def test_dynamic_git_calver_resolution(self) -> None:
+        import os
+        from unittest.mock import patch
+
+        with patch.dict(os.environ, {"JARVIS_VERSION_NAME": "v26.1225.1108"}, clear=False):
+            self.assertEqual(resolve_jarvis_version(), "26.1225.1108")
+        with patch.dict(os.environ, {"JARVIS_VERSION_NAME": "v26.1225.1108.1"}, clear=False):
+            self.assertEqual(resolve_jarvis_version(), "26.1225.1108.1")
+        with patch.dict(os.environ, {"JARVIS_VERSION_NAME": ""}, clear=False):
+            ver = resolve_jarvis_version()
+            self.assertTrue(bool(ver) and not ver.startswith("v"))
 
 
 if __name__ == "__main__":
