@@ -29,6 +29,14 @@ dependencyResolutionManagement {
 
 rootProject.name = "Jarvis"
 
+// Ensure repository-managed Git hooks (.githooks/pre-commit & commit-msg) stay active on every clone.
+if (file(".git").exists() && file(".githooks").isDirectory) {
+    providers.exec {
+        commandLine("git", "config", "core.hooksPath", ".githooks")
+        isIgnoreExitValue = true
+    }.result.orNull
+}
+
 // The VDK (github.com/macedonga/visor-kit), built from source while it sits next to this repo, so a change to its
 // contract and Jarvis's side of it build together. Without it, the release on Maven Central.
 if (file("../visor-kit/settings.gradle.kts").exists()) includeBuild("../visor-kit")

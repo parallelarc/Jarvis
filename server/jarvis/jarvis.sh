@@ -12,6 +12,7 @@ PORT="${JARVIS_PORT:-18768}"
 TOKEN_FILE="../../secrets/jarvis.token"
 
 ensure_ready() {
+  git -C ../.. config core.hooksPath .githooks >/dev/null 2>&1 || true
   test -x "$VENV_PY" || { echo "Missing Python venv at $VENV_PY" >&2; exit 1; }
   mkdir -p "$LOG_DIR" ../../secrets
   "$VENV_PY" -c "import jarvisd; jarvisd.load_or_create_token()" >/dev/null

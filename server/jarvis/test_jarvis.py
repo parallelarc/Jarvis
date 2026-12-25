@@ -1128,6 +1128,35 @@ class JarvisHubTests(unittest.TestCase):
             ver = resolve_jarvis_version()
             self.assertTrue(bool(ver) and not ver.startswith("v"))
 
+    def test_commit_msg_hook_rules(self) -> None:
+        from importlib.machinery import SourceFileLoader
+        from importlib.util import module_from_spec, spec_from_loader
+        from pathlib import Path
+
+        hook_path = Path(__file__).resolve().parents[2] / ".githooks/commit-msg"
+        loader = SourceFileLoader("commit_msg_hook", str(hook_path))
+        spec = spec_from_loader("commit_msg_hook", loader)
+        assert spec is not None
+        mod = module_from_spec(spec)
+        loader.exec_module(mod)
+
+        # Valid Chinese, English, and breaking-change messages
+        self.assertEqual(mod.validate_message("feat(hud): 支持光波导多页排版与音频同步翻页"), [])
+        self.assertEqual(mod.validate_message("fix(wake): keep master wakeword DSP gate enabled"), [])
+        self.assertEqual(
+            mod.validate_message("refactor(bridge)!: 升级握手鉴权帧\n\nBREAKING CHANGE: 需同步更新客户端"),
+            [],
+        )
+        # Reject generic scope (jarvis), missing scope, >72 chars, AI trailer, and mismatched '!'
+        self.assertTrue(any("禁止使用笼统 scope" in e for e in mod.validate_message("feat(jarvis): 新增功能")))
+        self.assertTrue(any("缺少模块 scope" in e for e in mod.validate_message("feat: 新增功能")))
+        self.assertTrue(any("超过 72 字符" in e for e in mod.validate_message("feat(hud): " + "a" * 65)))
+        self.assertTrue(
+            any("Co-authored-by" in e for e in mod.validate_message("fix(hub): 修复重连\n\nCo-authored-by: Bot <a@b.c>"))
+        )
+        self.assertTrue(any("BREAKING CHANGE" in e for e in mod.validate_message("refactor(bridge)!: 仅标感叹号未写正文")))
+        self.assertTrue(any("感叹号" in e for e in mod.validate_message("refactor(bridge): 漏标感叹号\n\nBREAKING CHANGE: x")))
+
 
 if __name__ == "__main__":
     unittest.main()

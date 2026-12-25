@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Jarvis repository pre-commit hook.
+
+Enforces:
+1. Single-source-of-truth symlink: AGENTS.md is a regular file and CLAUDE.md -> AGENTS.md
+2. Forbidden staged files: secrets/, keystores (*.p12/*.jks/*.keystore/*.pass/*.pem), local.properties, *.apk, raw audio/photo captures, .DS_Store, __pycache__
+3. Secret & live credential leak scan on staged additions (private keys, API tokens, local jarvis.token / lab.pass literal values)
+4. Whitespace & merge conflict marker check (`git diff --cached --check`)
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+FORBIDDEN_PATH_PATTERNS = [
+    (re.compile(r"^secrets/"), "严禁提交 secrets/ 目录下的任何本机鉴权文件"),
+    (re.compile(r"(^|/)local\.properties$"), "严禁提交 local.properties 本机配置文件"),
+    (re.compile(r"\.(p12|pfx|jks|keystore|pass|pem|key)$", re.I), "严禁提交签名证书、私钥或密码文件"),
+    (re.compile(r"\.(apk|aab)$", re.I), "严禁提交编译产物 APK / AAB"),
+    (re.compile(r"\.(wav|pcm|heic)$", re.I), "严禁提交原始录音或实拍原图文件"),
+    (re.compile(r"(^|/)\.DS_Store$"), "严禁提交 macOS .DS_Store 文件"),
+    (re.compile(r"(^|/)__pycache__/|\.pyc$"), "严禁提交 Python 字节码缓存"),
+]
+
+SECRET_LINE_PATTERNS = [
+    (re.compile(r"-----BEGIN (?:EC |RSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----"), "检测到疑似私钥块 (PRIVATE KEY)"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{24,}\b"), "检测到疑似 OpenAI / API 密钥 (sk-...)"),
+    (re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"), "检测到疑似 Google API Key (AIza...)"),
+    (re.compile(r"\b(?:ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b"), "检测到疑似 GitHub Token"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "检测到疑似云厂商 Access Key (AKIA...)"),
+]
+
+
+def _load_local_sensitive_literals() -> list[tuple[str, str]]:
+    literals: list[tuple[str, str]] = []
+    candidates = [
+        (REPO_ROOT / "secrets/jarvis.token", "本机 secrets/jarvis.token 真实明文"),
+        (Path.home() / ".android/jarvis-lab/lab.pass", "本机 jarvis-lab/lab.pass 签名密码明文"),
+    ]
+    for path, label in candidates:
+        try:
+            if path.is_file():
+                val = path.read_text(encoding="utf-8", errors="ignore").strip()
+                if len(val) >= 8:
+                    literals.append((val, label))
+        except Exception:
+            pass
+    return literals
+
+
+def main() -> int:
+    errors: list[str] = []
+
+    # 1. Verify AGENTS.md & CLAUDE.md symlink
+    agents_md = REPO_ROOT / "AGENTS.md"
+    claude_md = REPO_ROOT / "CLAUDE.md"
+    if not agents_md.is_file() or agents_md.is_symlink():
+        errors.append("AGENTS.md 必须作为常规主规范文件存在（不可缺失或变为软链接）")
+    if not os.path.islink(claude_md) or os.readlink(claude_md) != "AGENTS.md":
+        errors.append("CLAUDE.md 必须保持为指向同目录 AGENTS.md 的相对路径软链接 (`ln -sf AGENTS.md CLAUDE.md`)")
+
+    # 2. Check staged file paths
+    proc = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    staged_files = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    for rel in staged_files:
+        for pat, reason in FORBIDDEN_PATH_PATTERNS:
+            if pat.search(rel):
+                errors.append(f"{rel}: {reason}")
+                break
+
+    # 3. Scan staged added lines for secret patterns & live local credentials
+    if staged_files:
+        diff_proc = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "diff", "--cached", "-U0", "--no-color"],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+        )
+        local_secrets = _load_local_sensitive_literals()
+        current_file = ""
+        for line in diff_proc.stdout.splitlines():
+            if line.startswith("+++ b/"):
+                current_file = line[6:]
+                continue
+            if not line.startswith("+") or line.startswith("+++"):
+                continue
+            added = line[1:]
+            # Allow test dummy keys explicitly marked as test/mock in test files
+            is_test_file = current_file.endswith("Test.kt") or current_file.startswith("server/jarvis/test_")
+            for pat, label in SECRET_LINE_PATTERNS:
+                if pat.search(added):
+                    if is_test_file and ("DUMMY" in added or "TEST" in added or "GenerateOwnerKey" in added):
+                        continue
+                    errors.append(f"{current_file}: {label}")
+            for secret_val, label in local_secrets:
+                if secret_val in added:
+                    errors.append(f"{current_file}: 严禁在代码中硬编码或泄露{label}")
+
+    # 4. Whitespace & merge conflict check
+    ws_proc = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "diff", "--cached", "--check"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if ws_proc.returncode != 0:
+        details = ws_proc.stdout.strip() or ws_proc.stderr.strip()
+        errors.append(f"存在尾随空白或冲突标记 (`git diff --cached --check`):\n{details}")
+
+    if errors:
+        sys.stderr.write("\n[Jarvis Pre-Commit 安全门禁拦截] 提交已中止：\n")
+        for idx, err in enumerate(errors, 1):
+            sys.stderr.write(f"  {idx}. {err}\n")
+        sys.stderr.write("\n")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

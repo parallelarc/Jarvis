@@ -84,7 +84,24 @@ server/jarvis/jarvis.sh restart
 
 ---
 
-## 6. 版本规范、文档去版本化与安全卫生红线
+## 6. Git Commit 规范与本地钩子门禁（强制执行）
+
+本仓库启用了 `.githooks/pre-commit` 与 `.githooks/commit-msg` 本地强制钩子（通过 `git config core.hooksPath .githooks` 激活），所有人类与 Agent 提交均须严格遵守：
+
+1. **首行标准格式（中英文描述皆可）**：
+   - 必须符合 **`<type>(<scope>)[!]: <subject>`**，冒号后有且仅有 1 个空格，**整行总长度 `<= 72` 字符**，标题末尾不加句号（`.` 或 `。`）；若有正文，第 2 行必须为空行。
+   - **允许的 `<type>`**：`feat`、`fix`、`refactor`、`perf`、`docs`、`test`、`build`、`ci`、`style`、`chore`、`revert`。
+2. **强制细粒度模块 `<scope>` 白名单（严禁省略或笼统写 `jarvis` / `visor` / `app` / `core`）**：
+   - `protocol`（DataX/AirShield/传输/信任） · `wake`（唤醒 DSP/自定义唤醒词） · `audio`（收音/ASR/流式 TTS/打断） · `camera`（快门/Airship/`svc10` 导图/视频抽帧） · `hud`（`svc28` 提词器排版翻页/镜片视图/字幕） · `band`（子流 1 `VirtualBand` 与手势） · `settings`（`svc31/33` RLDrive 与 MobileConfig） · `phone`（手机通知/定位/日程/媒体/通讯/手表） · `bridge`（Android `JarvisBridge` 与 `/ws/bridge`） · `hub`（Mac `jarvisd`、`codex_hub` 与运维脚本） · `mcp`（三大常驻 MCP 服务） · `ui`（Compose 界面、设计系统与 3D 舞台） · `docs`（规范与 SDK 文档） · `build`（Gradle/钩子/CI） · `test`（跨模块测试）。
+3. **原子化提交与洁净署名**：
+   - 每个 Commit 只承载**单一明确意图**，严禁把多个无关功能或顺手重构揉进同一提交；
+   - **严禁附带任何 AI 署名或生成工具尾巴**（如 `Co-authored-by:`、`Generated with ...`、机器人邮箱或 `🤖` 标记，钩子将直接拒绝）。
+4. **破坏性变更双向标记（Breaking Change）**：
+   - 涉及通信协议不兼容、持久化配置字段迁移或外部接口破坏性变更时，首行**必须**带 `!`（`<type>(<scope>)!: <描述>`），且正文/页脚**必须**包含 `BREAKING CHANGE: <影响与迁移说明>`（两者双向强制校验）。
+
+---
+
+## 7. 版本规范、文档去版本化与安全卫生红线
 
 - **唯一时间戳版本格式与全自动派生**：
   - Git Tag 唯一标准格式为 **`vYY.MMDD.HHMM`**（固定 `UTC+8` / `Asia/Shanghai` 时区；若同一分钟内连续打多个 Tag 则追加序号 **`vYY.MMDD.HHMM.N`**，一键打标命令：`git tag "v$(TZ=Asia/Shanghai date +%y.%m%d.%H%M)"`）。
@@ -92,4 +109,4 @@ server/jarvis/jarvis.sh restart
 - **文档与代码注释彻底去版本化**：全仓 Markdown 文档与源码注释严禁写入当前项目版本号或版本代数，保持长期泛化性与稳定性，确保每次打 Tag 无需修改任何文件。
 - **零机密泄露**：严禁在日志、终端回显、代码、单测或 Git 提交中暴露 `secrets/jarvis.token`、`~/.android/jarvis-lab/lab.p12`、`lab.pass`、API Key、用户真实蓝牙 MAC 地址、眼镜序列号、录音音频（`*.wav` / `*.pcm`）或实拍照片。
 - **构建产物隔离**：`*.apk`、`__pycache__/`、`build/`、模型权重与临时缓存一律不得入库。
-- **软链接一致性门禁**：每次提交前确认 `test -L CLAUDE.md` 为真且指向同目录 `AGENTS.md`，同时运行 `git diff --check` 确保无尾随空白或冲突标记。
+- **软链接一致性门禁**：`pre-commit` 自动校验 `test -L CLAUDE.md` 为真且指向同目录 `AGENTS.md`，并执行 `git diff --cached --check` 拦截尾随空白或冲突标记。

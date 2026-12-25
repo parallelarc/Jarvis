@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Jarvis repository commit-msg hook.
+
+Enforces:
+1. Conventional Commits header: <type>(<scope>)[!]: <subject> (Chinese or English allowed)
+2. Mandatory fine-grained module <scope> from the repository whitelist (rejects generic 'jarvis'/'visor')
+3. Header length <= 72 chars, blank 2nd line when body exists, no trailing period
+4. Clean authorship: rejects Co-authored-by and AI generator watermarks
+5. Bidirectional BREAKING CHANGE consistency between header '!' and body/footer 'BREAKING CHANGE:'
+"""
+from __future__ import annotations
+
+from pathlib import Path
+import re
+import sys
+
+ALLOWED_TYPES = (
+    "feat",
+    "fix",
+    "refactor",
+    "perf",
+    "docs",
+    "test",
+    "build",
+    "ci",
+    "style",
+    "chore",
+    "revert",
+)
+
+ALLOWED_SCOPES = (
+    "protocol",
+    "wake",
+    "audio",
+    "camera",
+    "hud",
+    "band",
+    "settings",
+    "phone",
+    "bridge",
+    "hub",
+    "mcp",
+    "ui",
+    "docs",
+    "build",
+    "test",
+)
+
+HEADER_RE = re.compile(r"^([a-z]+)\(([a-z0-9_-]+)\)(!)?:\s(.+)$")
+FORBIDDEN_WATERMARK_PATTERNS = [
+    (re.compile(r"(?im)^\s*co-authored-by\s*:"), "严禁附带 Co-authored-by 署名尾巴"),
+    (re.compile(r"(?i)generated\s+(with|by)\s+(claude|codex|antigravity|cursor|copilot|gemini|chatgpt)"), "严禁附带 AI 生成工具水印"),
+    (re.compile(r"noreply@(anthropic|openai|github)\.com", re.I), "严禁附带 AI/机器人邮箱尾巴"),
+    (re.compile(r"🤖\s*Generated", re.I), "严禁附带机器人生成标记"),
+]
+BREAKING_FOOTER_RE = re.compile(r"(?m)^BREAKING[ -]CHANGE:\s+\S+")
+
+
+def fail(reasons: list[str], raw_header: str) -> int:
+    sys.stderr.write("\n[Jarvis Commit 规范拦截] 提交消息未通过校验：\n")
+    for idx, r in enumerate(reasons, 1):
+        sys.stderr.write(f"  {idx}. {r}\n")
+    if raw_header:
+        sys.stderr.write(f"\n当前首行 ({len(raw_header)} 字符): {raw_header}\n")
+    sys.stderr.write(
+        "\n标准格式: <type>(<scope>)[!]: <简要描述（中英文皆可，首行 <= 72 字符）>\n"
+        f"允许 type : {', '.join(ALLOWED_TYPES)}\n"
+        f"允许 scope: {', '.join(ALLOWED_SCOPES)}\n"
+        "示例:\n"
+        "  feat(hud): 支持光波导多页排版与蓝牙音频时钟同步翻页\n"
+        "  fix(wake): keep master wakeword DSP gate enabled while muting chime\n"
+        "  refactor(bridge)!: 调整 /ws/bridge 握手鉴权帧结构\n\n"
+        "  BREAKING CHANGE: 旧版客户端需升级至新握手帧字段\n\n"
+    )
+    return 1
+
+
+def validate_message(raw_text: str) -> list[str]:
+    lines = [ln.rstrip("\r") for ln in raw_text.splitlines() if not ln.lstrip().startswith("#")]
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+
+    if not lines:
+        return ["提交消息不能为空"]
+
+    header = lines[0]
+    # Allow git-generated merge commits
+    if header.startswith("Merge branch ") or header.startswith("Merge pull request ") or header.startswith("Merge remote-tracking branch "):
+        return []
+
+    errors: list[str] = []
+    if len(header) > 72:
+        errors.append(f"首行长度为 {len(header)} 字符，超过 72 字符上限")
+
+    m = HEADER_RE.match(header)
+    has_bang = False
+    if not m:
+        if re.match(r"^[a-z]+!?: ", header):
+            errors.append("缺少模块 scope，必须写成 <type>(<scope>): <描述>，不得省略括号 scope")
+        else:
+            errors.append("首行不符合 `<type>(<scope>)[!]: <描述>` 格式（冒号后需有且仅有 1 个空格）")
+    else:
+        commit_type, scope, bang, subject = m.group(1), m.group(2), m.group(3), m.group(4)
+        has_bang = bool(bang)
+        if commit_type not in ALLOWED_TYPES:
+            errors.append(f"不支持的 type `{commit_type}`（允许值：{', '.join(ALLOWED_TYPES)}）")
+        if scope in ("jarvis", "visor", "all", "misc", "common", "app", "core", "server"):
+            errors.append(f"禁止使用笼统 scope `{scope}`，请指明具体功能模块（如 bridge / hub / hud / wake / ui 等）")
+        elif scope not in ALLOWED_SCOPES:
+            errors.append(f"未知的模块 scope `{scope}`（允许值：{', '.join(ALLOWED_SCOPES)}）")
+        if subject.startswith(" "):
+            errors.append("冒号 `:` 后只能保留 1 个空格")
+        clean_subj = subject.strip()
+        if len(clean_subj) < 4:
+            errors.append("标题描述过短（至少 4 个字符），请清晰概括本次改动意图")
+        if clean_subj.endswith(".") or clean_subj.endswith("。"):
+            errors.append("首行标题末尾不要加句号（`.` 或 `。`）")
+
+    if len(lines) > 1 and lines[1].strip():
+        errors.append("首行标题与正文之间必须空一行（第 2 行必须为空行）")
+
+    cleaned_full = "\n".join(lines)
+    for pat, msg in FORBIDDEN_WATERMARK_PATTERNS:
+        if pat.search(cleaned_full):
+            errors.append(msg)
+
+    body_text = "\n".join(lines[1:])
+    has_breaking_footer = bool(BREAKING_FOOTER_RE.search(body_text))
+    if has_bang and not has_breaking_footer:
+        errors.append("标题使用了破坏性变更标记 `!`，正文中必须空一行写明 `BREAKING CHANGE: <不兼容影响与迁移说明>`")
+    if has_breaking_footer and m and not has_bang:
+        errors.append("正文包含 `BREAKING CHANGE:`，首行标题必须同步标注感叹号 `<type>(<scope>)!: <描述>`")
+
+    return errors
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        return 0
+    msg_file = Path(sys.argv[1])
+    raw = msg_file.read_text(encoding="utf-8", errors="replace")
+    first_non_comment = next((ln.strip() for ln in raw.splitlines() if ln.strip() and not ln.lstrip().startswith("#")), "")
+    errs = validate_message(raw)
+    if errs:
+        return fail(errs, first_non_comment)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
