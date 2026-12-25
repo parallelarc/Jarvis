@@ -21,6 +21,7 @@ import android.location.Geocoder
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.util.Log
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -75,6 +76,7 @@ import java.util.Base64
 import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -107,7 +109,6 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import okio.ByteString
-import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -130,6 +131,15 @@ val DEFAULT_JARVIS_VOICES = listOf(
 data class JarvisChatImage(
     val filename: String,
     val exists: Boolean = true,
+)
+
+data class JarvisPendingAttachment(
+    val id: String,
+    val uri: Uri,
+    val preview: ImageBitmap,
+    val jpegBase64: String,
+    val width: Int,
+    val height: Int,
 )
 
 data class JarvisChatTurn(
@@ -260,14 +270,18 @@ class JarvisBridge @Inject constructor(
         .proxy(Proxy.NO_PROXY)
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.SECONDS)
-        .pingInterval(15, TimeUnit.SECONDS)
+        .pingInterval(30, TimeUnit.SECONDS)
         .build()
 
     private val _config = MutableStateFlow(loadConfig())
     val config: StateFlow<JarvisConfig> = _config.asStateFlow()
 
-    private val _state = MutableStateFlow(JarvisState())
+    private val _state = MutableStateFlow(loadInitialVoiceState())
     val state: StateFlow<JarvisState> = _state.asStateFlow()
+
+    private val _micLevel = MutableStateFlow(0f)
+    val micLevel: StateFlow<Float> = _micLevel.asStateFlow()
+    @Volatile private var lastMicLevelEmitElapsedMs: Long = 0L
 
     private val _history = MutableStateFlow<List<JarvisChatTurn>>(emptyList())
     val history: StateFlow<List<JarvisChatTurn>> = _history.asStateFlow()
@@ -282,6 +296,45 @@ class JarvisBridge @Inject constructor(
     val userProfile: StateFlow<JarvisUserProfile> = _userProfile.asStateFlow()
 
     private val photoBitmapCache = LruCache<String, ImageBitmap>(36)
+    @Volatile private var localHudPages: List<String> = emptyList()
+    @Volatile private var localHudPageOffsets: List<Int> = listOf(0)
+
+    private val phoneTts = PhoneNeuralTts(context)
+
+    // Phone-owned hands-free voice turn: the mic is opened and endpointed on the phone at 0 ms and only the finished,
+    // compressed utterance crosses the tunnel, so no live PCM frame ever travels to the Mac.
+    @Volatile private var activeTurnAutoEndpoint: Boolean = true
+    @Volatile private var activeTurnHandsFree: Boolean = true
+    @Volatile private var activeTurnBarge: Boolean = false
+    @Volatile private var activeTurnPromptHud: String = ""
+    @Volatile private var activeVoiceCapture: PhoneVoiceCapture? = null
+
+    // Written only on the coroutine that feeds microphone frames.
+    @Volatile private var activeTurnEndpointer: PhoneAudioTurnRecorder? = null
+    @Volatile private var micHudTicker: Job? = null
+    @Volatile private var lastVoiceDisplayLabel: String = ""
+    @Volatile private var pendingVoiceUpload: PendingVoiceUpload? = null
+
+    // Answer text destined for the glasses HUD deck that this phone renders itself.
+    @Volatile private var pendingChatPushHud: Boolean = false
+    @Volatile private var chatPushHudTurnId: String = ""
+    @Volatile private var chatPushHud: Boolean = false
+    @Volatile private var streamedAnswerTurnId: String = ""
+    @Volatile private var streamedAnswerText: String = ""
+    @Volatile private var localHudTurnId: String = ""
+    @Volatile private var localHudManualOverride: Boolean = false
+    @Volatile private var lastHudStreamPushMs: Long = 0L
+
+    // Phone-side streaming neural TTS session driven by jarvisd `tts.clause` text events.
+    @Volatile private var phoneSpeech: PhoneSpeechSession? = null
+    @Volatile private var lastLocalSpeakText: String = ""
+    @Volatile private var lastLocalSpeakElapsedMs: Long = 0L
+
+    private class PendingVoiceUpload(val turnId: String, val body: JSONObject) {
+        @Volatile var acked: Boolean = false
+    }
+
+    private enum class VoiceTurnEnd { SUBMIT, NO_SPEECH, CANCEL }
 
     @Volatile private var loopJob: Job? = null
     @Volatile private var socket: WebSocket? = null
@@ -414,17 +467,46 @@ class JarvisBridge @Inject constructor(
     }
 
     private fun loadConfig(): JarvisConfig {
+        val seedUrl = BuildConfig.JARVIS_SEED_URL.trim()
+        val seedTok = BuildConfig.JARVIS_SEED_TOKEN.trim()
+        val currentSeedSig = if (seedUrl.isNotEmpty() && seedTok.isNotEmpty()) "$seedUrl#${seedTok.hashCode()}" else ""
+        val lastAppliedSeedSig = prefs.getString("last_applied_seed_sig", null).orEmpty()
+        if (currentSeedSig.isNotEmpty() && currentSeedSig != lastAppliedSeedSig) {
+            prefs.edit()
+                .putString("server_url", seedUrl)
+                .putString("token", seedTok)
+                .putString("last_applied_seed_sig", currentSeedSig)
+                .remove("last_lan_url")
+                .remove("last_tailscale_url")
+                .apply()
+        }
         val savedUrl = prefs.getString("server_url", null)
         val savedTok = prefs.getString("token", null)
         return JarvisConfig(
             enabled = prefs.getBoolean("enabled", true),
-            serverUrl = (savedUrl ?: BuildConfig.JARVIS_SEED_URL).trim(),
-            token = (savedTok ?: BuildConfig.JARVIS_SEED_TOKEN).trim(),
+            serverUrl = (savedUrl ?: seedUrl).trim(),
+            token = (savedTok ?: seedTok).trim(),
             hudEnabled = prefs.getBoolean("hud_enabled", true),
             preferPhoneMic = prefs.getBoolean("prefer_phone_mic", false),
             handsFreeWake = prefs.getBoolean("hands_free_wake", true),
             disableNativeHeyMeta = prefs.getBoolean("disable_native_hey_meta", true),
             fullDuplexBargeIn = prefs.getBoolean("full_duplex_barge_in", false),
+        )
+    }
+
+    private fun loadInitialVoiceState(): JarvisState {
+        val savedVoiceId = prefs.getString("voice_id", PhoneVoiceCatalog.DEFAULT_VOICE_ID)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: PhoneVoiceCatalog.DEFAULT_VOICE_ID
+        val spec = PhoneVoiceCatalog.resolve(savedVoiceId)
+        val savedMode = prefs.getString("tts_mode", "auto")?.trim()?.takeIf { it in setOf("auto", "local") } ?: "auto"
+        return JarvisState(
+            voiceId = spec.id,
+            voiceLabel = spec.label,
+            ttsMode = savedMode,
+            activeBackend = if (savedMode == "local") "phone-system-offline" else "phone-5g-edge+offline",
+            availableVoices = PhoneVoiceCatalog.options(),
         )
     }
 
@@ -476,7 +558,7 @@ class JarvisBridge @Inject constructor(
                         .build()
                     val bodyStr = runCatching {
                         client.newCall(req).execute().use { resp ->
-                            if (resp.isSuccessful) resp.body?.string() else null
+                            if (resp.isSuccessful) resp.body.string() else null
                         }
                     }.getOrNull() ?: continue
                     val root = runCatching { JSONObject(bodyStr) }.getOrNull() ?: continue
@@ -535,26 +617,119 @@ class JarvisBridge @Inject constructor(
         }
     }
 
-    /** Send a manual typed text prompt directly to the Jarvis Master Thread. */
-    fun sendTextPrompt(text: String, snapPhoto: Boolean = false) {
-        val clean = text.trim()
+    /** Prepare a phone gallery photo or screenshot attachment for sending to Mac Codex (max side 1920px JPEG). */
+    suspend fun prepareChatAttachment(uri: Uri): JarvisPendingAttachment? = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@runCatching null
+            if (rawBytes.isEmpty()) return@runCatching null
+            val rotation = runCatching {
+                val exif = ExifInterface(ByteArrayInputStream(rawBytes))
+                when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                    ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                    ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                    ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                    else -> 0f
+                }
+            }.getOrDefault(0f)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            val srcMax = maxOf(bounds.outWidth, bounds.outHeight)
+            if (srcMax <= 0) return@runCatching null
+            var sample = 1
+            while (srcMax / (sample * 2) >= 1920) sample *= 2
+            val decoded = BitmapFactory.decodeByteArray(
+                rawBytes,
+                0,
+                rawBytes.size,
+                BitmapFactory.Options().apply { inSampleSize = sample },
+            ) ?: return@runCatching null
+            val oriented = if (rotation != 0f) {
+                val m = Matrix().apply { postRotate(rotation) }
+                Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else decoded
+            val curMax = maxOf(oriented.width, oriented.height)
+            val scaled = if (curMax > 1920) {
+                val ratio = 1920f / curMax.toFloat()
+                val nw = (oriented.width * ratio).toInt().coerceAtLeast(1)
+                val nh = (oriented.height * ratio).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(oriented, nw, nh, true).also {
+                    if (it !== oriented) oriented.recycle()
+                }
+            } else oriented
+            val outW = scaled.width
+            val outH = scaled.height
+            val jpegOut = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 86, jpegOut)
+            val b64 = Base64.getEncoder().encodeToString(jpegOut.toByteArray())
+            val thumbMax = maxOf(outW, outH)
+            val thumbBmp = if (thumbMax > 320) {
+                val tr = 320f / thumbMax.toFloat()
+                Bitmap.createScaledBitmap(
+                    scaled,
+                    (outW * tr).toInt().coerceAtLeast(1),
+                    (outH * tr).toInt().coerceAtLeast(1),
+                    true,
+                ).also { if (it !== scaled) scaled.recycle() }
+            } else scaled
+            val id = "att-${System.currentTimeMillis()}-${(100..999).random()}"
+            val imgBitmap = thumbBmp.asImageBitmap()
+            photoBitmapCache.put("local_$id.jpg", imgBitmap)
+            JarvisPendingAttachment(
+                id = id,
+                uri = uri,
+                preview = imgBitmap,
+                jpegBase64 = b64,
+                width = outW,
+                height = outH,
+            )
+        }.getOrNull()
+    }
+
+    /** Send a manual typed text and/or attached images directly to the Jarvis Master Thread. */
+    fun sendTextPrompt(
+        text: String,
+        snapPhoto: Boolean = false,
+        attachments: List<JarvisPendingAttachment> = emptyList(),
+    ) {
+        val clean = text.trim().ifEmpty {
+            if (attachments.isNotEmpty() || snapPhoto) "请结合附图帮我分析。" else ""
+        }
         if (clean.isEmpty()) return
         ensureStarted()
         val profile = _userProfile.value
         val note = profile.buildPromptNote()
+        pendingChatPushHud = profile.pushTextRepliesToHud
         val optimisticId = "pending-${System.currentTimeMillis()}"
+        val optimisticImages = attachments.map { att ->
+            val key = "local_${att.id}.jpg"
+            photoBitmapCache.put(key, att.preview)
+            JarvisChatImage(filename = key, exists = true)
+        }
         _history.update { list ->
             list + JarvisChatTurn(
                 turnId = optimisticId,
                 question = clean,
                 answer = "",
-                hasVisualContext = snapPhoto || _state.value.queuedVisualCount > 0,
+                images = optimisticImages,
+                hasVisualContext = snapPhoto || attachments.isNotEmpty() || _state.value.queuedVisualCount > 0,
                 streaming = true,
-                activity = if (snapPhoto) "正在拍摄第一视角画面" else "Jarvis 思考中",
+                activity = when {
+                    snapPhoto -> "正在拍摄第一视角画面"
+                    attachments.isNotEmpty() -> "正在上传图片并分析"
+                    else -> "Jarvis 思考中"
+                },
             )
         }
+        val imagesArr = JSONArray().apply {
+            attachments.take(4).forEach { att ->
+                put(JSONObject().put("jpegBase64", att.jpegBase64))
+            }
+        }
         val ws = socket
-        if (ws != null) {
+        // Send text-only prompts immediately over WebSocket; use HTTP POST when carrying heavy base64 images so audio WS stays uncongested.
+        if (ws != null && attachments.isEmpty()) {
             val payload = JSONObject()
                 .put("type", "chat.send")
                 .put("text", clean)
@@ -564,7 +739,6 @@ class JarvisBridge @Inject constructor(
                 .put("profileNote", note)
             if (ws.send(payload.toString())) return
         }
-        // Fallback to HTTP POST if WebSocket is reconnecting
         val cfg = _config.value
         if (!cfg.configured) {
             _history.update { list -> list.filterNot { it.turnId == optimisticId } }
@@ -572,14 +746,15 @@ class JarvisBridge @Inject constructor(
             return
         }
         scope.launch {
-            val bodyJson = JSONObject()
+            val bodyObj = JSONObject()
                 .put("text", clean)
                 .put("speak", profile.speakTextReplies)
                 .put("pushHud", profile.pushTextRepliesToHud)
                 .put("snapPhoto", snapPhoto)
                 .put("profileNote", note)
-                .toString()
-            val client = http.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+            if (imagesArr.length() > 0) bodyObj.put("images", imagesArr)
+            val bodyJson = bodyObj.toString()
+            val client = http.newBuilder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(25, TimeUnit.SECONDS).build()
             var sent = false
             for (base in candidateHttpBases()) {
                 val req = Request.Builder()
@@ -595,6 +770,10 @@ class JarvisBridge @Inject constructor(
                     break
                 }
             }
+            if (!sent && ws != null && attachments.isNotEmpty()) {
+                val wsPayload = bodyObj.put("type", "chat.send").toString()
+                sent = ws.send(wsPayload)
+            }
             if (!sent) {
                 _history.update { list -> list.filterNot { it.turnId == optimisticId } }
                 _state.update { it.copy(lastError = "发送失败，请检查 Mac 上的 jarvisd 是否在线") }
@@ -602,28 +781,139 @@ class JarvisBridge @Inject constructor(
         }
     }
 
-    /** Play any chat bubble's text over Bluetooth A2DP on the glasses. */
+    /**
+     * Play any chat bubble's text directly on the phone over 5G streaming neural TTS -> Bluetooth A2DP to glasses.
+     * Zero audio or request traffic traverses the Tailscale tunnel to Mac mini.
+     */
     fun speakMessageOnGlasses(text: String) {
-        val clean = text.trim()
+        val clean = stripMarkdownForSpeechAndHud(text)
         if (clean.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        if (clean == lastLocalSpeakText && now - lastLocalSpeakElapsedMs < 280L && _state.value.phase == JarvisPhase.SPEAKING) {
+            return
+        }
+        lastLocalSpeakText = clean
+        lastLocalSpeakElapsedMs = now
         ensureStarted()
-        socket?.send(JSONObject().put("type", "chat.speak").put("text", clean).toString())
+        val curPhase = _state.value.phase
+        if (curPhase == JarvisPhase.THINKING || (curPhase == JarvisPhase.SPEAKING && phoneSpeech == null)) {
+            socket?.send(JSONObject().put("type", "button.cancel").toString())
+        }
+        val localTurnId = "local-speak-${System.currentTimeMillis()}"
+        speakFullTextOnPhone(
+            turnId = localTurnId,
+            text = clean,
+            voiceId = _state.value.voiceId,
+            ttsMode = _state.value.ttsMode,
+            notifyServerDone = false,
+        )
     }
 
-    /** Show any chat bubble's full paginated document on the glasses 28sp Teleprompter HUD. */
+    /**
+     * Show any chat bubble's paginated document on the glasses 28sp Teleprompter HUD.
+     * Renders Page 1 locally over Bluetooth in 0ms (zero 5G round-trip delay) AND syncs deck state to `jarvisd`.
+     */
     fun pushMessageToHud(text: String) {
-        val clean = text.trim()
+        val clean = stripMarkdownForSpeechAndHud(text)
         if (clean.isEmpty()) return
         ensureStarted()
-        socket?.send(JSONObject().put("type", "chat.hud").put("text", clean).toString())
+        val (pages, offsets) = paginateLocalHudWithOffsets(clean)
+        if (pages.isNotEmpty() && _config.value.hudEnabled) {
+            localHudPages = pages
+            localHudPageOffsets = offsets
+            // Phone-paginated deck: page flips stay local and only the cursor is reported to jarvisd.
+            localHudTurnId = "hud-${SystemClock.elapsedRealtime()}"
+            localHudManualOverride = false
+            val firstRendered = formatLocalHudPage(pages, 0)
+            if (connection.state.value.link == LinkState.READY) {
+                teleprompter.show(firstRendered, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
+            } else {
+                _state.update { it.copy(lastError = "眼镜蓝牙未连接，无法投屏到镜片") }
+            }
+            _state.update {
+                it.copy(
+                    hudActive = connection.state.value.link == LinkState.READY,
+                    hudShowingDeck = pages.size > 1,
+                    hudPageIndex = 0,
+                    hudPageCount = pages.size,
+                )
+            }
+        }
+        val wsPayload = JSONObject().put("type", "chat.hud").put("text", clean).toString()
+        if (socket?.send(wsPayload) == true) return
+        val cfg = _config.value
+        if (!cfg.configured) return
+        scope.launch {
+            val bodyJson = JSONObject().put("text", clean).toString()
+            val client = http.newBuilder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
+            for (base in candidateHttpBases()) {
+                val req = Request.Builder()
+                    .url("$base/api/v1/chat/hud")
+                    .header("Authorization", "Bearer ${cfg.token.trim()}")
+                    .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                val ok = runCatching { client.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+                if (ok) break
+            }
+        }
     }
 
     /** Navigate or close the active multi-page glasses HUD (`next`, `prev`, `first`, `last`, `goto`, `close`). */
     fun requestHudPage(action: String, page: Int? = null) {
         ensureStarted()
+        val act = action.trim().lowercase()
+        val pages = localHudPages
+        if (act == "close") {
+            localHudPages = emptyList()
+            localHudTurnId = ""
+            teleprompter.close()
+            _state.update { it.copy(hudActive = false, hudShowingDeck = false, hudPageIndex = 0) }
+        } else if (pages.isNotEmpty() && connection.state.value.link == LinkState.READY) {
+            // A manual flip wins over voice-synced auto-paging for the rest of this turn's playback.
+            localHudManualOverride = true
+            val cur = _state.value.hudPageIndex.coerceIn(0, pages.lastIndex)
+            val nxt = when (act) {
+                "next" -> (cur + 1).coerceAtMost(pages.lastIndex)
+                "prev" -> (cur - 1).coerceAtLeast(0)
+                "first" -> 0
+                "last" -> pages.lastIndex
+                "goto" -> (page ?: cur).coerceIn(0, pages.lastIndex)
+                else -> cur
+            }
+            teleprompter.show(formatLocalHudPage(pages, nxt), PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
+            _state.update { it.copy(hudActive = true, hudShowingDeck = pages.size > 1, hudPageIndex = nxt, hudPageCount = pages.size) }
+        }
+        if (act != "close" && pages.isNotEmpty() && localHudTurnId.isNotBlank()) {
+            // This deck is paginated on the phone: report only the new cursor, so jarvisd does not redraw the page with
+            // its own pagination.
+            socket?.send(
+                JSONObject()
+                    .put("type", "hud.local_page")
+                    .put("turnId", localHudTurnId)
+                    .put("pageIndex", _state.value.hudPageIndex)
+                    .put("pageCount", pages.size)
+                    .toString(),
+            )
+            return
+        }
         val msg = JSONObject().put("type", "hud.page").put("action", action)
         if (page != null) msg.put("page", page)
-        socket?.send(msg.toString())
+        if (socket?.send(msg.toString()) == true) return
+        val cfg = _config.value
+        if (!cfg.configured) return
+        scope.launch {
+            val client = http.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(8, TimeUnit.SECONDS).build()
+            val bodyStr = msg.toString()
+            for (base in candidateHttpBases()) {
+                val req = Request.Builder()
+                    .url("$base/api/v1/hud/page")
+                    .header("Authorization", "Bearer ${cfg.token.trim()}")
+                    .post(bodyStr.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                val ok = runCatching { client.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+                if (ok) break
+            }
+        }
     }
 
     /** Load and LRU-cache an attached turn photo from `jarvisd` (`/api/v1/photos/{filename}`). */
@@ -644,7 +934,7 @@ class JarvisBridge @Inject constructor(
                     .build()
                 val bytes = runCatching {
                     client.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) resp.body?.bytes() else null
+                        if (resp.isSuccessful) resp.body.bytes() else null
                     }
                 }.getOrNull() ?: continue
                 val bmp = runCatching {
@@ -787,10 +1077,11 @@ class JarvisBridge @Inject constructor(
         }
         if (!watchingDevice) {
             watchingDevice = true
+            phoneTts.prewarmDns(scope)
             assistant.setBridgeActive(true)
             assistant.jarvisWakeInterceptor = object : JarvisWakeInterceptor {
                 override val active: Boolean
-                    get() = _config.value.enabled && _config.value.handsFreeWake && _state.value.connected
+                    get() = _config.value.enabled && _config.value.handsFreeWake && _config.value.configured
 
                 override fun onWakeDetected(interactionId: String, customWakePhrase: String?) {
                     handleHardwareWakeDetected(interactionId, customWakePhrase)
@@ -967,48 +1258,126 @@ class JarvisBridge @Inject constructor(
         SystemClock.elapsedRealtime() - t0
     }
 
-    /** Request start/stop/interrupt toggle (from Home card or lock-screen notification). */
-    fun requestToggle() {
-        ensureStarted()
-        val ws = socket
-        val src = if (_config.value.preferPhoneMic) "phone" else "glasses"
-        if (ws == null) {
-            _state.update { it.copy(lastError = "Mac 未连接，请检查网络或服务地址") }
-            return
-        }
-        ws.send(JSONObject().put("type", "button.toggle").put("source", src).toString())
+    private fun preferredVoiceSource(allowPhoneFallback: Boolean = true): String = when {
+        _config.value.preferPhoneMic -> "phone"
+        connection.state.value.link == LinkState.READY -> "glasses"
+        allowPhoneFallback -> "phone"
+        else -> "glasses"
     }
 
-    /** Request cancel/interrupt (from Home card or lock-screen notification). */
+    /** Request start/stop/interrupt toggle (from Home card, Chat screen, or lock-screen notification). */
+    fun requestToggle(allowPhoneFallback: Boolean = true) {
+        ensureStarted()
+        val phase = _state.value.phase
+        if (phase == JarvisPhase.STARTING || phase == JarvisPhase.RECORDING) {
+            finishLocalVoiceTurn(VoiceTurnEnd.SUBMIT)
+            return
+        }
+        // Starting a turn while Jarvis thinks or speaks interrupts it: the new turn's `mic.local_start` makes jarvisd
+        // stop Codex and its own playback state, so no extra cancel round trip is needed.
+        startLocalVoiceTurn(
+            source = preferredVoiceSource(allowPhoneFallback),
+            handsFree = false,
+            autoEndpoint = false,
+            hint = "再次点击发送…",
+        )
+    }
+
+    /** Explicitly start voice recording (idempotent; [autoEndpoint] = false for press-and-hold Push-to-Talk). */
+    fun requestStartVoice(autoEndpoint: Boolean = true, forcePhoneMic: Boolean = false) {
+        ensureStarted()
+        val src = if (forcePhoneMic) "phone" else preferredVoiceSource(allowPhoneFallback = true)
+        startLocalVoiceTurn(
+            source = src,
+            handsFree = autoEndpoint,
+            autoEndpoint = autoEndpoint,
+            hint = if (autoEndpoint) "" else "松手即发送…",
+        )
+    }
+
+    /** Explicitly finish & submit active voice recording (idempotent for Push-to-Talk finger release or Done button). */
+    fun requestStopVoice() {
+        finishLocalVoiceTurn(VoiceTurnEnd.SUBMIT)
+    }
+
+    /** Request cancel/interrupt (from Home card, Chat screen, or lock-screen notification). */
     fun requestCancel() {
-        stopLocalMic()
+        val phase = _state.value.phase
+        if (phase == JarvisPhase.STARTING || phase == JarvisPhase.RECORDING) {
+            finishLocalVoiceTurn(VoiceTurnEnd.CANCEL)
+            return
+        }
         stopLocalSpeaker()
         socket?.send(JSONObject().put("type", "button.cancel").toString())
         _state.update { it.copy(phase = JarvisPhase.IDLE) }
     }
 
-    /** Switch Jarvis TTS voice persona / engine mode at runtime, optionally playing a short audition on glasses. */
+    /**
+     * Switch the Jarvis voice persona / engine mode. The selection is saved on the phone and the audition is rendered
+     * entirely on the phone; jarvisd only persists the choice for its own tools.
+     */
     fun setVoice(voiceId: String? = null, ttsMode: String? = null, preview: Boolean = false) {
         ensureStarted()
-        val ws = socket
         _state.update { cur ->
-            val targetId = voiceId ?: cur.voiceId
+            val targetId = voiceId?.trim()?.takeIf { it.isNotEmpty() } ?: cur.voiceId
             val matched = cur.availableVoices.firstOrNull { it.id == targetId }
+            val targetMode = ttsMode?.trim()?.takeIf { it in setOf("auto", "local") } ?: cur.ttsMode
+            val spec = PhoneVoiceCatalog.resolve(targetId)
             cur.copy(
-                voiceId = targetId,
-                voiceLabel = matched?.label ?: cur.voiceLabel,
-                ttsMode = ttsMode ?: cur.ttsMode,
+                voiceId = spec.id,
+                voiceLabel = matched?.label ?: spec.label,
+                ttsMode = targetMode,
+                activeBackend = if (targetMode == "local") "phone-system-offline" else "phone-5g-edge+offline",
             )
         }
-        if (ws == null) {
-            _state.update { it.copy(lastError = "Mac 未连接，无法同步音色设置") }
+        val cur = _state.value
+        prefs.edit().putString("voice_id", cur.voiceId).putString("tts_mode", cur.ttsMode).apply()
+        val msg = JSONObject().put("type", "voice.set").put("preview", false)
+        if (!voiceId.isNullOrBlank()) msg.put("voiceId", cur.voiceId)
+        if (!ttsMode.isNullOrBlank()) msg.put("ttsMode", cur.ttsMode)
+        if (socket?.send(msg.toString()) != true) {
+            _state.update { it.copy(lastError = "Mac 未连接，音色已保存在本机") }
+        }
+        if (preview) {
+            val spec = PhoneVoiceCatalog.resolve(cur.voiceId)
+            val shortName = spec.shortLabel.split(' ').firstOrNull()?.takeIf { it.isNotBlank() } ?: "贾维斯"
+            val modeNote = if (cur.ttsMode == "local") "纯本机离线音色" else "高拟真神经音色"
+            speakFullTextOnPhone(
+                turnId = "preview-${System.currentTimeMillis()}",
+                text = "你好，我是$shortName，已为你切换到$modeNote。",
+                voiceId = spec.id,
+                ttsMode = cur.ttsMode,
+                notifyServerDone = false,
+            )
+        }
+    }
+
+    /**
+     * Open the microphone at 0 ms on the phone and register the turn with jarvisd. Only turn bookkeeping and the
+     * finished, compressed utterance ever cross the tunnel.
+     */
+    private fun startLocalVoiceTurn(source: String, handsFree: Boolean, autoEndpoint: Boolean, hint: String) {
+        if (!_config.value.configured) {
+            _state.update { it.copy(lastError = "尚未配置 Mac 服务地址与令牌") }
             return
         }
-        val msg = JSONObject().put("type", "voice.set").put("preview", preview)
-        if (!voiceId.isNullOrBlank()) msg.put("voiceId", voiceId)
-        if (!ttsMode.isNullOrBlank()) msg.put("ttsMode", ttsMode)
-        ws.send(msg.toString())
+        if (socket == null && loopJob?.isActive != true) restartConnection()
+        val tid = newLocalTurnId()
+        stopLocalSpeaker()
+        startLocalMic(tid, source, handsFree = handsFree, autoEndpoint = autoEndpoint, hint = hint)
+        socket?.send(
+            JSONObject()
+                .put("type", "mic.local_start")
+                .put("turnId", tid)
+                .put("source", source)
+                .put("handsFree", handsFree)
+                .put("autoEndpoint", autoEndpoint)
+                .toString(),
+        )
     }
+
+    private fun newLocalTurnId(): String =
+        "v" + java.util.UUID.randomUUID().toString().replace("-", "").take(7)
 
     private suspend fun maintainWebSocket() {
         var backoffMs = 1_000L
@@ -1019,12 +1388,17 @@ class JarvisBridge @Inject constructor(
                 _state.update { it.copy(connected = false) }
                 return
             }
+            val onWifi = hasLocalWifiIpv4()
+            val primary = cfg.serverUrl.trim()
             val candidates = buildList {
-                add(cfg.serverUrl.trim())
-                // Automatic USB adb-reverse loopback & remembered Tailscale/LAN fallback when Wi-Fi IP changes
-                add("http://127.0.0.1:18768")
+                add(primary)
                 prefs.getString("last_tailscale_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-                prefs.getString("last_lan_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                if (onWifi) {
+                    prefs.getString("last_lan_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
+                }
+                if (onWifi || !primary.contains("://100.")) {
+                    add("http://127.0.0.1:18768")
+                }
             }.distinct()
             val chosenBase = candidates[candidateIndex % candidates.size]
             val closed = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -1056,7 +1430,7 @@ class JarvisBridge @Inject constructor(
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    speakerQueue?.trySend(bytes.toByteArray())
+                    speakerQueue?.trySend(decodeTtsWireFrame(bytes.toByteArray()))
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -1078,9 +1452,19 @@ class JarvisBridge @Inject constructor(
                 closed.await()
             } finally {
                 if (socket === ws) socket = null
-                stopLocalMic()
-                stopLocalSpeaker()
-                _state.update { it.copy(connected = false, phase = JarvisPhase.IDLE) }
+                // A phone-owned voice turn keeps recording across a tunnel flap: the finished utterance is retried over
+                // HTTP. Only jarvisd-driven playback is bound to this socket.
+                speakerQueue?.close()
+                _state.update {
+                    val recording = it.phase == JarvisPhase.STARTING || it.phase == JarvisPhase.RECORDING
+                    val uploading = it.phase == JarvisPhase.THINKING && pendingVoiceUpload != null
+                    val playing = speakerJob?.isActive == true || phoneSpeech != null
+                    it.copy(
+                        connected = false,
+                        phase = if (recording || uploading || playing) it.phase else JarvisPhase.IDLE,
+                    )
+                }
+                retryUnacknowledgedVoiceUpload()
                 ws.cancel()
             }
             if (!opened) {
@@ -1111,13 +1495,31 @@ class JarvisBridge @Inject constructor(
             .put("phoneTailscaleIp", detectPhoneIp(tailscaleOnly = true) ?: JSONObject.NULL)
             .put("model", s.info?.model.orEmpty())
             .put("firmware", s.info?.wearablesRelease?.ifBlank { s.info?.build }.orEmpty())
+            .put("ttsCodec", "adpcm")
+            // Capabilities jarvisd routes on: the phone synthesizes streamed text clauses itself and uploads finished
+            // utterances as compressed files instead of streaming live microphone PCM.
+            .put("ttsEngine", "phone_edge")
+            .put("audioInput", "codex_direct")
         ws.send(payload.toString())
+    }
+
+    private fun markVoiceUploadAcked(turnId: String) {
+        val pending = pendingVoiceUpload ?: return
+        if (pending.turnId == turnId) pendingVoiceUpload = null
     }
 
     private fun handleServerJson(ws: WebSocket, msg: JSONObject) {
         when (msg.optString("type")) {
             "bridge.welcome", "state.sync" -> {
-                msg.optJSONObject("state")?.let(::applyRemoteState)
+                val remote = msg.optJSONObject("state") ?: return
+                applyRemoteState(remote)
+                // jarvisd opening the Codex turn for an uploaded utterance acknowledges that the upload arrived.
+                val remotePhase = remote.optString("phase")
+                if ((remotePhase == "thinking" || remotePhase == "speaking") &&
+                    remote.optString("turnId") == pendingVoiceUpload?.turnId
+                ) {
+                    markVoiceUploadAcked(remote.optString("turnId"))
+                }
             }
             "mic.start" -> {
                 val turnId = msg.optString("turnId")
@@ -1126,51 +1528,114 @@ class JarvisBridge @Inject constructor(
                 if (earcon.isNotBlank()) {
                     scope.launch { playEarconSync(earcon) }
                 }
-                startLocalMic(ws, turnId, source)
+                startLocalMic(
+                    turnId,
+                    source,
+                    handsFree = msg.optBoolean("handsFree", true),
+                    autoEndpoint = msg.optBoolean("autoEndpoint", true),
+                    noSpeechTimeoutSec = msg.optDouble("noSpeechTimeoutSec", DEFAULT_NO_SPEECH_TIMEOUT_SEC),
+                    hint = msg.optString("promptHud"),
+                )
             }
             "earcon.play" -> {
                 val kind = msg.optString("kind", "submit")
                 scope.launch { playEarconSync(kind) }
             }
-            "mic.stop", "mic.cancel" -> {
-                val turnId = msg.optString("turnId")
-                stopLocalMic()
-                ws.send(JSONObject().put("type", "mic.stopped").put("turnId", turnId).toString())
+            "mic.stop" -> {
+                if (serverTargetsActiveTurn(msg)) finishLocalVoiceTurn(VoiceTurnEnd.SUBMIT)
+            }
+            "mic.cancel" -> {
+                if (serverTargetsActiveTurn(msg)) finishLocalVoiceTurn(VoiceTurnEnd.CANCEL)
             }
             "tts.start" -> {
                 val turnId = msg.optString("turnId")
-                startLocalSpeaker(ws, turnId)
+                if (msg.optString("mode") == "phone") {
+                    // Phone-edge TTS: only `tts.clause` text follows, synthesized on this phone over 5G.
+                    startPhoneSpeech(turnId, msg)
+                } else {
+                    startLocalSpeaker(ws, turnId)
+                }
+            }
+            "tts.clause" -> {
+                val session = phoneSpeech ?: return
+                if (msg.optString("turnId") != session.turnId) return
+                session.onClause(
+                    index = msg.optInt("index", 0),
+                    rawText = msg.optString("text"),
+                    charStart = msg.optInt("charStart", 0),
+                    charEnd = msg.optInt("charEnd", 0),
+                )
+                markVoiceUploadAcked(session.turnId)
             }
             "tts.end" -> {
-                speakerQueue?.close()
+                val session = phoneSpeech
+                if (session != null && msg.optString("turnId") == session.turnId) {
+                    session.end()
+                } else {
+                    speakerQueue?.close()
+                }
             }
             "tts.interrupt" -> {
-                val promoteTid = msg.optString("promoteBargeTurnId")
-                if (promoteTid.isNotBlank() && bargeMonitorJob?.isActive == true) {
-                    promoteBargeMonitor(promoteTid)
-                    stopLocalSpeaker(keepPromotedBarge = true)
-                } else {
-                    stopLocalSpeaker()
-                }
+                stopLocalSpeaker()
             }
             "hud.show" -> {
                 if (_config.value.hudEnabled) {
                     val text = msg.optString("text")
                     val sizeSp = msg.optInt("sizeSp", 28).coerceIn(24, 56).toDouble()
                     val paged = msg.optBoolean("paged", true)
-                    if (text.isNotBlank()) {
-                        teleprompter.show(text, PrompterLook(sizeSp = sizeSp, paged = paged, followVoice = false))
+                    val deckTurn = msg.optString("turnId")
+                    val localDeck = localHudPages.isNotEmpty() && localHudTurnId.isNotBlank() &&
+                        (deckTurn.isBlank() || deckTurn == localHudTurnId)
+                    if (msg.has("pageAction") && localDeck) {
+                        // jarvisd moved the cursor of a deck this phone paginated itself (REST, MCP or a voice page
+                        // command): flip the local pages in step instead of repainting it with jarvisd's own line breaks.
+                        localHudManualOverride = true
+                        showLocalHudPage(
+                            localHudTurnId,
+                            msg.optInt("pageIndex", 0),
+                            speaking = _state.value.phase == JarvisPhase.SPEAKING,
+                            report = false,
+                        )
+                    } else {
+                        if (text.isNotBlank()) {
+                            teleprompter.show(text, PrompterLook(sizeSp = sizeSp, paged = paged, followVoice = false))
+                        }
+                        if (msg.has("pageIndex")) {
+                            // jarvisd paginated and painted this deck itself, so later flips go through it.
+                            localHudPages = emptyList()
+                            localHudTurnId = ""
+                            localHudManualOverride = true
+                            _state.update {
+                                it.copy(
+                                    hudActive = true,
+                                    hudShowingDeck = msg.optInt("pageCount", 1) > 1,
+                                    hudPageIndex = msg.optInt("pageIndex", 0),
+                                    hudPageCount = msg.optInt("pageCount", it.hudPageCount),
+                                )
+                            }
+                        }
                     }
                 }
             }
-            "hud.close" -> teleprompter.close()
+            "hud.close" -> {
+                teleprompter.close()
+                localHudManualOverride = true
+                _state.update { it.copy(hudActive = false, hudShowingDeck = false, hudPageIndex = 0) }
+            }
             "chat.turn_started" -> {
                 val tid = msg.optString("turnId")
-                val q = msg.optString("transcript")
+                val q = msg.optString("transcript").ifBlank { lastVoiceDisplayLabel }
                 val imgs = parseChatImages(msg.optJSONArray("images"))
                 if (tid.isNotBlank()) {
+                    markVoiceUploadAcked(tid)
+                    chatPushHudTurnId = tid
+                    chatPushHud = msg.optBoolean("pushHud", pendingChatPushHud)
+                    pendingChatPushHud = false
                     _history.update { cur ->
-                        val withoutPending = cur.filterNot { it.turnId.startsWith("pending-") && it.question == q }
+                        // Voice turns carry no transcript, so the optimistic bubble is matched by turn id as well as label.
+                        val withoutPending = cur.filterNot {
+                            (it.turnId.startsWith("pending-") && it.question == q) || it.turnId == "pending-$tid"
+                        }
                         val idx = withoutPending.indexOfFirst { it.turnId == tid }
                         val entry = JarvisChatTurn(
                             turnId = tid,
@@ -1193,6 +1658,7 @@ class JarvisBridge @Inject constructor(
                 val tid = msg.optString("turnId")
                 val label = msg.optString("label")
                 if (tid.isNotBlank()) {
+                    markVoiceUploadAcked(tid)
                     _history.update { cur ->
                         cur.map { if (it.turnId == tid) it.copy(activity = label, streaming = true) else it }
                     }
@@ -1202,6 +1668,7 @@ class JarvisBridge @Inject constructor(
                 val tid = msg.optString("turnId")
                 val textSoFar = msg.optString("text")
                 if (tid.isNotBlank() && textSoFar.isNotEmpty()) {
+                    markVoiceUploadAcked(tid)
                     _history.update { cur ->
                         val idx = cur.indexOfFirst { it.turnId == tid }
                         if (idx >= 0) {
@@ -1211,11 +1678,16 @@ class JarvisBridge @Inject constructor(
                         } else {
                             cur + JarvisChatTurn(
                                 turnId = tid,
-                                question = _state.value.transcript,
+                                question = _state.value.transcript.ifBlank { lastVoiceDisplayLabel },
                                 answer = textSoFar,
                                 streaming = true,
                             )
                         }
+                    }
+                    if (tid == chatPushHudTurnId && chatPushHud) {
+                        streamedAnswerTurnId = tid
+                        streamedAnswerText = textSoFar
+                        onStreamedAnswerText(tid, textSoFar, isFinal = false)
                     }
                 }
             }
@@ -1233,11 +1705,16 @@ class JarvisBridge @Inject constructor(
                 }
                 if (tid.isNotBlank() && (q.isNotBlank() || fullAns.isNotBlank())) {
                     var addedNew = false
+                    var finalAnswer = fullAns
                     _history.update { cur ->
-                        val withoutPending = cur.filterNot { it.turnId.startsWith("pending-") && it.question == q }
+                        // Voice turns carry no transcript, so the optimistic bubble is matched by turn id as well as label.
+                        val withoutPending = cur.filterNot {
+                            (it.turnId.startsWith("pending-") && it.question == q) || it.turnId == "pending-$tid"
+                        }
                         val idx = withoutPending.indexOfFirst { it.turnId == tid }
                         if (idx >= 0) {
                             val prev = withoutPending[idx]
+                            finalAnswer = fullAns.ifBlank { prev.answer }
                             withoutPending.toMutableList().also {
                                 it[idx] = prev.copy(
                                     question = q.ifBlank { prev.question },
@@ -1261,6 +1738,11 @@ class JarvisBridge @Inject constructor(
                         }
                     }
                     if (addedNew) _totalMasterTurns.update { it + 1 }
+                    if (tid == chatPushHudTurnId && chatPushHud) {
+                        streamedAnswerTurnId = tid
+                        streamedAnswerText = finalAnswer
+                        onStreamedAnswerText(tid, finalAnswer, isFinal = true)
+                    }
                 }
             }
             "camera.snap" -> {
@@ -1320,13 +1802,14 @@ class JarvisBridge @Inject constructor(
     }
 
     private fun applyRemoteState(remote: JSONObject) {
-        val phase = when (remote.optString("phase")) {
+        val remotePhase = when (remote.optString("phase")) {
             "starting" -> JarvisPhase.STARTING
             "recording" -> JarvisPhase.RECORDING
             "thinking" -> JarvisPhase.THINKING
             "speaking" -> JarvisPhase.SPEAKING
             else -> JarvisPhase.IDLE
         }
+        val remoteTurnId = remote.optString("turnId")
         val masterName = remote.optJSONObject("masterThread")?.optString("name").orEmpty()
         val endpoints = remote.optJSONObject("endpoints")
         val lanUrl = endpoints?.optString("lanUrl").orEmpty()
@@ -1362,10 +1845,20 @@ class JarvisBridge @Inject constructor(
             }
         }
         _state.update { cur ->
+            // The phone owns its voice turns: a lagging snapshot for the same turn must never drag a live local
+            // recording, or an utterance already uploading, back to "opening microphone" / "recording".
+            val sameTurn = remoteTurnId.isNotEmpty() && remoteTurnId == cur.turnId
+            val laggingRemoteTurn = sameTurn &&
+                (remotePhase == JarvisPhase.STARTING || remotePhase == JarvisPhase.RECORDING) &&
+                (cur.phase == JarvisPhase.RECORDING || cur.phase == JarvisPhase.THINKING)
+            // "Idle" for another turn (the one jarvisd just interrupted for this barge-in) must not end a local recording.
+            val staleRemoteIdle = remotePhase == JarvisPhase.IDLE && !sameTurn &&
+                (cur.phase == JarvisPhase.STARTING || cur.phase == JarvisPhase.RECORDING)
+            val phase = if (laggingRemoteTurn || staleRemoteIdle) cur.phase else remotePhase
             val enteringRecord = phase == JarvisPhase.RECORDING && cur.phase != JarvisPhase.RECORDING
             cur.copy(
                 phase = phase,
-                turnId = remote.optString("turnId", cur.turnId),
+                turnId = remoteTurnId.ifBlank { cur.turnId },
                 recordingStartedElapsedMs = if (enteringRecord) SystemClock.elapsedRealtime() else if (phase == JarvisPhase.RECORDING) cur.recordingStartedElapsedMs else 0L,
                 recordingStartedWallMs = if (enteringRecord) System.currentTimeMillis() else if (phase == JarvisPhase.RECORDING) cur.recordingStartedWallMs else 0L,
                 rolloverCount = remote.optInt("rolloverCount", cur.rolloverCount),
@@ -1383,53 +1876,79 @@ class JarvisBridge @Inject constructor(
                 voiceId = voiceObj?.optString("voiceId")?.takeIf { it.isNotBlank() } ?: cur.voiceId,
                 voiceLabel = voiceObj?.optString("voiceLabel")?.takeIf { it.isNotBlank() } ?: cur.voiceLabel,
                 ttsMode = voiceObj?.optString("ttsMode")?.takeIf { it.isNotBlank() } ?: cur.ttsMode,
-                activeBackend = voiceObj?.optString("activeBackend")?.takeIf { it.isNotBlank() } ?: cur.activeBackend,
+                // The Mac reports its own synthesis backend; playback on this phone is always phone-rendered.
+                activeBackend = cur.activeBackend,
                 availableVoices = parsedVoices.ifEmpty { cur.availableVoices },
             )
         }
+        val adopted = _state.value
+        if (prefs.getString("voice_id", null) != adopted.voiceId || prefs.getString("tts_mode", null) != adopted.ttsMode) {
+            prefs.edit().putString("voice_id", adopted.voiceId).putString("tts_mode", adopted.ttsMode).apply()
+        }
     }
 
+    /**
+     * Open the microphone for one voice turn. The phone owns the whole turn: frames are encoded on-device and
+     * endpointed by [PhoneAudioTurnRecorder], so nothing but turn bookkeeping is sent to jarvisd while recording.
+     *
+     * Red line: the "正在听" prompt is rendered only from `notifyMicLive`, i.e. after the first real non-zero PCM
+     * frame, never while the microphone is still being opened.
+     */
     private fun startLocalMic(
-        ws: WebSocket,
         turnId: String,
         requestedSource: String,
         fromHardwareWake: Boolean = false,
+        handsFree: Boolean = true,
+        autoEndpoint: Boolean = true,
+        noSpeechTimeoutSec: Double = DEFAULT_NO_SPEECH_TIMEOUT_SEC,
+        hint: String = "",
     ) {
         stopLocalMic(keepWakePreRoll = fromHardwareWake)
+        stopLocalSpeaker()
         val usePhone = requestedSource == "phone" || _config.value.preferPhoneMic
-        _state.update { it.copy(phase = JarvisPhase.STARTING, turnId = turnId, rolloverCount = 0, lastError = "") }
+        activeTurnAutoEndpoint = autoEndpoint
+        activeTurnHandsFree = handsFree
+        activeTurnBarge = false
+        activeTurnPromptHud = hint
+        _state.update { it.copy(phase = JarvisPhase.STARTING, turnId = turnId, rolloverCount = 0, transcript = "", lastError = "") }
         val preparingHudJob = if (fromHardwareWake && _config.value.hudEnabled) {
             scope.launch {
                 delay(240L)
                 if (_state.value.phase == JarvisPhase.STARTING && _state.value.turnId == turnId) {
-                    teleprompter.show("◌ 正在开启麦克风…", PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
+                    showHudText("◌ 正在开启麦克风…")
                 }
             }
         } else null
 
         fun notifyMicLive(actualSource: String) {
             preparingHudJob?.cancel()
-            val bridgedFrames = if (fromHardwareWake) consumeWakePreRollIfSpeech() else emptyList()
+            // First real non-zero PCM frame: the microphone is provably live, so "正在听" may be shown from here on.
+            val capture = PhoneVoiceCapture(context)
+            val endpointer = PhoneAudioTurnRecorder(autoEndpoint = autoEndpoint, noSpeechTimeoutSec = noSpeechTimeoutSec)
+            activeVoiceCapture = capture
+            activeTurnEndpointer = endpointer
+            val nowMs = SystemClock.elapsedRealtime()
             _state.update {
                 it.copy(
                     phase = JarvisPhase.RECORDING,
-                    recordingStartedElapsedMs = SystemClock.elapsedRealtime(),
+                    recordingStartedElapsedMs = nowMs,
                     recordingStartedWallMs = System.currentTimeMillis(),
                 )
             }
-            if (_config.value.hudEnabled) {
-                val qn = _state.value.queuedVisualCount
-                val hudText = if (qn > 0) {
-                    "● 正在听 00:00 · 📎${qn}帧\n画面已就绪，请直接说话…"
-                } else {
-                    "● 正在听 00:00\n请直接说话…"
-                }
-                teleprompter.show(hudText, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
+            // Phone-mic pre-roll recovers the first syllables spoken while the glasses microphone was spinning up.
+            if (fromHardwareWake) {
+                for (pre in consumeWakePreRollIfSpeech()) feedVoiceFrame(capture, endpointer, pre, nowMs)
             }
-            ws.send(JSONObject().put("type", "mic.started").put("turnId", turnId).put("source", actualSource).toString())
-            for (pre in bridgedFrames) {
-                ws.send(pre.toByteString())
-            }
+            if (activeVoiceCapture !== capture) return
+            showListeningHud()
+            socket?.send(JSONObject().put("type", "mic.started").put("turnId", turnId).put("source", actualSource).toString())
+            startListeningHudTicker(turnId, endpointer)
+        }
+
+        fun onPcm16k(bytes: ByteArray) {
+            val capture = activeVoiceCapture ?: return
+            val endpointer = activeTurnEndpointer ?: return
+            feedVoiceFrame(capture, endpointer, bytes, SystemClock.elapsedRealtime())
         }
 
         micJob = scope.launch {
@@ -1438,7 +1957,7 @@ class JarvisBridge @Inject constructor(
                     stopWakePreRoll()
                     streamPhoneMic(
                         onStarted = { notifyMicLive("phone") },
-                        onPcm16k = { bytes -> ws.send(bytes.toByteString()) },
+                        onPcm16k = ::onPcm16k,
                     )
                 } else {
                     check(
@@ -1452,9 +1971,9 @@ class JarvisBridge @Inject constructor(
                         onStarted = { notifyMicLive("glasses") },
                         onRollover = { seg ->
                             _state.update { it.copy(rolloverCount = seg) }
-                            ws.send(JSONObject().put("type", "mic.rollover").put("turnId", turnId).put("segment", seg).toString())
+                            socket?.send(JSONObject().put("type", "mic.rollover").put("turnId", turnId).put("segment", seg).toString())
                         },
-                        onPcm16k = { bytes -> ws.send(bytes.toByteString()) },
+                        onPcm16k = ::onPcm16k,
                     )
                 }
             } catch (c: CancellationException) {
@@ -1465,12 +1984,232 @@ class JarvisBridge @Inject constructor(
                 stopWakePreRoll()
                 val code = (e.message ?: "MIC_ERROR").take(40)
                 _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = code) }
-                ws.send(JSONObject().put("type", "mic.error").put("turnId", turnId).put("error", code).toString())
+                socket?.send(JSONObject().put("type", "mic.error").put("turnId", turnId).put("error", code).toString())
+                stopLocalMic()
+            }
+        }
+    }
+
+    /** True when a jarvisd microphone control message addresses the turn this phone is currently recording. */
+    private fun serverTargetsActiveTurn(msg: JSONObject): Boolean {
+        val turnId = msg.optString("turnId")
+        return turnId.isBlank() || turnId == _state.value.turnId
+    }
+
+    private fun showHudText(text: String) {
+        if (connection.state.value.link != LinkState.READY) return
+        runCatching { teleprompter.show(text, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false)) }
+    }
+
+    private fun listeningHudText(): String {
+        val s = _state.value
+        val secs = ((SystemClock.elapsedRealtime() - s.recordingStartedElapsedMs) / 1000L).coerceAtLeast(0L)
+        val lead = if (activeTurnBarge) "● 已打断 · 正在听 " else "● 正在听 "
+        val tag = if (!activeTurnBarge && s.queuedVisualCount > 0) " · 📎${s.queuedVisualCount}帧" else ""
+        val hint = activeTurnPromptHud.ifBlank {
+            if (activeTurnAutoEndpoint) "说完自动发送…" else "说完后再次点击发送…"
+        }
+        return String.format(Locale.US, "%s%02d:%02d%s\n%s", lead, secs / 60L, secs % 60L, tag, hint)
+    }
+
+    private fun showListeningHud() {
+        if (_config.value.hudEnabled) showHudText(listeningHudText())
+    }
+
+    /** Refresh the on-lens recording clock once per second over Bluetooth; no network traffic is involved. */
+    private fun startListeningHudTicker(turnId: String, endpointer: PhoneAudioTurnRecorder) {
+        micHudTicker?.cancel()
+        micHudTicker = scope.launch {
+            while (true) {
+                delay(1_000L)
+                if (_state.value.phase != JarvisPhase.RECORDING || _state.value.turnId != turnId) break
+                if (activeTurnEndpointer !== endpointer) break
+                showListeningHud()
+                // Safety net for the no-speech timeout if the microphone stream itself stalls.
+                val decision = endpointer.decide(SystemClock.elapsedRealtime())
+                if (decision != null) {
+                    finishLocalVoiceTurn(
+                        if (decision == PhoneAudioTurnRecorder.DECISION_SUBMIT) VoiceTurnEnd.SUBMIT else VoiceTurnEnd.NO_SPEECH,
+                    )
+                    break
+                }
+            }
+        }
+    }
+
+    private fun feedVoiceFrame(
+        capture: PhoneVoiceCapture,
+        endpointer: PhoneAudioTurnRecorder,
+        bytes: ByteArray,
+        nowMs: Long,
+    ) {
+        if (bytes.isEmpty()) return
+        capture.feed(bytes)
+        updateMicLevel(bytes, nowMs)
+        val decision = endpointer.onPcm16(bytes, nowMs)
+        if (decision != null) {
+            finishLocalVoiceTurn(
+                if (decision == PhoneAudioTurnRecorder.DECISION_SUBMIT) VoiceTurnEnd.SUBMIT else VoiceTurnEnd.NO_SPEECH,
+            )
+        }
+    }
+
+    private fun updateMicLevel(bytes: ByteArray, nowMs: Long) {
+        if (nowMs - lastMicLevelEmitElapsedMs < 45L || bytes.size < 4) return
+        lastMicLevelEmitElapsedMs = nowMs
+        val norm = ((pcm16LeRms(bytes) * 6.5).coerceIn(0.0, 1.0)).toFloat()
+        _micLevel.value = (_micLevel.value * 0.35f + norm * 0.65f).coerceIn(0f, 1f)
+    }
+
+    /** End the active voice turn: submit the captured utterance, drop it as silence, or cancel it outright. */
+    private fun finishLocalVoiceTurn(end: VoiceTurnEnd) {
+        val s = _state.value
+        val turnId = s.turnId
+        if (s.phase != JarvisPhase.STARTING && s.phase != JarvisPhase.RECORDING) return
+        // Detach the capture before stopping so the stop path does not discard the audio that is about to be submitted.
+        val capture = activeVoiceCapture
+        val endpointer = activeTurnEndpointer
+        val handsFree = activeTurnHandsFree
+        val barge = activeTurnBarge
+        activeVoiceCapture = null
+        stopLocalMic()
+        when (end) {
+            VoiceTurnEnd.CANCEL -> {
+                capture?.discard()
+                _state.update { it.copy(phase = JarvisPhase.IDLE) }
+                socket?.send(
+                    JSONObject().put("type", "mic.cancelled").put("turnId", turnId).put("reason", "cancelled").toString(),
+                )
+                showTransientHud("○ 已取消")
+            }
+            VoiceTurnEnd.NO_SPEECH -> cancelVoiceTurnWithoutSpeech(turnId, capture)
+            VoiceTurnEnd.SUBMIT -> {
+                val heardSpeech = endpointer?.opened == true || endpointer?.hasAudibleSpeech == true
+                if (capture != null && heardSpeech && capture.durationMs >= PhoneVoiceCapture.MIN_SUBMIT_DURATION_MS) {
+                    scope.launch { submitVoiceCapture(turnId, capture, handsFree, barge) }
+                } else {
+                    cancelVoiceTurnWithoutSpeech(turnId, capture)
+                }
+            }
+        }
+    }
+
+    private fun cancelVoiceTurnWithoutSpeech(turnId: String, capture: PhoneVoiceCapture?) {
+        capture?.discard()
+        _state.update { it.copy(phase = JarvisPhase.IDLE) }
+        socket?.send(
+            JSONObject().put("type", "mic.cancelled").put("turnId", turnId).put("reason", "no_speech").toString(),
+        )
+        showTransientHud("○ 未检测到语音")
+    }
+
+    /** Draw a short notice on the lens, then blank the display once no new turn has taken it over. */
+    private fun showTransientHud(text: String) {
+        if (_config.value.hudEnabled) showHudText(text)
+        _state.update { it.copy(hudActive = false, hudShowingDeck = false, hudPageIndex = 0) }
+        scope.launch {
+            delay(1_200L)
+            if (_state.value.phase == JarvisPhase.IDLE && !_state.value.hudActive) {
+                runCatching { teleprompter.close() }
+            }
+        }
+    }
+
+    /**
+     * Encode what was recorded and hand it to jarvisd as one compressed utterance. The user bubble and the "思考中"
+     * lens prompt appear immediately; the answer streams back as plain text clauses.
+     */
+    private suspend fun submitVoiceCapture(turnId: String, capture: PhoneVoiceCapture, handsFree: Boolean, barge: Boolean) {
+        _state.update { it.copy(phase = JarvisPhase.THINKING, lastError = "") }
+        scope.launch { playEarconSync("submit") }
+        val encoded = withContext(Dispatchers.IO) { capture.finish() }
+        if (encoded == null || _state.value.phase != JarvisPhase.THINKING || _state.value.turnId != turnId) {
+            if (encoded == null) cancelVoiceTurnWithoutSpeech(turnId, null)
+            return
+        }
+        val label = "语音指令 (${String.format(Locale.US, "%.1f", encoded.durationMs / 1000.0)}s)"
+        lastVoiceDisplayLabel = label
+        pendingChatPushHud = _config.value.hudEnabled
+        _state.update { it.copy(transcript = label) }
+        if (_config.value.hudEnabled) showHudText("◐ Jarvis 思考中…")
+        val optimisticId = "pending-$turnId"
+        _history.update { list ->
+            list + JarvisChatTurn(
+                turnId = optimisticId,
+                question = label,
+                answer = "",
+                hasVisualContext = _state.value.queuedVisualCount > 0,
+                streaming = true,
+                activity = "Jarvis 思考中",
+            )
+        }
+        val body = JSONObject()
+            .put("turnId", turnId)
+            .put("format", encoded.format)
+            .put("durationMs", encoded.durationMs)
+            .put("handsFree", handsFree)
+            .put("speak", true)
+            .put("pushHud", _config.value.hudEnabled)
+            .put("profileNote", _userProfile.value.buildPromptNote())
+            .put("audioBase64", Base64.getEncoder().encodeToString(encoded.bytes))
+        if (barge) body.put("barge", true)
+        if (!sendVoiceUtterance(turnId, body)) {
+            _history.update { list -> list.filterNot { it.turnId == optimisticId } }
+            _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = "语音发送失败，请检查网络") }
+            if (_config.value.hudEnabled) showHudText("! 语音发送失败\n请检查网络后重试")
+        }
+    }
+
+    /** Upload one finished utterance: over the bridge WebSocket while it is up, otherwise through the HTTP fallback. */
+    private suspend fun sendVoiceUtterance(turnId: String, body: JSONObject): Boolean {
+        val ws = socket
+        if (ws != null) {
+            val pending = PendingVoiceUpload(turnId, body)
+            pendingVoiceUpload = pending
+            if (ws.send(JSONObject(body.toString()).put("type", "mic.audio").toString())) return true
+            if (pendingVoiceUpload === pending) pendingVoiceUpload = null
+        }
+        return postVoiceUtteranceOverHttp(body)
+    }
+
+    /** Weak-network fallback: try every known jarvisd base (Tailscale, LAN, USB) with short retries. */
+    private suspend fun postVoiceUtteranceOverHttp(body: JSONObject): Boolean = withContext(Dispatchers.IO) {
+        val cfg = _config.value
+        if (!cfg.configured) return@withContext false
+        val payload = body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+        val client = http.newBuilder().connectTimeout(4, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
+        repeat(3) { attempt ->
+            for (base in candidateHttpBases()) {
+                val req = Request.Builder()
+                    .url("$base/api/v1/chat/audio")
+                    .header("Authorization", "Bearer ${cfg.token.trim()}")
+                    .post(payload)
+                    .build()
+                val ok = runCatching { client.newCall(req).execute().use { it.isSuccessful } }.getOrDefault(false)
+                if (ok) return@withContext true
+            }
+            if (attempt < 2) delay(500L * (attempt + 1))
+        }
+        false
+    }
+
+    /**
+     * The bridge socket dropped before jarvisd confirmed an upload: the frame may never have left the phone, so the
+     * utterance is posted again over HTTP. jarvisd de-duplicates by turn id, so a duplicate delivery is harmless.
+     */
+    private fun retryUnacknowledgedVoiceUpload() {
+        val pending = pendingVoiceUpload?.takeIf { !it.acked } ?: return
+        pendingVoiceUpload = null
+        scope.launch {
+            if (postVoiceUtteranceOverHttp(pending.body)) return@launch
+            if (socket == null && _state.value.phase == JarvisPhase.THINKING && _state.value.turnId == pending.turnId) {
+                _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = "语音发送失败，请检查网络") }
             }
         }
     }
 
     private fun stopLocalMic(keepWakePreRoll: Boolean = false) {
+        _micLevel.value = 0f
         if (!keepWakePreRoll) {
             activeWakeInteractionId = ""
             activeWakeTurnId = ""
@@ -1479,8 +2218,13 @@ class JarvisBridge @Inject constructor(
         bargePromotedTurnId = ""
         bargeMonitorJob?.cancel()
         bargeMonitorJob = null
+        micHudTicker?.cancel()
+        micHudTicker = null
         micJob?.cancel()
         micJob = null
+        activeVoiceCapture?.discard()
+        activeVoiceCapture = null
+        activeTurnEndpointer = null
     }
 
     @SuppressLint("MissingPermission")
@@ -1556,7 +2300,8 @@ class JarvisBridge @Inject constructor(
     }
 
     private fun handleHardwareWakeDetected(interactionId: String, customWakePhrase: String?) {
-        val ws = socket ?: return
+        if (!_config.value.configured) return
+        if (socket == null && loopJob?.isActive != true) restartConnection()
         stopLocalSpeaker()
         stopLocalMic()
         val tid = interactionId.replace("-", "").take(8).ifBlank {
@@ -1576,7 +2321,7 @@ class JarvisBridge @Inject constructor(
                 lastError = "",
             )
         }
-        ws.send(
+        socket?.send(
             JSONObject()
                 .put("type", "wake.detected")
                 .put("interactionId", interactionId)
@@ -1587,15 +2332,67 @@ class JarvisBridge @Inject constructor(
     }
 
     private fun handleHardwareWakeDismissedReady(interactionId: String, customWakePhrase: String?) {
-        val ws = socket ?: return
         if (interactionId != activeWakeInteractionId) return
         val tid = activeWakeTurnId.ifBlank { interactionId.replace("-", "").take(8) }
         activeWakeInteractionId = ""
         activeWakeTurnId = ""
         scope.launch { playEarconSync("ready") }
         val src = if (_config.value.preferPhoneMic) "phone" else "glasses"
-        startLocalMic(ws, tid, src, fromHardwareWake = true)
+        startLocalMic(tid, src, fromHardwareWake = true)
     }
+
+    /**
+     * Resolve explicit output device ONLY when needed to override competing wired/USB headsets.
+     *
+     * Crucial Meta Ray-Ban Display (`greatwhite`) hardware detail:
+     * DataX connects over the glasses' BLE L2CAP address (e.g. `...28:A2`), whereas stereo media audio uses the glasses'
+     * Classic Bluetooth A2DP address (e.g. `...39:D4`), while an inactive `TYPE_BLE_HEADSET` endpoint also shares the BLE
+     * address (`...28:A2`). Matching `TYPE_BLE_HEADSET` by BLE address hijacks AudioTrack away from active A2DP onto a
+     * dead LE Audio sink (`restoreTrack_l: dead IAudioTrack`). Always prefer `TYPE_BLUETOOTH_A2DP`, and when A2DP is
+     * already the active wireless media route without competing wired outputs, let Android AudioPolicy route natively.
+     */
+    private fun resolveExplicitGlassesA2dpOverride(am: AudioManager): AudioDeviceInfo? {
+        val btAddress = (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address
+        val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val a2dp = outputs.firstOrNull {
+            !btAddress.isNullOrBlank() &&
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP &&
+                it.address.equals(btAddress, ignoreCase = true)
+        } ?: outputs.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP &&
+                it.productName.toString().let { name ->
+                    name.contains("Meta", ignoreCase = true) ||
+                        name.contains("Ray-Ban", ignoreCase = true) ||
+                        name.contains("RB", ignoreCase = true) ||
+                        name.contains("Display", ignoreCase = true)
+                }
+        } ?: outputs.firstOrNull {
+            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+        }
+        if (a2dp != null) {
+            val hasCompetingWired = outputs.any {
+                it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_USB_HEADSET ||
+                    it.type == AudioDeviceInfo.TYPE_USB_DEVICE
+            }
+            return if (hasCompetingWired) a2dp else null
+        }
+        return null
+    }
+
+    private fun hasLocalWifiIpv4(): Boolean = runCatching {
+        val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching false
+        for (nif in Collections.list(ifaces)) {
+            if (!nif.isUp || nif.isLoopback) continue
+            val name = nif.name.lowercase(Locale.ROOT)
+            if (!name.startsWith("wlan") && !name.startsWith("en")) continue
+            for (addr in Collections.list(nif.inetAddresses)) {
+                if (addr is Inet4Address && !addr.isLoopbackAddress) return@runCatching true
+            }
+        }
+        false
+    }.getOrDefault(false)
 
     /** Play a soft, non-intrusive 24kHz PCM earcon on the glasses over Bluetooth A2DP for pocket confirmation. */
     private suspend fun playEarconSync(kind: String) = withContext(Dispatchers.IO) {
@@ -1619,17 +2416,7 @@ class JarvisBridge @Inject constructor(
             cursor += n
         }
         val am = context.getSystemService(AudioManager::class.java)
-        val btAddress = (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address
-        val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        val btOut = outputs.firstOrNull {
-            !btAddress.isNullOrBlank() &&
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP &&
-                it.address.equals(btAddress, ignoreCase = true)
-        } ?: outputs.firstOrNull {
-            !btAddress.isNullOrBlank() &&
-                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET &&
-                it.address.equals(btAddress, ignoreCase = true)
-        }
+        val explicitOut = resolveExplicitGlassesA2dpOverride(am)
         val minBuf = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
         val track = runCatching {
             AudioTrack.Builder()
@@ -1651,7 +2438,7 @@ class JarvisBridge @Inject constructor(
                 .build()
         }.getOrNull() ?: return@withContext
         try {
-            if (btOut != null) track.setPreferredDevice(btOut)
+            if (explicitOut != null) track.setPreferredDevice(explicitOut)
             track.write(pcm, 0, pcm.size)
             track.play()
             delay((totalSamples * 1000L / rate) + 45L)
@@ -1703,23 +2490,13 @@ class JarvisBridge @Inject constructor(
         _state.update { it.copy(phase = JarvisPhase.SPEAKING, turnId = turnId) }
         speakerJob = scope.launch {
             val am = context.getSystemService(AudioManager::class.java)
-            val btAddress = (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address
-            val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-            // Explicitly prefer full-bandwidth Bluetooth A2DP stereo media profile over narrowband BLE_HEADSET
-            val btOut = outputs.firstOrNull {
-                !btAddress.isNullOrBlank() &&
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP &&
-                    it.address.equals(btAddress, ignoreCase = true)
-            } ?: outputs.firstOrNull {
-                !btAddress.isNullOrBlank() &&
-                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET &&
-                    it.address.equals(btAddress, ignoreCase = true)
-            }
+            val explicitOut = resolveExplicitGlassesA2dpOverride(am)
             val rate = 24_000
             val minBuf = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            // 1.0s buffer (48,000 bytes @ 24kHz PCM16) prevents Bluetooth A2DP underrun clicks between streamed chunks
-            val trackBufBytes = maxOf(48_000, minBuf * 4)
-            val prebufferBytes = 5_760L // ~120ms pre-roll before starting A2DP playout
+            // 4.0s hardware buffer (192,000 bytes @ 24kHz PCM16) absorbs bursty 5G / Tailscale DERP arrivals without blocking
+            val trackBufBytes = maxOf(192_000, minBuf * 6)
+            val isRemoteTunnel = !hasLocalWifiIpv4() || _config.value.serverUrl.contains("://100.")
+            val prebufferBytes = if (isRemoteTunnel) 21_600L else 7_200L // 450ms cushion on 5G/DERP, 150ms on local Wi-Fi
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -1738,13 +2515,25 @@ class JarvisBridge @Inject constructor(
                 .setBufferSizeInBytes(trackBufBytes)
                 .build()
             var totalBytes = 0L
+            var playThresholdBytes = prebufferBytes
             var playing = false
+            var lastUnderruns = 0
             try {
-                if (btOut != null) track.setPreferredDevice(btOut)
+                if (explicitOut != null) track.setPreferredDevice(explicitOut)
                 if (_config.value.fullDuplexBargeIn) {
-                    startBargeInMonitor(ws, turnId)
+                    startBargeInMonitor(turnId)
                 }
                 for (pcm in ch) {
+                    if (playing) {
+                        val curUnderruns = runCatching { track.underrunCount }.getOrDefault(lastUnderruns)
+                        if (curUnderruns > lastUnderruns) {
+                            // Network jitter drained the hardware ring: pause briefly and re-cushion smoothly
+                            lastUnderruns = curUnderruns
+                            runCatching { track.pause() }
+                            playing = false
+                            playThresholdBytes = totalBytes + prebufferBytes
+                        }
+                    }
                     var offset = 0
                     while (offset < pcm.size) {
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -1754,14 +2543,16 @@ class JarvisBridge @Inject constructor(
                             if (!playing) {
                                 track.play()
                                 playing = true
+                                lastUnderruns = runCatching { track.underrunCount }.getOrDefault(lastUnderruns)
                             }
-                            delay(5)
+                            delay(8)
                         } else {
                             offset += written
                             totalBytes += written
-                            if (!playing && totalBytes >= prebufferBytes) {
+                            if (!playing && totalBytes >= playThresholdBytes) {
                                 track.play()
                                 playing = true
+                                lastUnderruns = runCatching { track.underrunCount }.getOrDefault(lastUnderruns)
                             }
                         }
                     }
@@ -1771,7 +2562,8 @@ class JarvisBridge @Inject constructor(
                     playing = true
                 }
                 val expectedFrames = (totalBytes / 2).toInt()
-                withTimeoutOrNull(5_000) {
+                val drainTimeoutMs = maxOf(6_000L, (totalBytes / 48L) + 1_500L)
+                withTimeoutOrNull(drainTimeoutMs) {
                     while (track.playbackHeadPosition < expectedFrames) delay(20)
                 }
                 delay(120)
@@ -1780,7 +2572,10 @@ class JarvisBridge @Inject constructor(
                 if (bargePromotedTurnId.isEmpty()) stopBargeInMonitor()
                 runCatching { track.pause(); track.flush() }
                 track.release()
-                if (speakerQueue === ch) speakerQueue = null
+                if (speakerQueue === ch) {
+                    speakerQueue = null
+                    _state.update { cur -> if (cur.phase == JarvisPhase.SPEAKING && cur.turnId == turnId) cur.copy(phase = JarvisPhase.IDLE) else cur }
+                }
             }
         }
     }
@@ -1789,24 +2584,414 @@ class JarvisBridge @Inject constructor(
         if (!keepPromotedBarge && bargePromotedTurnId.isEmpty()) {
             stopBargeInMonitor()
         }
+        phoneSpeech?.cancel()
+        phoneSpeech = null
         speakerQueue?.cancel()
         speakerQueue = null
         speakerJob?.cancel()
         speakerJob = null
     }
 
+    private fun openSpeechTrack(bufferBytes: Int): AudioTrack = AudioTrack.Builder()
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build(),
+        )
+        .setAudioFormat(
+            AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(SPEECH_SAMPLE_RATE)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build(),
+        )
+        .setTransferMode(AudioTrack.MODE_STREAM)
+        .setBufferSizeInBytes(bufferBytes)
+        .build()
+
+    private enum class LocalHudMode { STREAMING, SPEAKING, IDLE }
+
     /**
-     * Full-duplex open-speech barge-in monitor while Jarvis is speaking:
-     * keeps a 560ms (14 x 40ms) circular PCM16 pre-roll buffer, calibrates speaker bleed floor over the first 360ms,
-     * and streams candidate speech (with pre-roll) to jarvisd for Zipformer anti-echo semantic verification.
-     * Once jarvisd confirms genuine user speech, this monitor is promoted in-place to the active recording stream
-     * with zero mic reopen gap and zero lost initial words.
+     * jarvisd opened a phone-rendered speech turn: it will stream plain `tts.clause` text and this phone synthesizes,
+     * plays and lens-syncs everything locally. Called from the bridge socket thread.
+     */
+    private fun startPhoneSpeech(turnId: String, msg: JSONObject) {
+        if (turnId.isBlank()) return
+        stopLocalSpeaker()
+        val voiceId = msg.optString("voiceId").trim().ifEmpty { null } ?: _state.value.voiceId
+        val ttsMode = msg.optString("ttsMode").trim().takeIf { it == "auto" || it == "local" } ?: _state.value.ttsMode
+        val syncHud = msg.optBoolean("pushHud", false) && _config.value.hudEnabled
+        _state.update { cur ->
+            cur.copy(
+                phase = JarvisPhase.SPEAKING,
+                turnId = turnId,
+                lastError = if (cur.lastError.startsWith("语音播报") || cur.lastError.startsWith("语音播放")) "" else cur.lastError,
+            )
+        }
+        val session = PhoneSpeechSession(turnId, syncHud, notifyServerDone = true)
+        phoneSpeech = session
+        session.start(voiceId, preferOffline = ttsMode == "local")
+        if (syncHud) {
+            // Page 1 goes up over Bluetooth as soon as the first clause arrives, ahead of the first audio sample.
+            val textSoFar = streamedAnswerText.takeIf { streamedAnswerTurnId == turnId }?.ifBlank { null }
+                ?: _history.value.firstOrNull { it.turnId == turnId }?.answer.orEmpty()
+            renderLocalHudDocument(turnId, textSoFar, LocalHudMode.SPEAKING, force = true)
+        }
+    }
+
+    /** Speak a complete text on this phone (chat bubble replay, voice audition); nothing is sent to the Mac. */
+    private fun speakFullTextOnPhone(turnId: String, text: String, voiceId: String, ttsMode: String, notifyServerDone: Boolean) {
+        val clauses = splitClausesForPhoneTts(text)
+        if (clauses.isEmpty()) return
+        stopLocalSpeaker()
+        _state.update { cur ->
+            cur.copy(
+                phase = JarvisPhase.SPEAKING,
+                turnId = turnId,
+                lastError = if (cur.lastError.startsWith("语音播报") || cur.lastError.startsWith("语音播放")) "" else cur.lastError,
+            )
+        }
+        val session = PhoneSpeechSession(turnId, syncHud = false, notifyServerDone = notifyServerDone)
+        phoneSpeech = session
+        session.start(voiceId, preferOffline = ttsMode == "local")
+        var cursor = 0
+        clauses.forEachIndexed { index, clause ->
+            session.onClause(index, clause, cursor, cursor + clause.length)
+            cursor += clause.length
+        }
+        session.end()
+    }
+
+    /** Answer text destined for the lens deck this phone renders itself (throttled while streaming, forced at the end). */
+    private fun onStreamedAnswerText(turnId: String, text: String, isFinal: Boolean) {
+        val session = phoneSpeech
+        if (session != null && session.turnId == turnId) {
+            session.onStreamedText(text, isFinal)
+            if (session.syncHud) renderLocalHudDocument(turnId, text, LocalHudMode.SPEAKING, force = isFinal)
+            return
+        }
+        if (isFinal) {
+            // No phone playback follows (silent reply): draw the finished document once with its idle header.
+            renderLocalHudDocument(turnId, text, LocalHudMode.IDLE, force = true)
+        } else if (_state.value.phase == JarvisPhase.THINKING) {
+            renderLocalHudDocument(turnId, text, LocalHudMode.STREAMING, force = false)
+        }
+    }
+
+    /** Re-paginate the answer and redraw the current page; page starts are tracked as offsets into the answer text. */
+    private fun renderLocalHudDocument(turnId: String, text: String, mode: LocalHudMode, force: Boolean) {
+        if (!_config.value.hudEnabled || text.isBlank()) return
+        val nowMs = SystemClock.elapsedRealtime()
+        if (!force && nowMs - lastHudStreamPushMs < 900L) return
+        val deck = paginateLocalHudWithOffsets(text)
+        if (deck.pages.isEmpty()) return
+        lastHudStreamPushMs = nowMs
+        val sameTurn = localHudTurnId == turnId
+        val previousCount = if (sameTurn) localHudPages.size else 0
+        if (!sameTurn) {
+            localHudTurnId = turnId
+            localHudManualOverride = false
+            _state.update { it.copy(hudPageIndex = 0) }
+        }
+        val pageIndex = _state.value.hudPageIndex.coerceIn(0, deck.pages.lastIndex)
+        localHudPages = deck.pages
+        localHudPageOffsets = deck.offsets
+        _state.update {
+            it.copy(hudActive = true, hudShowingDeck = deck.pages.size > 1, hudPageIndex = pageIndex, hudPageCount = deck.pages.size)
+        }
+        // Only the last page keeps growing while text streams in; earlier pages are final once the deck grows past them.
+        val deckGrew = deck.pages.size != previousCount
+        if (force || deckGrew || pageIndex == deck.pages.lastIndex) {
+            showHudText(
+                formatLocalHudPage(
+                    deck.pages,
+                    pageIndex,
+                    speaking = mode == LocalHudMode.SPEAKING,
+                    streaming = mode == LocalHudMode.STREAMING,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Advance the phone-rendered lens deck to [pageIndex] in step with playback, over Bluetooth and with 0 ms latency.
+     * When the flip was ordered by jarvisd ([report] = false) its cursor already matches, so nothing is sent back.
+     */
+    private fun showLocalHudPage(turnId: String, pageIndex: Int, speaking: Boolean, report: Boolean = true) {
+        val pages = localHudPages
+        if (pages.isEmpty() || localHudTurnId != turnId) return
+        val idx = pageIndex.coerceIn(0, pages.lastIndex)
+        if (idx == _state.value.hudPageIndex) return
+        _state.update { it.copy(hudPageIndex = idx, hudPageCount = pages.size) }
+        showHudText(formatLocalHudPage(pages, idx, speaking = speaking))
+        if (!report) return
+        // Keep jarvisd's cursor in step without asking it to re-render the page with its own pagination.
+        socket?.send(
+            JSONObject()
+                .put("type", "hud.local_page")
+                .put("turnId", turnId)
+                .put("pageIndex", idx)
+                .put("pageCount", pages.size)
+                .toString(),
+        )
+    }
+
+    /**
+     * One phone-rendered speech turn: jarvisd streams plain-text clauses, [PhoneNeuralTts] synthesizes them with two
+     * clauses in flight, the 24 kHz PCM plays on the glasses' A2DP link, and the local lens document flips pages in
+     * step with `AudioTrack.playbackHeadPosition`. Zero audio bytes cross the tunnel.
+     */
+    private inner class PhoneSpeechSession(
+        val turnId: String,
+        val syncHud: Boolean,
+        private val notifyServerDone: Boolean,
+    ) {
+        private val cancelled = AtomicBoolean(false)
+        private val cleaner = StreamingSpeechCleaner()
+
+        lateinit var speaker: PhoneClauseSpeaker
+            private set
+
+        @Volatile var streamedText: String = ""
+
+        @Volatile var finalText: String = ""
+
+        @Volatile private var track: AudioTrack? = null
+
+        @Volatile private var writtenBytes = 0L
+        @Volatile private var hadSpeakableClause = false
+        @Volatile private var lastClauseError: Throwable? = null
+        private var trackBroken = false
+        private var playing = false
+        private var playThresholdBytes = PHONE_SPEECH_PREBUFFER_BYTES
+        private var lastUnderruns = 0
+        private var hudFollower: Job? = null
+        private var drainJob: Job? = null
+        private var idleWatchdog: Job? = null
+        private var bargeMonitor: Job? = null
+
+        @Volatile private var lastActivityMs = SystemClock.elapsedRealtime()
+
+        @Volatile private var endRequested = false
+
+        fun start(voiceId: String, preferOffline: Boolean) {
+            val turnCancelled = cancelled
+            val preferLocal = preferOffline
+            speaker = PhoneClauseSpeaker(
+                parentScope = scope,
+                synthesize = { text, emit ->
+                    if (!turnCancelled.get()) {
+                        phoneTts.synthesizeClauseStream(text, voiceId, preferLocal, turnCancelled, emit)
+                    }
+                },
+                onPcm = { pcm -> write(pcm) },
+                onClauseError = { clause, err ->
+                    lastClauseError = err
+                    runCatching {
+                        Log.w("JarvisTts", "turn=$turnId clause#${clause.index} failed: ${err.javaClass.simpleName}:${err.message?.take(80)}")
+                    }
+                },
+                onFinished = { drainJob = scope.launch { drainAndFinish() } },
+            )
+            if (_config.value.fullDuplexBargeIn) startBargeInMonitor(turnId)
+            bargeMonitor = bargeMonitorJob
+            if (syncHud) startHudFollower()
+            idleWatchdog = scope.launch {
+                while (isActive) {
+                    delay(1_000L)
+                    if (cancelled.get() || endRequested) return@launch
+                    // Without a socket no further clause can ever arrive. With one, jarvisd may legitimately stay quiet
+                    // for a long time while Codex runs tools between two parts of the answer.
+                    val idleLimitMs = if (socket == null) PHONE_SPEECH_OFFLINE_IDLE_MS else PHONE_SPEECH_ONLINE_IDLE_MS
+                    if (SystemClock.elapsedRealtime() - lastActivityMs >= idleLimitMs) {
+                        end()
+                        return@launch
+                    }
+                }
+            }
+        }
+
+        /**
+         * Queue one streamed clause. Must be called in arrival order from the bridge socket thread: clauses synthesize two
+         * at a time on other threads, and a code fence that opens in one clause may only close several clauses later.
+         */
+        fun onClause(index: Int, rawText: String, charStart: Int, charEnd: Int) {
+            lastActivityMs = SystemClock.elapsedRealtime()
+            val spoken = cleaner.clean(rawText)
+            if (spoken.isNotBlank()) {
+                hadSpeakableClause = true
+                speaker.onClause(PhoneTtsClause(index, spoken, charStart, charEnd))
+            }
+        }
+
+        /** No further clauses will arrive; playback ends once everything queued so far has been heard. */
+        fun end() {
+            endRequested = true
+            speaker.end()
+        }
+
+        fun onStreamedText(text: String, isFinal: Boolean) {
+            streamedText = text
+            if (isFinal) finalText = text
+        }
+
+        fun cancel() {
+            cancelled.set(true)
+            if (::speaker.isInitialized) speaker.cancel()
+            hudFollower?.cancel()
+            drainJob?.cancel()
+            idleWatchdog?.cancel()
+            releaseTrack()
+            settlePhase()
+        }
+
+        private fun settlePhase() {
+            if (phoneSpeech === this) phoneSpeech = null
+            _state.update { cur ->
+                if (cur.phase == JarvisPhase.SPEAKING && cur.turnId == turnId) cur.copy(phase = JarvisPhase.IDLE) else cur
+            }
+        }
+
+        private fun startPlayback(t: AudioTrack) {
+            runCatching { t.play() }
+            playing = true
+            lastUnderruns = runCatching { t.underrunCount }.getOrDefault(lastUnderruns)
+        }
+
+        private fun playedFrames(t: AudioTrack): Long =
+            runCatching { t.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
+
+        private suspend fun write(pcm: ByteArray) {
+            if (cancelled.get() || trackBroken) return
+            lastActivityMs = SystemClock.elapsedRealtime()
+            val t = track ?: runCatching {
+                val minBuf = AudioTrack.getMinBufferSize(SPEECH_SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                openSpeechTrack(maxOf(PHONE_SPEECH_TRACK_BUFFER_BYTES, minBuf * 4)).also { created ->
+                    context.getSystemService(AudioManager::class.java)?.let { am ->
+                        resolveExplicitGlassesA2dpOverride(am)?.let { created.setPreferredDevice(it) }
+                    }
+                }
+            }.getOrNull()?.also { track = it }
+            if (t == null) {
+                trackBroken = true
+                runCatching { Log.w("JarvisTts", "turn=$turnId AudioTrack creation failed") }
+                return
+            }
+            if (playing) {
+                // The synthesizer fell behind the hardware ring: pause and re-cushion instead of crackling.
+                val underruns = runCatching { t.underrunCount }.getOrDefault(lastUnderruns)
+                if (underruns > lastUnderruns) {
+                    lastUnderruns = underruns
+                    runCatching { t.pause() }
+                    playing = false
+                    playThresholdBytes = writtenBytes + PHONE_SPEECH_RECUSHION_BYTES
+                }
+            }
+            var offset = 0
+            while (offset < pcm.size && !cancelled.get()) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                val written = runCatching { t.write(pcm, offset, pcm.size - offset, AudioTrack.WRITE_NON_BLOCKING) }.getOrDefault(-1)
+                if (written < 0) {
+                    trackBroken = true
+                    runCatching { Log.w("JarvisTts", "turn=$turnId AudioTrack.write failed: rc=$written") }
+                    return
+                }
+                if (written == 0) {
+                    if (!playing && writtenBytes > 0L) startPlayback(t)
+                    delay(8)
+                    continue
+                }
+                offset += written
+                writtenBytes += written
+                if (!playing && writtenBytes >= playThresholdBytes) startPlayback(t)
+            }
+        }
+
+        /** Wait for the hardware to finish the last sample, acknowledge jarvisd, then redraw the final page header. */
+        private suspend fun drainAndFinish() {
+            try {
+                val t = track
+                if (t != null && !trackBroken && writtenBytes > 0L) {
+                    if (!playing) startPlayback(t)
+                    val expectedFrames = writtenBytes / 2L
+                    val drainTimeoutMs = maxOf(6_000L, (writtenBytes / 48L) + 1_500L)
+                    withTimeoutOrNull(drainTimeoutMs) {
+                        while (!cancelled.get() && playedFrames(t) < expectedFrames) delay(20)
+                    }
+                    delay(120)
+                }
+                if (cancelled.get()) return
+                if (hadSpeakableClause && writtenBytes == 0L) {
+                    val errSummary = when {
+                        trackBroken -> "语音播放设备初始化失败，请检查蓝牙或媒体音量"
+                        else -> {
+                            val code = summarizePhoneTtsError(lastClauseError)
+                            "语音播报失败（$code），请检查网络或系统离线语音引擎"
+                        }
+                    }
+                    runCatching { Log.w("JarvisTts", "turn=$turnId finished with 0 PCM bytes: $errSummary") }
+                    _state.update { it.copy(lastError = errSummary) }
+                }
+                if (notifyServerDone) {
+                    socket?.send(
+                        JSONObject().put("type", "tts.done").put("turnId", turnId).put("playedMs", writtenBytes / 48).toString(),
+                    )
+                }
+                if (syncHud) {
+                    renderLocalHudDocument(turnId, finalText.ifBlank { streamedText }, LocalHudMode.IDLE, force = true)
+                }
+            } finally {
+                hudFollower?.cancel()
+                idleWatchdog?.cancel()
+                releaseTrack()
+                settlePhase()
+            }
+            // The barge-in microphone lives exactly as long as the answer it listens over. It is closed only here, on a
+            // drain that ran to its end, and only if it is still this turn's: a cancelled drain is how a promoted barge-in
+            // stops playback (its monitor is already the microphone of the new turn), and a newer turn owns a newer one.
+            if (bargeMonitor != null && bargeMonitorJob === bargeMonitor) stopBargeInMonitor()
+        }
+
+        private fun startHudFollower() {
+            hudFollower = scope.launch {
+                while (isActive) {
+                    delay(110L)
+                    if (cancelled.get()) break
+                    val t = track ?: continue
+                    if (localHudTurnId != turnId || localHudManualOverride || localHudPages.size <= 1) continue
+                    val playedBytes = playedFrames(t) * 2L
+                    if (playedBytes <= 0L) continue
+                    val probe = (playedBytes + PHONE_HUD_LOOKAHEAD_BYTES).coerceAtMost(writtenBytes)
+                    val charPos = speaker.charPositionAt(probe) ?: continue
+                    val target = hudPageIndexForCharPos(localHudPageOffsets, charPos)
+                    if (target > _state.value.hudPageIndex) showLocalHudPage(turnId, target, speaking = true)
+                }
+            }
+        }
+
+        private fun releaseTrack() {
+            val t = track ?: return
+            track = null
+            runCatching { t.pause() }
+            runCatching { t.flush() }
+            runCatching { t.release() }
+        }
+    }
+
+    /**
+     * Full-duplex open-speech barge-in monitor while Jarvis is speaking.
+     *
+     * The phone keeps a 560 ms (14 x 40 ms) circular PCM16 pre-roll buffer and calibrates the speaker bleed floor over
+     * the first 360 ms. Sustained near-field speech above that floor promotes the monitor in place into the new active
+     * voice turn with zero mic reopen gap and zero lost initial words; jarvisd only receives one small
+     * `mic.local_start` event. No candidate PCM is streamed to the Mac for anti-echo verification, so the monitor runs
+     * on the phone microphone (far from the open-ear speakers) and only when its permission is granted.
      */
     @SuppressLint("MissingPermission")
-    private fun startBargeInMonitor(ws: WebSocket, speakingTurnId: String) {
+    private fun startBargeInMonitor(speakingTurnId: String) {
         stopBargeInMonitor()
-        val hasPhoneMicPerm = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (!hasPhoneMicPerm && connection.state.value.link != LinkState.READY) return
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
 
         bargePromotedTurnId = ""
         bargeMonitorJob = scope.launch {
@@ -1815,129 +3000,68 @@ class JarvisBridge @Inject constructor(
             var bleedSum = 0.0
             var bleedFrames = 0
             var activeStreak = 0
-            var candidateStreaming = false
-            var quietCandidateFrames = 0
-
-            fun frameRms(bytes: ByteArray): Double {
-                val n = bytes.size / 2
-                if (n == 0) return 0.0
-                val bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-                var sumSq = 0.0
-                for (i in 0 until n) {
-                    val v = bb.short.toDouble() / 32768.0
-                    sumSq += v * v
-                }
-                return kotlin.math.sqrt(sumSq / n)
-            }
 
             fun onFrame(pcmBytes: ByteArray) {
-                // Already promoted into the new active hands-free turn: stream binary PCM16 directly!
+                // Already promoted into the new active hands-free turn: keep feeding the on-device encoder.
                 if (bargePromotedTurnId.isNotEmpty()) {
-                    ws.send(pcmBytes.toByteString())
+                    val capture = activeVoiceCapture ?: return
+                    val endpointer = activeTurnEndpointer ?: return
+                    feedVoiceFrame(capture, endpointer, pcmBytes, SystemClock.elapsedRealtime())
                     return
                 }
                 frameCount++
-                val rms = frameRms(pcmBytes)
+                val rms = pcm16LeRms(pcmBytes)
+                preRoll.addLast(pcmBytes)
+                if (preRoll.size > 14) preRoll.removeFirst()
                 if (frameCount <= 9) {
                     bleedSum += rms
                     bleedFrames++
-                    preRoll.addLast(pcmBytes)
-                    if (preRoll.size > 14) preRoll.removeFirst()
                     return
                 }
-                val bleedFloor = if (bleedFrames > 0) (bleedSum / bleedFrames) else 0.010
-                val triggerRms = maxOf(0.028, bleedFloor * 2.5)
-
-                if (!candidateStreaming) {
-                    preRoll.addLast(pcmBytes)
-                    if (preRoll.size > 14) preRoll.removeFirst()
-                    if (rms >= triggerRms) {
-                        activeStreak++
-                        if (activeStreak >= 4) { // ~160ms sustained near-field speech above bleed floor
-                            candidateStreaming = true
-                            quietCandidateFrames = 0
-                            ws.send(JSONObject().put("type", "barge.start").put("speakingTurnId", speakingTurnId).toString())
-                            for (past in preRoll) {
-                                ws.send(
-                                    JSONObject()
-                                        .put("type", "barge.pcm")
-                                        .put("pcmBase64", Base64.getEncoder().encodeToString(past))
-                                        .toString(),
-                                )
-                            }
-                            preRoll.clear()
-                        }
-                    } else {
-                        activeStreak = (activeStreak - 1).coerceAtLeast(0)
-                    }
-                } else {
-                    ws.send(
-                        JSONObject()
-                            .put("type", "barge.pcm")
-                            .put("pcmBase64", Base64.getEncoder().encodeToString(pcmBytes))
-                            .toString(),
-                    )
-                    if (rms < bleedFloor * 1.4 + 0.008) {
-                        quietCandidateFrames++
-                        if (quietCandidateFrames >= 28) { // ~1.1s quiet without Zipformer confirmation -> reset monitor
-                            candidateStreaming = false
-                            activeStreak = 0
-                            ws.send(JSONObject().put("type", "barge.abort").toString())
-                        }
-                    } else {
-                        quietCandidateFrames = 0
-                    }
+                val bleedFloor = if (bleedFrames > 0) bleedSum / bleedFrames else 0.010
+                // Without the Mac-side anti-echo verifier the trigger is stricter than the legacy one.
+                val triggerRms = maxOf(0.035, bleedFloor * 3.0)
+                activeStreak = if (rms >= triggerRms) activeStreak + 1 else (activeStreak - 1).coerceAtLeast(0)
+                if (activeStreak >= 6) { // ~240ms sustained near-field speech above the bleed floor
+                    promoteLocalBarge(speakingTurnId, preRoll.toList())
                 }
             }
 
             try {
-                if (hasPhoneMicPerm) {
-                    val minBuf = AudioRecord.getMinBufferSize(16_000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-                    val rec = runCatching {
-                        AudioRecord(
-                            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                            16_000,
-                            AudioFormat.CHANNEL_IN_MONO,
-                            AudioFormat.ENCODING_PCM_16BIT,
-                            maxOf(minBuf, 32_000),
-                        ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
-                    }.getOrNull() ?: AudioRecord(
-                        MediaRecorder.AudioSource.MIC,
+                val minBuf = AudioRecord.getMinBufferSize(16_000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                val rec = runCatching {
+                    AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
                         16_000,
                         AudioFormat.CHANNEL_IN_MONO,
                         AudioFormat.ENCODING_PCM_16BIT,
                         maxOf(minBuf, 32_000),
-                    )
-                    if (rec.state != AudioRecord.STATE_INITIALIZED) {
-                        rec.release()
-                        return@launch
+                    ).takeIf { it.state == AudioRecord.STATE_INITIALIZED }
+                }.getOrNull() ?: AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    16_000,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuf, 32_000),
+                )
+                if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                    rec.release()
+                    return@launch
+                }
+                try {
+                    rec.startRecording()
+                    val shorts = ShortArray(640) // 40ms @ 16kHz
+                    while (scope.isActive) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        val n = rec.read(shorts, 0, shorts.size)
+                        if (n <= 0) continue
+                        val bb = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN)
+                        for (i in 0 until n) bb.putShort(shorts[i])
+                        onFrame(bb.array())
                     }
-                    try {
-                        rec.startRecording()
-                        val shorts = ShortArray(640) // 40ms @ 16kHz
-                        while (scope.isActive) {
-                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                            val n = rec.read(shorts, 0, shorts.size)
-                            if (n <= 0) continue
-                            val bb = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN)
-                            for (i in 0 until n) bb.putShort(shorts[i])
-                            onFrame(bb.array())
-                        }
-                    } finally {
-                        runCatching { rec.stop() }
-                        rec.release()
-                    }
-                } else {
-                    assistant.wakeWord.streamContinuous(
-                        onStarted = {},
-                        onRollover = { seg ->
-                            if (bargePromotedTurnId.isNotEmpty()) {
-                                _state.update { it.copy(rolloverCount = seg) }
-                                ws.send(JSONObject().put("type", "mic.rollover").put("turnId", bargePromotedTurnId).put("segment", seg).toString())
-                            }
-                        },
-                        onPcm16k = ::onFrame,
-                    )
+                } finally {
+                    runCatching { rec.stop() }
+                    rec.release()
                 }
             } catch (_: CancellationException) {
             } catch (_: Exception) {
@@ -1945,21 +3069,48 @@ class JarvisBridge @Inject constructor(
         }
     }
 
-    private fun promoteBargeMonitor(newTurnId: String) {
-        val job = bargeMonitorJob ?: return
-        bargePromotedTurnId = newTurnId
-        micJob = job
+    /** Flip the barge-in monitor into the active voice turn: stop playback now, keep the pre-roll, tell jarvisd. */
+    private fun promoteLocalBarge(speakingTurnId: String, preRollFrames: List<ByteArray>) {
+        val tid = newLocalTurnId()
+        val capture = PhoneVoiceCapture(context)
+        val endpointer = PhoneAudioTurnRecorder(autoEndpoint = true)
+        stopLocalSpeaker(keepPromotedBarge = true)
+        bargePromotedTurnId = tid
+        micJob = bargeMonitorJob
         bargeMonitorJob = null
+        activeVoiceCapture = capture
+        activeTurnEndpointer = endpointer
+        activeTurnAutoEndpoint = true
+        activeTurnHandsFree = true
+        activeTurnBarge = true
+        activeTurnPromptHud = ""
+        val nowMs = SystemClock.elapsedRealtime()
+        for (frame in preRollFrames) feedVoiceFrame(capture, endpointer, frame, nowMs)
+        if (activeVoiceCapture !== capture) return
         _state.update {
             it.copy(
                 phase = JarvisPhase.RECORDING,
-                turnId = newTurnId,
-                recordingStartedElapsedMs = SystemClock.elapsedRealtime(),
+                turnId = tid,
+                recordingStartedElapsedMs = nowMs,
                 recordingStartedWallMs = System.currentTimeMillis(),
                 rolloverCount = 0,
+                transcript = "",
                 lastError = "",
             )
         }
+        showListeningHud()
+        startListeningHudTicker(tid, endpointer)
+        socket?.send(
+            JSONObject()
+                .put("type", "mic.local_start")
+                .put("turnId", tid)
+                .put("source", "phone")
+                .put("handsFree", true)
+                .put("autoEndpoint", true)
+                .put("barge", true)
+                .put("speakingTurnId", speakingTurnId)
+                .toString(),
+        )
     }
 
     private fun stopBargeInMonitor() {
@@ -3482,4 +4633,286 @@ class JarvisBridge @Inject constructor(
         }
         return null
     }
+}
+
+private val MD_FENCE_LINE_RE = Regex("""(?m)^\s*(`{3,}|~{3,})[^\n]*$""")
+private val MD_HEADING_PREFIX_RE = Regex("""(?m)^\s{0,3}#{1,6}\s+""")
+private val MD_QUOTE_PREFIX_RE = Regex("""(?m)^\s*>\s?""")
+private val MD_LINK_RE = Regex("""\[([^\]]+)]\([^)]+\)""")
+private val MD_BOLD_RE = Regex("""\*\*([^*]+)\*\*""")
+private const val KINSOKU_CLOSERS = "。，、；：？！）》」』】,.!?;:)"
+private const val HUD_CODE_PLACEHOLDER = "[代码详见电脑]"
+private const val SPEECH_SAMPLE_RATE = 24_000
+
+// Phone-rendered speech: 2 s of AudioTrack buffer absorbs synthesizer jitter; the first 120 ms (5,760 B) gates playback
+// for a crisp onset, and an underrun re-cushions 360 ms before resuming.
+private const val PHONE_SPEECH_TRACK_BUFFER_BYTES = 96_000
+private const val PHONE_SPEECH_PREBUFFER_BYTES = 5_760L
+private const val PHONE_SPEECH_RECUSHION_BYTES = 17_280L
+
+// Bluetooth sink latency plus a natural reading lookahead, so a page flips just before the voice crosses its start.
+private const val PHONE_HUD_LOOKAHEAD_BYTES = 31_200L
+// Silence a phone-rendered turn may sit in before it is closed: only while the bridge socket is down is it certain
+// that no further clause is coming.
+private const val PHONE_SPEECH_OFFLINE_IDLE_MS = 6_000L
+private const val PHONE_SPEECH_ONLINE_IDLE_MS = 120_000L
+
+/** Clean Markdown syntax into crisp plain text suitable for 28sp waveguide HUD and neural TTS playback. */
+internal fun stripMarkdownForSpeechAndHud(raw: String): String {
+    if (raw.isBlank()) return ""
+    return raw
+        .replace("\r\n", "\n")
+        .replace(MD_FENCE_LINE_RE, "")
+        .replace(MD_HEADING_PREFIX_RE, "")
+        .replace(MD_QUOTE_PREFIX_RE, "")
+        .replace(MD_LINK_RE, "$1")
+        .replace(MD_BOLD_RE, "$1")
+        .replace("`", "")
+        .lines()
+        .map { it.trimEnd() }
+        .joinToString("\n")
+        .replace(Regex("\n{3,}"), "\n\n")
+        .trim()
+}
+
+/** Paginate text locally for Meta Ray-Ban Display 600x600 @ 28sp (30 half-width visual columns, max 7 lines/page). */
+internal fun paginateLocalHud(rawText: String, maxCols: Int = 30): List<String> {
+    val clean = rawText.trim()
+    if (clean.isEmpty()) return emptyList()
+    val wrapped = ArrayList<String>()
+    for (rawLine in clean.split('\n')) {
+        val line = rawLine.trim()
+        if (line.isEmpty()) continue
+        for (range in wrapHudLineRanges(line, maxCols)) wrapped.add(line.substring(range.start, range.end))
+    }
+    if (wrapped.isEmpty()) return emptyList()
+    if (wrapped.size <= 7) return listOf(wrapped.joinToString("\n"))
+    return wrapped.chunked(6).map { it.joinToString("\n") }
+}
+
+internal data class LocalHudDeck(val pages: List<String>, val offsets: List<Int>)
+
+/**
+ * Paginate a streamed answer for the lens and report, for every page, the character offset in [rawText] where it
+ * starts. Those offsets share their coordinate space with the `charStart` / `charEnd` of jarvisd `tts.clause` events,
+ * so playback progress can be mapped onto the page that is being spoken.
+ */
+internal fun paginateLocalHudWithOffsets(rawText: String, maxCols: Int = 30): LocalHudDeck {
+    val clean = rawText.trim()
+    if (clean.isEmpty()) return LocalHudDeck(emptyList(), emptyList())
+    val deckOffsetInRaw = rawText.length - rawText.trimStart().length
+    val lines = ArrayList<Pair<String, Int>>()
+    var inCodeFence = false
+    var lineStart = 0
+    for (rawLine in clean.split('\n')) {
+        val lineOffset = lineStart
+        lineStart += rawLine.length + 1
+        val text = rawLine.trim()
+        if (text.isEmpty()) continue
+        val base = deckOffsetInRaw + lineOffset + (rawLine.length - rawLine.trimStart().length)
+        if (text.startsWith("```")) {
+            if (!inCodeFence) {
+                inCodeFence = true
+                lines.add(HUD_CODE_PLACEHOLDER to base)
+            } else {
+                inCodeFence = false
+            }
+            continue
+        }
+        if (inCodeFence) continue
+        val cleaned = stripInlineMarkdownWithOrigin(text)
+        if (cleaned.text.isBlank()) continue
+        for (range in wrapHudLineRanges(cleaned.text, maxCols)) {
+            lines.add(cleaned.text.substring(range.start, range.end) to (base + cleaned.origin[range.start]))
+        }
+    }
+    if (lines.isEmpty()) return LocalHudDeck(emptyList(), emptyList())
+    val pageChunks = if (lines.size <= 7) listOf(lines) else lines.chunked(6)
+    return LocalHudDeck(
+        pages = pageChunks.map { chunk -> chunk.joinToString("\n") { it.first } },
+        offsets = pageChunks.map { chunk -> chunk.first().second },
+    )
+}
+
+private class HudLineRange(val start: Int, val end: Int)
+
+/** Split one already-trimmed line into visual-column-bounded segments, keeping each segment's start / end index. */
+private fun wrapHudLineRanges(line: String, maxCols: Int): List<HudLineRange> {
+    val out = ArrayList<HudLineRange>()
+    var cols = 0
+    var i = 0
+    var start = -1
+    var end = -1
+
+    fun flush() {
+        if (start >= 0) out.add(HudLineRange(start, end))
+        start = -1
+        end = -1
+        cols = 0
+    }
+
+    while (i < line.length) {
+        val ch = line[i]
+        val w = if (ch.code <= 0x024F) 1 else 2
+        if (cols + w > maxCols && start >= 0) {
+            if (ch in KINSOKU_CLOSERS && cols + w <= maxCols + 2) {
+                end = i + 1
+                flush()
+                i++
+                continue
+            }
+            // Never break inside a Latin word while an earlier space of this segment can host the line break.
+            val space = if (isHudWordChar(ch) && i > start && isHudWordChar(line[i - 1])) line.lastIndexOf(' ', i - 1) else -1
+            if (space > start) {
+                var contentEnd = space
+                while (line[contentEnd - 1] == ' ') contentEnd--
+                out.add(HudLineRange(start, contentEnd))
+                start = space
+                while (line[start] == ' ') start++
+                cols = 0
+                for (k in start until i) cols += if (line[k].code <= 0x024F) 1 else 2
+                // The shortened segment is re-checked against the same rules before `ch` is appended.
+                continue
+            }
+            flush()
+        }
+        if (start < 0 && ch == ' ') {
+            i++
+            continue
+        }
+        if (start < 0) start = i
+        if (ch != ' ') end = i + 1
+        cols += w
+        i++
+    }
+    if (start >= 0) out.add(HudLineRange(start, end))
+    return out
+}
+
+private fun isHudWordChar(ch: Char): Boolean =
+    ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9'
+
+/** A line plus, for every kept character, its index in the line the transformations started from. */
+private class OriginText(val text: String, val origin: IntArray)
+
+private fun originReplace(src: OriginText, regex: Regex, keepGroup: Int?): OriginText {
+    val sb = StringBuilder(src.text.length)
+    val origins = IntArray(src.text.length)
+    var n = 0
+    var last = 0
+    for (match in regex.findAll(src.text)) {
+        val from = match.range.first
+        val to = match.range.last + 1
+        if (to <= last) continue
+        for (i in last until from) {
+            sb.append(src.text[i])
+            origins[n++] = src.origin[i]
+        }
+        val kept = if (keepGroup != null) match.groups[keepGroup]?.range else null
+        if (kept != null) {
+            for (i in kept.first..kept.last) {
+                sb.append(src.text[i])
+                origins[n++] = src.origin[i]
+            }
+        }
+        last = to
+    }
+    for (i in last until src.text.length) {
+        sb.append(src.text[i])
+        origins[n++] = src.origin[i]
+    }
+    return OriginText(sb.toString(), origins.copyOf(n))
+}
+
+private val HUD_HEADING_PREFIX = Regex("""^\s{0,3}#{1,6}\s+""")
+private val HUD_QUOTE_PREFIX = Regex("""^\s*>\s?""")
+private val HUD_LINK = Regex("""\[([^\]]+)]\([^)]+\)""")
+private val HUD_BOLD = Regex("""\*\*([^*]+)\*\*""")
+
+/** Remove single-line Markdown markers (headings, quotes, links, bold, backticks) while tracking character origins. */
+private fun stripInlineMarkdownWithOrigin(line: String): OriginText {
+    var out = OriginText(line, IntArray(line.length) { it })
+    out = originReplace(out, HUD_HEADING_PREFIX, null)
+    out = originReplace(out, HUD_QUOTE_PREFIX, null)
+    out = originReplace(out, HUD_LINK, 1)
+    out = originReplace(out, HUD_BOLD, 1)
+    out = originReplace(out, Regex("`"), null)
+    return out
+}
+
+internal fun formatLocalHudPage(pages: List<String>, pageIndex: Int, speaking: Boolean = false, streaming: Boolean = false): String {
+    if (pages.isEmpty()) return ""
+    val idx = pageIndex.coerceIn(0, pages.lastIndex)
+    if (pages.size == 1) return pages[0]
+    val header = when {
+        streaming -> "◐ 生成中 ${idx + 1}/${pages.size}…"
+        speaking -> "▶ 贾维斯 ${idx + 1}/${pages.size}"
+        idx + 1 < pages.size -> "▸ 贾维斯 ${idx + 1}/${pages.size} · 说下一页"
+        else -> "▸ 贾维斯 ${idx + 1}/${pages.size} · 已到末页"
+    }
+    return "$header\n${pages[idx]}"
+}
+
+private val IMA_INDEX_TABLE = intArrayOf(
+    -1, -1, -1, -1, 2, 4, 6, 8,
+    -1, -1, -1, -1, 2, 4, 6, 8,
+)
+
+private val IMA_STEP_TABLE = intArrayOf(
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+    19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+    130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+    337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+    876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+    5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767,
+)
+
+/**
+ * Decode a 4-bit IMA-ADPCM `JADP` frame (`4:1` compressed 24kHz TTS audio) into 16-bit LE PCM,
+ * or pass raw PCM16 frames straight through unchanged.
+ */
+internal fun decodeTtsWireFrame(frame: ByteArray): ByteArray {
+    if (frame.size < 8 ||
+        frame[0] != 'J'.code.toByte() ||
+        frame[1] != 'A'.code.toByte() ||
+        frame[2] != 'D'.code.toByte() ||
+        frame[3] != 'P'.code.toByte()
+    ) {
+        return frame
+    }
+    var pred = ((frame[5].toInt() shl 8) or (frame[4].toInt() and 0xFF)).toShort().toInt()
+    var idx = (frame[6].toInt() and 0xFF).coerceIn(0, 88)
+    val oddFlag = (frame[7].toInt() and 0x01) != 0
+    val dataBytes = frame.size - 8
+    if (dataBytes <= 0) return ByteArray(0)
+    val totalSamples = dataBytes * 2 - if (oddFlag) 1 else 0
+    if (totalSamples <= 0) return ByteArray(0)
+
+    val out = ByteArray(totalSamples * 2)
+    var outPos = 0
+    var sampleIdx = 0
+    for (bIdx in 8 until frame.size) {
+        val packed = frame[bIdx].toInt() and 0xFF
+        for (shift in 0..4 step 4) {
+            if (sampleIdx >= totalSamples) break
+            val nib = (packed ushr shift) and 0x0F
+            val step = IMA_STEP_TABLE[idx]
+            var vpdiff = step shr 3
+            if ((nib and 4) != 0) vpdiff += step
+            if ((nib and 2) != 0) vpdiff += step shr 1
+            if ((nib and 1) != 0) vpdiff += step shr 2
+            if ((nib and 8) != 0) pred -= vpdiff else pred += vpdiff
+            if (pred > 32767) pred = 32767 else if (pred < -32768) pred = -32768
+            idx += IMA_INDEX_TABLE[nib]
+            if (idx < 0) idx = 0 else if (idx > 88) idx = 88
+            out[outPos] = (pred and 0xFF).toByte()
+            out[outPos + 1] = ((pred shr 8) and 0xFF).toByte()
+            outPos += 2
+            sampleIdx++
+        }
+    }
+    return out
 }

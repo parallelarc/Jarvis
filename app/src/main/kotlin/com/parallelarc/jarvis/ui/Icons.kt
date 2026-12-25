@@ -105,6 +105,16 @@ object JarvisIcons {
 
     val Send = icon("M12 19V5.5", "M6.5 11l5.5-5.5 5.5 5.5")
 
+    val ArrowDown = icon("M12 5v13.5", "M6.5 13l5.5 5.5 5.5-5.5")
+
+    val Stop = icon("M8 8h8a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z", filled = true)
+
+    val Keyboard = icon(
+        "M4.5 7h15a1.5 1.5 0 0 1 1.5 1.5v7A1.5 1.5 0 0 1 19.5 17h-15A1.5 1.5 0 0 1 3 15.5v-7A1.5 1.5 0 0 1 4.5 7z",
+        "M7 10.5h.01", "M10.3 10.5h.01", "M13.7 10.5h.01", "M17 10.5h.01",
+        "M7 13.8h.01", "M17 13.8h.01", "M9.5 13.8h5",
+    )
+
     val Search = icon("M10.5 10.5m-6 0a6 6 0 1 0 12 0a6 6 0 1 0-12 0", "M15 15l4.5 4.5")
 
     /** A notebook: what the assistant keeps about you. */
