@@ -812,7 +812,7 @@
     <plurals name="backup_settings_not_restored">
         <item quantity="other">%1$d 项眼镜设置未恢复</item>
     </plurals>
-    <string name="backup_visor_only">仅 Jarvis</string>
+    <string name="backup_jarvis_only">仅 Jarvis</string>
     <string name="backup_encrypted">已加密</string>
     <string name="backup_include_keys">包含密钥与账号</string>
     <string name="backup_keys_warn_title">包含密钥与账号？</string>

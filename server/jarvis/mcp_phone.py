@@ -1,4 +1,4 @@
-"""Resident visor_phone MCP Server.
+"""Resident jarvis_phone MCP Server.
 
 Exposes the paired Android phone's real-time sensing & actions to Codex over local jarvisd:
 - Real-time GPS coordinates & geocoded street address
@@ -21,7 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TOKEN_FILE = REPO_ROOT / "secrets" / "jarvis.token"
 DEFAULT_PORT = 18768
 
-mcp = MCPServer("visor_phone")
+mcp = MCPServer("jarvis_phone")
 
 
 def _headers() -> dict[str, str]:

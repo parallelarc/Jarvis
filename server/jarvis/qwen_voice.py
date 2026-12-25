@@ -40,7 +40,7 @@ class QwenVoice:
         self.loaded_dir: Path | None = None
         self.last_use = 0.0
         # Keep model initialization and Metal streams on one dedicated worker thread.
-        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="visor-mlx")
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="jarvis-mlx")
         try:
             model_dir = resolve_qwen_model_dir(self.models_root)
             self.worker.submit(self._load, model_dir).result()

@@ -5,8 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export PATH="/opt/homebrew/bin:/usr/local/bin:${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools:$PATH"
 
-VENV_PY="$HOME/Library/Caches/visor-build/p1/venv/bin/python"
-LOG_DIR="$HOME/Library/Caches/visor-build/p1"
+VENV_PY="$HOME/Library/Caches/jarvis-build/p1/venv/bin/python"
+LOG_DIR="$HOME/Library/Caches/jarvis-build/p1"
 LABEL="com.parallelarc.jarvisd"
 PORT="${JARVIS_PORT:-18768}"
 TOKEN_FILE="../../secrets/jarvis.token"

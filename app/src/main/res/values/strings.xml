@@ -845,7 +845,7 @@
         <item quantity="one">%1$d glasses setting not restored</item>
         <item quantity="other">%1$d glasses settings not restored</item>
     </plurals>
-    <string name="backup_visor_only">Jarvis only</string>
+    <string name="backup_jarvis_only">Jarvis only</string>
     <string name="backup_encrypted">Encrypted</string>
     <string name="backup_include_keys">Include keys and accounts</string>
     <string name="backup_keys_warn_title">Include keys and accounts?</string>

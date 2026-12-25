@@ -7,7 +7,7 @@
         android:shortcutShortLabel="@string/home_place_meta_ai">
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetClass="com.macedonga.visor.MainActivity"
+            android:targetClass="com.parallelarc.jarvis.MainActivity"
             android:targetPackage="com.macedonga.visor.lab">
             <extra
                 android:name="open"
@@ -21,7 +21,7 @@
         android:shortcutShortLabel="@string/home_place_media">
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetClass="com.macedonga.visor.MainActivity"
+            android:targetClass="com.parallelarc.jarvis.MainActivity"
             android:targetPackage="com.macedonga.visor.lab">
             <extra
                 android:name="open"
@@ -35,7 +35,7 @@
         android:shortcutShortLabel="@string/live_notification_title">
         <intent
             android:action="android.intent.action.VIEW"
-            android:targetClass="com.macedonga.visor.MainActivity"
+            android:targetClass="com.parallelarc.jarvis.MainActivity"
             android:targetPackage="com.macedonga.visor.lab">
             <extra
                 android:name="open"

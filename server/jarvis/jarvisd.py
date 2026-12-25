@@ -3,7 +3,7 @@
 Unifies:
 1. Persistent multiplexed WebSocket (/ws/bridge) for Android GlassesBridgeService
 2. Synchronous-ready REST API (/api/v1/talk/toggle, /api/v1/status, ...) for Apple Watch Double-Pinch & CLI
-3. Localhost internal RPC (/internal/glasses/*) for the resident visor_glasses MCP server
+3. Localhost internal RPC (/internal/glasses/*) for the resident jarvis_glasses MCP server
 4. Unified Streaming ASR (live HUD captions + multi-minute SenseVoice segmentation) + MLX Qwen3-TTS (Serena)
 5. Direct connection to the shared Codex daemon Master Thread ("Jarvis · 眼镜主控")
 """
@@ -335,7 +335,7 @@ class JarvisHubState:
         self.rollover_count: int = 0
 
         self.tts_cancel = Event()
-        self.tts_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="visor-tts")
+        self.tts_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="jarvis-tts")
         self.active_tts_text: str = ""
         self.tts_done_turn_id: str = ""
         self.tts_done_event: asyncio.Event | None = None
@@ -2012,7 +2012,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         res = await state.navigate_hud_page(action, page=int(page) if page is not None else None, manual=True)
         return JSONResponse(res, status_code=200 if res.get("ok") or action == "close" else 400)
 
-    # ---------------- Localhost Internal Endpoints for visor_glasses MCP ----------------
+    # ---------------- Localhost Internal Endpoints for jarvis_glasses MCP ----------------
 
     async def internal_hud(request: Request) -> JSONResponse:
         if err := require_localhost(request):

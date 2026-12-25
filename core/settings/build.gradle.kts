@@ -1,9 +1,9 @@
 plugins {
-    id("visor.android.library")
+    id("jarvis.android.library")
 }
 
 android {
-    namespace = "com.macedonga.visor.core.settings"
+    namespace = "com.parallelarc.jarvis.core.settings"
 }
 
 dependencies {

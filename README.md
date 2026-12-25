@@ -32,8 +32,8 @@
     ├── 统一语音管线：Zipformer 实时字幕 + SenseVoice 分段离线定稿
     ├── 零间隔双引擎 TTS：IPv4 直连流式神经语音（首句秒出+多句合并预取）+ 8-bit MLX Qwen3-TTS 离线兜底
     └── 三大常驻免审批 MCP 服务（共 46 项工具）直连本机共享 Codex 守护进程：
-        ├── visor_glasses (27 项)：拍照/短视频关键帧/多页 HUD/语音播报/音量亮度勿扰/计时器/实景导航/虚拟手环
-        ├── visor_phone   (14 项)：手机 GPS 定位/天气/日历/音乐控制/通知读取与免掏手机快捷回复/电话短信/寻机响铃
+        ├── jarvis_glasses (27 项)：拍照/短视频关键帧/多页 HUD/语音播报/音量亮度勿扰/计时器/实景导航/虚拟手环
+        ├── jarvis_phone   (14 项)：手机 GPS 定位/天气/日历/音乐控制/通知读取与免掏手机快捷回复/电话短信/寻机响铃
         └── codex_orchestrator (5 项)：列出、检查、新建、中止或热注入 (steer) 本机任意项目 Codex 会话
 ```
 
@@ -71,7 +71,7 @@ server/jarvis/jarvis.sh status
 
 `jarvis.sh start` 会自动完成：
 1. 生成或加载本机 `secrets/jarvis.token`（权限 `0600`，严禁入库）；
-2. 将 `visor_glasses`、`visor_phone`、`codex_orchestrator` 共 **46 项工具**以免审批模式热注册进本机 Codex 守护进程，并确保 **「Jarvis · 眼镜主控」** 会话在线；
+2. 将 `jarvis_glasses`、`jarvis_phone`、`codex_orchestrator` 共 **46 项工具**以免审批模式热注册进本机 Codex 守护进程，并确保 **「Jarvis · 眼镜主控」** 会话在线；
 3. 通过 `launchd` 启动 `com.parallelarc.jarvisd`（监听 `18768` 端口），并在连接 USB 手机时自动建立 `adb reverse tcp:18768 tcp:18768`。
 
 ### 2. 编译并无缝覆盖安装 Android 客户端
@@ -79,7 +79,7 @@ server/jarvis/jarvis.sh status
 应用包名固定保持 `com.macedonga.visor.lab`，确保直接原地覆盖升级、**零损保留眼镜与虚拟手环配对密钥**：
 
 ```sh
-export JAVA_HOME="$HOME/Library/Caches/visor-build/jdk21/Contents/Home"
+export JAVA_HOME="$HOME/Library/Caches/jarvis-build/jdk21/Contents/Home"
 ./gradlew :app:assembleRelease
 ```
 

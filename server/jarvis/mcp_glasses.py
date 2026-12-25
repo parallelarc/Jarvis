@@ -1,4 +1,4 @@
-"""Resident visor_glasses MCP Server.
+"""Resident jarvis_glasses MCP Server.
 
 Connects to local jarvisd over 127.0.0.1:18768 so ANY Codex session on this Mac
 (including the Jarvis Master Thread or desktop keyboard sessions) can inspect glasses battery,
@@ -22,7 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_TOKEN_FILE = REPO_ROOT / "secrets" / "jarvis.token"
 DEFAULT_PORT = 18768
 
-mcp = MCPServer("visor_glasses")
+mcp = MCPServer("jarvis_glasses")
 
 
 def _headers() -> dict[str, str]:

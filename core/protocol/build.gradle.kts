@@ -1,5 +1,5 @@
 plugins {
-    id("visor.jvm.library")
+    id("jarvis.jvm.library")
 }
 
 // No Android dependency, on purpose.

@@ -1,20 +1,20 @@
 plugins {
-    id("visor.android.application")
-    id("visor.android.compose")
+    id("jarvis.android.application")
+    id("jarvis.android.compose")
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
 }
 
 android {
-    namespace = "com.macedonga.visor"
+    namespace = "com.parallelarc.jarvis"
 
     defaultConfig {
         applicationId = "com.macedonga.visor.lab"
         // Preserve the installed application identity and allow local version overrides.
-        versionCode = providers.environmentVariable("VISOR_VERSION_CODE").orNull?.toInt() ?: 19
-        versionName = providers.environmentVariable("VISOR_VERSION_NAME").orNull ?: "0.1.0"
-        buildConfigField("boolean", "TAGGED", providers.environmentVariable("VISOR_VERSION_NAME").isPresent.toString())
+        versionCode = (providers.environmentVariable("JARVIS_VERSION_CODE").orElse(providers.environmentVariable("VISOR_VERSION_CODE"))).orNull?.toInt() ?: 19
+        versionName = (providers.environmentVariable("JARVIS_VERSION_NAME").orElse(providers.environmentVariable("VISOR_VERSION_NAME"))).orNull ?: "0.1.0"
+        buildConfigField("boolean", "TAGGED", (providers.environmentVariable("JARVIS_VERSION_NAME").orElse(providers.environmentVariable("VISOR_VERSION_NAME"))).isPresent.toString())
         val seedToken = providers.fileContents(rootProject.layout.projectDirectory.file("secrets/jarvis.token"))
             .asText.orNull?.trim().orEmpty().replace("\"", "")
         val seedUrl = providers.environmentVariable("JARVIS_SEED_URL").orNull
@@ -26,15 +26,15 @@ android {
 
     // The release key comes from the environment: the CI's secrets, or a shell that exports the same names.
     // It is PKCS12, so the key has the keystore's password.
-    val keystore = providers.environmentVariable("VISOR_KEYSTORE").orNull?.let(::file)
-        ?.also { require(it.exists()) { "VISOR_KEYSTORE points at a missing file: $it" } }
+    val keystore = (providers.environmentVariable("JARVIS_KEYSTORE").orNull ?: providers.environmentVariable("VISOR_KEYSTORE").orNull)?.let(::file)
+        ?.also { require(it.exists()) { "JARVIS_KEYSTORE points at a missing file: $it" } }
     signingConfigs {
         if (keystore != null) {
             create("release") {
                 storeFile = keystore
-                storePassword = providers.environmentVariable("VISOR_KEYSTORE_PASSWORD").get()
-                keyAlias = providers.environmentVariable("VISOR_KEY_ALIAS").get()
-                keyPassword = providers.environmentVariable("VISOR_KEYSTORE_PASSWORD").get()
+                storePassword = providers.environmentVariable("JARVIS_KEYSTORE_PASSWORD").orElse(providers.environmentVariable("VISOR_KEYSTORE_PASSWORD")).get()
+                keyAlias = providers.environmentVariable("JARVIS_KEY_ALIAS").orElse(providers.environmentVariable("VISOR_KEY_ALIAS")).get()
+                keyPassword = providers.environmentVariable("JARVIS_KEYSTORE_PASSWORD").orElse(providers.environmentVariable("VISOR_KEYSTORE_PASSWORD")).get()
             }
         }
     }
@@ -81,7 +81,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.browser)
-    implementation(libs.visor.kit)
+    implementation(libs.glasses.kit)
     implementation(libs.ktor.server.cio)
     implementation(libs.ktor.server.websockets)
     implementation(libs.androidx.media)

@@ -14,7 +14,7 @@
    - 原版实时持续视频流对话（`Live AI`）作为高功耗实验能力，**完整保留但默认折叠收纳于「我的 → Jarvis 语音助手 → 实验室归档」与「高级设置」中**，不得干扰日常 `Hi Jarvis` 唤醒主链路。
 2. **Mac 端 `jarvisd`（`server/jarvis/jarvisd.py`，默认端口 `18768`）是统一状态与语音中枢**：
    - 承载实时流式 + 分段离线 ASR（`Sherpa-ONNX Zipformer + SenseVoice`）、零间隔预合成双引擎 TTS（常驻 IPv4 `Edge Neural ReadAloud` + 本机 Apple Silicon `8-bit MLX Qwen3-TTS` 自动离线兜底）、多页 HUD 排版与音频时间轴同步翻页；
-   - 通过本机共享 Unix Socket（`~/.codex/app-server-control/app-server-control.sock`）直连持久 Codex 主控会话 **`Jarvis · 眼镜主控`**，并通过三大常驻 MCP 服务（`visor_glasses` 27 项 + `visor_phone` 14 项 + `codex_orchestrator` 5 项 = **46 项免审批工具**）接管眼镜、手机与全电脑 Codex 会话调度。
+   - 通过本机共享 Unix Socket（`~/.codex/app-server-control/app-server-control.sock`）直连持久 Codex 主控会话 **`Jarvis · 眼镜主控`**，并通过三大常驻 MCP 服务（`jarvis_glasses` 27 项 + `jarvis_phone` 14 项 + `codex_orchestrator` 5 项 = **46 项免审批工具**）接管眼镜、手机与全电脑 Codex 会话调度。
 
 ---
 
@@ -52,7 +52,7 @@
 
 ## 4. UI 与客户端体验规范
 
-1. **视觉设计令牌**：全局统一使用 `core/design` 中的 **极夜黑（`#04060A` / `#0D121A`）+ 贾维斯电光青（`Visor.colors.accent` `#29D8FF`）** 设计系统，禁止在业务页面硬编码散乱的黑白灰或旧版暖橙色。
+1. **视觉设计令牌**：全局统一使用 `core/design` 中的 **极夜黑（`#04060A` / `#0D121A`）+ 贾维斯电光青（`Jarvis.colors.accent` `#29D8FF`）** 设计系统，禁止在业务页面硬编码散乱的黑白灰或旧版暖橙色。
 2. **三栏底部导航职责单一化（严禁跨 Tab 重复堆砌入口）**：
    - **Tab 1「主界面」**：3D 眼镜舞台、实时电量/连接胶囊、一键语音主按钮、多页镜片 HUD 翻页条与虚拟手环遥控面板；
    - **Tab 2「对话」**：与 Mac 主控共享的完整语音+文字历史对话流、实拍附图高清预览、手动文字直接触发与单条气泡播报/投屏；
@@ -67,18 +67,18 @@
 
 ```sh
 # 1. Android 编译与单元测试（固定使用缓存的 JDK 21）
-export JAVA_HOME="$HOME/Library/Caches/visor-build/jdk21/Contents/Home"
+export JAVA_HOME="$HOME/Library/Caches/jarvis-build/jdk21/Contents/Home"
 ./gradlew :core:assistant:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug
 
 # 2. 使用本机实验室签名打包 Release 并无缝覆盖安装到真机（动态读取 PKCS12 别名，严禁打印密码！）
-export VISOR_KEYSTORE="$HOME/.android/visor-lab/lab.p12"
-export VISOR_KEYSTORE_PASSWORD="$(tr -d '\r\n' < "$HOME/.android/visor-lab/lab.pass")"
-export VISOR_KEY_ALIAS="$("$JAVA_HOME/bin/keytool" -list -keystore "$VISOR_KEYSTORE" -storepass "$VISOR_KEYSTORE_PASSWORD" -storetype PKCS12 | awk -F, '/PrivateKeyEntry/ {print $1; exit}')"
+export JARVIS_KEYSTORE="$HOME/.android/jarvis-lab/lab.p12"
+export JARVIS_KEYSTORE_PASSWORD="$(tr -d '\r\n' < "$HOME/.android/jarvis-lab/lab.pass")"
+export JARVIS_KEY_ALIAS="$("$JAVA_HOME/bin/keytool" -list -keystore "$JARVIS_KEYSTORE" -storepass "$JARVIS_KEYSTORE_PASSWORD" -storetype PKCS12 | awk -F, '/PrivateKeyEntry/ {print $1; exit}')"
 ./gradlew :app:assembleRelease
 "$HOME/Library/Android/sdk/platform-tools/adb" install -r app/build/outputs/apk/release/app-release.apk
 
 # 3. Mac 端 jarvisd 单元测试与常驻守护进程重启（修改 server/jarvis/*.py 后必须重启生效！）
-(cd server/jarvis && "$HOME/Library/Caches/visor-build/p1/venv/bin/python" -m unittest -v test_jarvis.py)
+(cd server/jarvis && "$HOME/Library/Caches/jarvis-build/p1/venv/bin/python" -m unittest -v test_jarvis.py)
 server/jarvis/jarvis.sh restart
 ```
 
@@ -87,6 +87,6 @@ server/jarvis/jarvis.sh restart
 ## 6. 版本管理、安全隐私与仓库卫生红线
 
 - **版本管理主权归属人类机主**：项目当前处于未发布阶段，全局文档、构建默认标识与路线图统一使用 **`vX.X.X`** 占位。未经人类机主明确授权，Agent **严禁擅自拟定、递增或宣称任何具体发行版本号**（如 `v1.0`、`v2.0`、`v3.0` 等）。
-- **零机密泄露**：严禁在日志、终端回显、代码、单测或 Git 提交中暴露 `secrets/jarvis.token`、`~/.android/visor-lab/lab.p12`、`lab.pass`、API Key、用户真实蓝牙 MAC 地址、眼镜序列号、录音音频（`*.wav` / `*.pcm`）或实拍照片。
+- **零机密泄露**：严禁在日志、终端回显、代码、单测或 Git 提交中暴露 `secrets/jarvis.token`、`~/.android/jarvis-lab/lab.p12`、`lab.pass`、API Key、用户真实蓝牙 MAC 地址、眼镜序列号、录音音频（`*.wav` / `*.pcm`）或实拍照片。
 - **构建产物隔离**：`*.apk`、`__pycache__/`、`build/`、模型权重与临时缓存一律不得入库。
 - **软链接一致性门禁**：每次提交前确认 `test -L CLAUDE.md` 为真且指向同目录 `AGENTS.md`，同时运行 `git diff --check` 确保无尾随空白或冲突标记。

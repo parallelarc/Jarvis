@@ -2,7 +2,7 @@ plugins {
     `kotlin-dsl`
 }
 
-group = "com.macedonga.visor.buildlogic"
+group = "com.parallelarc.jarvis.buildlogic"
 
 
 dependencies {

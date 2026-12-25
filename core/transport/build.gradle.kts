@@ -1,7 +1,7 @@
 plugins {
-    id("visor.android.library")
+    id("jarvis.android.library")
 }
 
 android {
-    namespace = "com.macedonga.visor.core.transport"
+    namespace = "com.parallelarc.jarvis.core.transport"
 }

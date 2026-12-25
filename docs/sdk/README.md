@@ -28,7 +28,7 @@ flowchart TB
     subgraph Mac["macOS 中枢 (jarvisd :18768 + Codex 主控)"]
         Hub["jarvisd.py · 状态机 / 多页 HUD 时间轴同步"]
         Speech["speech_engine.py · Zipformer + SenseVoice + IPv4 Edge Neural / MLX Qwen3 TTS"]
-        MCP["三大常驻 MCP (visor_glasses 27 + visor_phone 14 + codex_orchestrator 5)"]
+        MCP["三大常驻 MCP (jarvis_glasses 27 + jarvis_phone 14 + codex_orchestrator 5)"]
         Master["Codex 主控会话 · Jarvis · 眼镜主控"]
     end
 

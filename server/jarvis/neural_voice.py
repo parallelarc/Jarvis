@@ -235,7 +235,7 @@ class NeuralVoice:
         self._preferred_proxy: str | None = None
         self._proxy_initialized = False
         self._proxy_cooldown_until: dict[str | None, float] = {}
-        self._thread = threading.Thread(target=self._run_loop, name="visor-neural-tts", daemon=True)
+        self._thread = threading.Thread(target=self._run_loop, name="jarvis-neural-tts", daemon=True)
         self._thread.start()
         self._ready.wait(timeout=3.0)
         if prewarm_on_init:

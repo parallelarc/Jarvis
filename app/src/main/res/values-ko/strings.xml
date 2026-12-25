@@ -824,7 +824,7 @@
     <plurals name="backup_settings_not_restored">
         <item quantity="other">안경 설정 %1$d개 복원되지 않음</item>
     </plurals>
-    <string name="backup_visor_only">Jarvis 전용</string>
+    <string name="backup_jarvis_only">Jarvis 전용</string>
     <string name="backup_encrypted">암호화됨</string>
     <string name="backup_include_keys">키 및 계정 포함</string>
     <string name="backup_keys_warn_title">키 및 계정을 포함할까요?</string>

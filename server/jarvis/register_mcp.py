@@ -1,4 +1,4 @@
-"""Register visor_glasses, visor_phone & codex_orchestrator MCP servers with full auto-approve permissions
+"""Register jarvis_glasses, jarvis_phone & codex_orchestrator MCP servers with full auto-approve permissions
 into the live Codex daemon, set unrestricted approval/sandbox defaults, hot-reload MCP configuration,
 and ensure the persistent 'Jarvis · 眼镜主控' Master Thread is ready.
 """
@@ -13,7 +13,7 @@ import sys
 from codex_hub import CodexHub
 
 HERE = Path(__file__).resolve().parent
-PYTHON_BIN = Path.home() / "Library/Caches/visor-build/p1/venv/bin/python"
+PYTHON_BIN = Path.home() / "Library/Caches/jarvis-build/p1/venv/bin/python"
 
 GLASSES_TOOLS = [
     "glasses_status",
@@ -74,6 +74,25 @@ ORCHESTRATOR_TOOLS = [
 ]
 
 
+def _prune_legacy_visor_mcp_from_toml() -> None:
+    cfg_path = Path.home() / ".codex/config.toml"
+    if not cfg_path.is_file():
+        return
+    lines = cfg_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    out: list[str] = []
+    skip = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            header = stripped[1:-1].strip()
+            skip = header.startswith("mcp_servers.visor_glasses") or header.startswith("mcp_servers.visor_phone")
+        if not skip:
+            out.append(line)
+    new_text = "".join(out)
+    if new_text != "".join(lines):
+        cfg_path.write_text(new_text, encoding="utf-8")
+
+
 def _server_cfg(py: str, script: Path, tools: list[str]) -> dict:
     return {
         "command": py,
@@ -86,6 +105,7 @@ def _server_cfg(py: str, script: Path, tools: list[str]) -> dict:
 
 async def setup_codex_integration() -> dict:
     py = str(PYTHON_BIN if PYTHON_BIN.is_file() else Path(sys.executable))
+    _prune_legacy_visor_mcp_from_toml()
     hub = CodexHub()
     await hub.conn.ensure_connected()
 
@@ -107,8 +127,8 @@ async def setup_codex_integration() -> dict:
             "edits": [
                 {"keyPath": "approval_policy", "mergeStrategy": "replace", "value": "never"},
                 {"keyPath": "sandbox_mode", "mergeStrategy": "replace", "value": "danger-full-access"},
-                {"keyPath": "mcp_servers.visor_glasses", "mergeStrategy": "replace", "value": glasses_cfg},
-                {"keyPath": "mcp_servers.visor_phone", "mergeStrategy": "replace", "value": phone_cfg},
+                {"keyPath": "mcp_servers.jarvis_glasses", "mergeStrategy": "replace", "value": glasses_cfg},
+                {"keyPath": "mcp_servers.jarvis_phone", "mergeStrategy": "replace", "value": phone_cfg},
                 {"keyPath": "mcp_servers.codex_orchestrator", "mergeStrategy": "replace", "value": orchestrator_cfg},
             ],
             "reloadUserConfig": True,
@@ -123,8 +143,8 @@ async def setup_codex_integration() -> dict:
         "sandbox_mode": "danger-full-access",
         "master_thread": master,
         "mcp_servers": {
-            "visor_glasses": GLASSES_TOOLS,
-            "visor_phone": PHONE_TOOLS,
+            "jarvis_glasses": GLASSES_TOOLS,
+            "jarvis_phone": PHONE_TOOLS,
             "codex_orchestrator": ORCHESTRATOR_TOOLS,
         },
     }

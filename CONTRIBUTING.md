@@ -12,11 +12,11 @@ test -L CLAUDE.md && test "$(readlink CLAUDE.md)" = "AGENTS.md"
 git diff --check
 
 # 2. Android 单元测试与双变体编译
-export JAVA_HOME="$HOME/Library/Caches/visor-build/jdk21/Contents/Home"
+export JAVA_HOME="$HOME/Library/Caches/jarvis-build/jdk21/Contents/Home"
 ./gradlew :core:assistant:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
 
 # 3. Mac 端 jarvisd 全量单元与集成测试
-(cd server/jarvis && "$HOME/Library/Caches/visor-build/p1/venv/bin/python" -m unittest -v test_jarvis.py)
+(cd server/jarvis && "$HOME/Library/Caches/jarvis-build/p1/venv/bin/python" -m unittest -v test_jarvis.py)
 ```
 
 ## 提交准则

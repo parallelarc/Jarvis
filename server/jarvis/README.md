@@ -27,8 +27,8 @@
 | `neural_voice.py` | 在线流式高拟真神经语音（`晓晓 / 晓伊 / 云希 / 云健`）：常驻纯 IPv4 `TCPConnector` 连接池、直连优先与失效代理自动熔断、`speech.config + ssml` 原子连发、响度母带软限幅 |
 | `qwen_voice.py` | Apple Silicon 本机离线 `Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit`（`0.34s` 低延迟流式步长，断网自动无缝接管） |
 | `codex_hub.py` | 通过 `ws+unix://` 直连 `~/.codex/app-server-control/app-server-control.sock`，管理 `Jarvis · 眼镜主控` 会话、历史读取、热注入图片（`steer`）与跨会话调度 |
-| `mcp_glasses.py` | `visor_glasses` 常驻 MCP 服务（27 项眼镜感知、相机、多页 HUD、导航、计时器与虚拟手环工具） |
-| `mcp_phone.py` | `visor_phone` 常驻 MCP 服务（14 项随身手机 GPS、天气、日历、媒体、通知快捷回复、电话与短信工具） |
+| `mcp_glasses.py` | `jarvis_glasses` 常驻 MCP 服务（27 项眼镜感知、相机、多页 HUD、导航、计时器与虚拟手环工具） |
+| `mcp_phone.py` | `jarvis_phone` 常驻 MCP 服务（14 项随身手机 GPS、天气、日历、媒体、通知快捷回复、电话与短信工具） |
 | `mcp_orchestrator.py` | `codex_orchestrator` 常驻 MCP 服务（5 项全电脑 Codex 会话列表、检查、派发/热注入、新建与中止工具） |
 | `register_mcp.py` | 将三大 MCP 服务与免审批策略写入本机 Codex 守护进程并热重载 |
 | `test_jarvis.py` | 覆盖语音分段、唤醒零死麦窗、高清图门禁、多句合并 TTS、多页语音同步 HUD、全双工反回声打断与三大 MCP 的完整单测与集成测试套件 |
@@ -38,5 +38,5 @@
 ## 3. 运行测试套件
 
 ```sh
-"$HOME/Library/Caches/visor-build/p1/venv/bin/python" -m unittest -v test_jarvis.py
+"$HOME/Library/Caches/jarvis-build/p1/venv/bin/python" -m unittest -v test_jarvis.py
 ```

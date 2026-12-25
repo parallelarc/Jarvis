@@ -841,7 +841,7 @@
         <item quantity="one">%1$d impostazione degli occhiali non ripristinata</item>
         <item quantity="other">%1$d impostazioni degli occhiali non ripristinate</item>
     </plurals>
-    <string name="backup_visor_only">Solo Jarvis</string>
+    <string name="backup_jarvis_only">Solo Jarvis</string>
     <string name="backup_encrypted">Crittografato</string>
     <string name="backup_include_keys">Includi chiavi e account</string>
     <string name="backup_keys_warn_title">Includere chiavi e account?</string>

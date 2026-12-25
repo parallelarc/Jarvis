@@ -65,7 +65,7 @@
 
 通过 `register_mcp.py` 以 `approval_mode = "approve"` 热注册进本机 Codex 守护进程：
 
-### 4.1 `visor_glasses`（眼镜全栈感知与控制 · 27 项）
+### 4.1 `jarvis_glasses`（眼镜全栈感知与控制 · 27 项）
 
 | 类别 | 工具名 | 功能说明 |
 | --- | --- | --- |
@@ -89,7 +89,7 @@
 | **虚拟肌电手环** | `glasses_band_status` / `glasses_band_gesture` | 查看虚拟手环状态，注入唤醒/确认/返回/上下左右滑/应用抽屉手势 |
 | | `glasses_band_open_camera` / `glasses_band_take_photo` | 通过手环通道唤起取景或触发异步抓拍 |
 
-### 4.2 `visor_phone`（随身 Android 手机感知与动作 · 14 项）
+### 4.2 `jarvis_phone`（随身 Android 手机感知与动作 · 14 项）
 
 - **状态与定位**：`phone_status`（手机电量/网络/响铃模式/IP）、`phone_location`（实时 GPS 经纬度与街道地址）、`phone_weather`（当地或指定城市天气并推镜片卡片）、`phone_calendar`（读取系统日历日程）
 - **媒体控制**：`phone_now_playing`（当前播放曲目）、`phone_media_control`（暂停/继续/切歌）、`phone_media_play`（搜索播放音乐）

@@ -811,7 +811,7 @@
     <plurals name="backup_settings_not_restored">
         <item quantity="other">%1$d cài đặt của kính chưa được khôi phục</item>
     </plurals>
-    <string name="backup_visor_only">Chỉ Jarvis</string>
+    <string name="backup_jarvis_only">Chỉ Jarvis</string>
     <string name="backup_encrypted">Đã mã hóa</string>
     <string name="backup_include_keys">Bao gồm khóa và tài khoản</string>
     <string name="backup_keys_warn_title">Bao gồm khóa và tài khoản?</string>

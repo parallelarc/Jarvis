@@ -3,10 +3,10 @@
     <string name="pair_refresh_hint">Choose a recent encrypted backup for the selected glasses. Keep all settings and accounts.</string>
     <string name="pair_confirm">Replace the pairing key for the selected glasses and reconnect. Other devices, accounts and settings stay unchanged.</string>
     <string name="pair_connect">Update and connect</string>
-    <string name="pair_file_required">Select an encrypted Visor backup that includes the keys for your current pair.</string>
+    <string name="pair_file_required">Select an encrypted Jarvis backup that includes the keys for your current pair.</string>
     <string name="pair_mismatch">No valid pairing for these glasses in this backup. Check the selected glasses and the date of the backup.</string>
     <string name="pair_updated">Pairing updated. Waiting for the glasses.</string>
     <string name="pair_connected">Pairing updated. Glasses connected.</string>
     <string name="pair_config_title">This build needs a pairing backup</string>
-    <string name="pair_config_message">Meta setup is missing from this build. Pair in Visor, export an encrypted backup with keys, then stop Visor. To reconnect a known pair here, choose Update glasses pairing only.</string>
+    <string name="pair_config_message">Meta setup is missing from this build. Pair in Jarvis, export an encrypted backup with keys, then stop Jarvis. To reconnect a known pair here, choose Update glasses pairing only.</string>
 </resources>

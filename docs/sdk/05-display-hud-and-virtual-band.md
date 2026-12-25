@@ -40,7 +40,7 @@
 
 ## 2. Display 内置系统应用 MCP 工具（`svc15`）
 
-Meta Ray-Ban Display 固件在 `svc15` 上暴露了一组原生系统工具，可通过 `assistant.callDisplayTool(name, args)`（或 Mac 侧 `visor_glasses` MCP）直接调用：
+Meta Ray-Ban Display 固件在 `svc15` 上暴露了一组原生系统工具，可通过 `assistant.callDisplayTool(name, args)`（或 Mac 侧 `jarvis_glasses` MCP）直接调用：
 
 - `navigateTo` / `stopNavigation`：在镜片上启动/结束原生逐向步行、骑行或驾车实景导航（传入经纬度、目的地名与出行方式）；
 - `openMap`：在镜片地图中搜索地点；

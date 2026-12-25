@@ -21,9 +21,9 @@
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-    <!-- So the phone's speech recogniser hears the glasses with Visor in the background (phone languages). -->
+    <!-- So the phone's speech recogniser hears the glasses with Jarvis in the background (phone languages). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
-    <!-- The companion device's presence wakes Visor from the background, as the Meta app's does. -->
+    <!-- The companion device's presence wakes Jarvis from the background, as the Meta app's does. -->
     <uses-permission android:name="android.permission.REQUEST_COMPANION_RUN_IN_BACKGROUND" />
     <uses-permission android:name="android.permission.REQUEST_COMPANION_USE_DATA_IN_BACKGROUND" />
     <uses-permission android:name="android.permission.REQUEST_COMPANION_START_FOREGROUND_SERVICES_FROM_BACKGROUND" />
@@ -86,14 +86,14 @@
     </queries>
 
     <application
-        android:name=".VisorApp"
+        android:name=".JarvisApp"
         android:allowBackup="false"
         android:localeConfig="@xml/locales_config"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Visor"
+        android:theme="@style/Theme.Jarvis"
         android:usesCleartextTraffic="true">
 
         <activity
@@ -140,11 +140,11 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar">
             <intent-filter>
-                <action android:name="com.macedonga.visor.action.TAKE_PHOTO" />
-                <action android:name="com.macedonga.visor.action.START_VIDEO" />
-                <action android:name="com.macedonga.visor.action.STOP_VIDEO" />
-                <action android:name="com.macedonga.visor.action.TOGGLE_VIDEO" />
-                <action android:name="com.macedonga.visor.action.IMPORT_MEDIA" />
+                <action android:name="com.parallelarc.jarvis.action.TAKE_PHOTO" />
+                <action android:name="com.parallelarc.jarvis.action.START_VIDEO" />
+                <action android:name="com.parallelarc.jarvis.action.STOP_VIDEO" />
+                <action android:name="com.parallelarc.jarvis.action.TOGGLE_VIDEO" />
+                <action android:name="com.parallelarc.jarvis.action.IMPORT_MEDIA" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
@@ -154,15 +154,15 @@
             android:enabled="false"
             android:exported="true">
             <intent-filter>
-                <action android:name="com.macedonga.visor.action.TAKE_PHOTO" />
-                <action android:name="com.macedonga.visor.action.START_VIDEO" />
-                <action android:name="com.macedonga.visor.action.STOP_VIDEO" />
-                <action android:name="com.macedonga.visor.action.TOGGLE_VIDEO" />
-                <action android:name="com.macedonga.visor.action.IMPORT_MEDIA" />
+                <action android:name="com.parallelarc.jarvis.action.TAKE_PHOTO" />
+                <action android:name="com.parallelarc.jarvis.action.START_VIDEO" />
+                <action android:name="com.parallelarc.jarvis.action.STOP_VIDEO" />
+                <action android:name="com.parallelarc.jarvis.action.TOGGLE_VIDEO" />
+                <action android:name="com.parallelarc.jarvis.action.IMPORT_MEDIA" />
             </intent-filter>
         </receiver>
 
-        <!-- The VDK, the Visor Development Kit: apps bind this, and get what the person grants them. -->
+        <!-- The VDK, the Jarvis Development Kit: apps bind this, and get what the person grants them. -->
         <service
             android:name=".outside.KitService"
             android:exported="true">
@@ -196,7 +196,7 @@
             android:enabled="false"
             android:exported="true">
             <intent-filter>
-                <action android:name="com.macedonga.visor.action.LIVE_FRAMES" />
+                <action android:name="com.parallelarc.jarvis.action.LIVE_FRAMES" />
             </intent-filter>
         </service>
 
@@ -260,7 +260,7 @@
         <service
             android:name=".outside.GlassesTile"
             android:exported="true"
-            android:icon="@drawable/ic_stat_visor"
+            android:icon="@drawable/ic_stat_jarvis"
             android:label="@string/app_name"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

@@ -879,7 +879,7 @@
         <item quantity="many">Не восстановлено %1$d настроек очков</item>
         <item quantity="other">Не восстановлено %1$d настройки очков</item>
     </plurals>
-    <string name="backup_visor_only">Только Jarvis</string>
+    <string name="backup_jarvis_only">Только Jarvis</string>
     <string name="backup_encrypted">Зашифровано</string>
     <string name="backup_include_keys">Включить ключи и аккаунты</string>
     <string name="backup_keys_warn_title">Включить ключи и аккаунты?</string>

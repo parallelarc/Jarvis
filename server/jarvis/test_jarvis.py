@@ -648,7 +648,7 @@ class JarvisHubTests(unittest.TestCase):
         clause = "我已经看清你眼前的画面了，而且光线非常清晰，"
         self.assertEqual(phrase_boundary(clause, first_chunk=False), 0)
         self.assertEqual(phrase_boundary(clause, first_chunk=True), len(clause))
-        self.assertEqual(clean_for_tts("请查看 `/Users/rjv/Projects/personal/visor/server/jarvis/jarvisd.py`"), "请查看 jarvisd.py")
+        self.assertEqual(clean_for_tts("请查看 `/Users/rjv/Projects/personal/jarvis/server/jarvis/jarvisd.py`"), "请查看 jarvisd.py")
 
         # 2. Loudness mastering lifts quiet -34 dBFS signals into crisp open-ear glasses range without clipping
         t = np.linspace(0, 0.5, 12_000, dtype=np.float32)

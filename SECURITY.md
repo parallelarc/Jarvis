@@ -4,7 +4,7 @@
 
 ## 1. 严禁入库的本机机密材料
 
-- **认证与签名材料**：`secrets/jarvis.token`、`~/.android/visor-lab/lab.p12`、`lab.pass`、眼镜配对加密备份、Meta 账号令牌、本机 Codex 登录凭据及任何第三方 API 密钥必须严格保留在本机，绝不可写入源码、日志或 Git 历史。
+- **认证与签名材料**：`secrets/jarvis.token`、`~/.android/jarvis-lab/lab.p12`、`lab.pass`、眼镜配对加密备份、Meta 账号令牌、本机 Codex 登录凭据及任何第三方 API 密钥必须严格保留在本机，绝不可写入源码、日志或 Git 历史。
 - **构建与运行产物**：个人编译的 APK（可能包含局域网种子地址与令牌）、Debug `files/wire.log` 原始报文日志、临时照片缓存（`/tmp/jarvis-photos`）与语音缓存严禁分发或提交。
 
 ## 2. 语音与视觉数据流向说明

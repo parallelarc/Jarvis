@@ -11,7 +11,7 @@
 | 板块 | 已就绪基线能力 |
 | --- | --- |
 | **Mac 单端口中枢与主控直连** | `jarvisd`（`:18768`）统一承载 Android 持久 WebSocket（`/ws/bridge`）、手机对话流 REST 与 Apple Watch 接口；通过 `ws+unix://` 直连本机共享 Codex 守护进程会话 `Jarvis · 眼镜主控` |
-| **三大常驻 MCP 工具矩阵（46 项）** | `visor_glasses`（27 项）、`visor_phone`（14 项）、`codex_orchestrator`（5 项）全自动免审批热注册，统一接管眼镜硬件、随身手机与本机多项目 Codex 会话 |
+| **三大常驻 MCP 工具矩阵（46 项）** | `jarvis_glasses`（27 项）、`jarvis_phone`（14 项）、`codex_orchestrator`（5 项）全自动免审批热注册，统一接管眼镜硬件、随身手机与本机多项目 Codex 会话 |
 | **离线唤醒、连续收音与零间隔 TTS** | 高通唤醒 DSP 常开监听 `Hi Jarvis` + `0ms` 秒关原生浮层 + 首帧真实 PCM 门禁；`60s` 自动无缝续流收音；常驻纯 IPv4 流式神经语音（首句秒出 + 多句合并预取，句间 `0ms` 停顿）+ 本机 `8-bit MLX Qwen3-TTS` 离线兜底 |
 | **零界面 12.2MP 快门与光波导多页 HUD** | `ROBUSTA` 12.2MP 原生快门 + `svc10 addWifi/dropWifi` 会话内并发 5GHz Wi-Fi Direct（`0.45s` 无感回传高清图）；`600×600` 视窗 30 列×6 行避头排版，按真实蓝牙音频时间轴自动同步翻页并支持语音/手机/手环控页 |
 | **虚拟肌电手环、极夜黑 UI 与 SDK 治理** | 子流 1 软件模拟 Neural Band（`svc52822`）；极夜黑 + 电光青三栏客户端（`Live AI` 折叠归档）；`docs/sdk/` 全中文 9 篇协议标准手册与 `AGENTS.md`（软链 `CLAUDE.md`）单一事实源规范 |

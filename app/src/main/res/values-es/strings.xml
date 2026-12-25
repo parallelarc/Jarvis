@@ -828,7 +828,7 @@
         <item quantity="one">%1$d ajuste de las gafas no restaurado</item>
         <item quantity="other">%1$d ajustes de las gafas no restaurados</item>
     </plurals>
-    <string name="backup_visor_only">Solo Jarvis</string>
+    <string name="backup_jarvis_only">Solo Jarvis</string>
     <string name="backup_restore_title">¿Restaurar la copia de seguridad de %1$s?</string>
     <string name="backup_restore_text">Los ajustes de Jarvis y %1$d de las gafas.</string>
     <string name="backup_restore_away">Solo los ajustes de Jarvis. Conecta las gafas y vuelve a restaurar para sus %1$d.</string>
