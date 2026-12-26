@@ -32,6 +32,7 @@ import com.parallelarc.jarvis.core.connection.CAMERA_PREVIEW_PHOTO_STARTED
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.GlassesLink
 import com.parallelarc.jarvis.core.connection.PrompterLook
+import com.parallelarc.jarvis.core.connection.PrompterPhase
 import com.parallelarc.jarvis.core.connection.Shutter
 import com.parallelarc.jarvis.core.connection.Teleprompter
 import com.parallelarc.jarvis.core.connection.VideoKind
@@ -749,6 +750,7 @@ class JarvisBridge @Inject constructor(
             if (assistantStore.config.value.enabled) assistantStore.update { it.copy(enabled = false) }
             if (next.handsFreeWake) ensureGlassesWakeArmed(force = next.disableNativeHeyMeta != prevDisableMeta)
         }
+        if (!next.hudEnabled || reconnectNeeded) lensImage.dismiss()
         if (!next.hudEnabled) teleprompter.close()
         if (reconnectNeeded) {
             pendingVoiceUpload = null
@@ -1161,6 +1163,7 @@ class JarvisBridge @Inject constructor(
                 closed.await()
             } finally {
                 if (socket === ws) {
+                    lensImage.dismiss()
                     socket = null
                     if (_state.value.phase == JarvisPhase.SPEAKING) stopPresentation(_state.value.turnId, notify = false)
                 }
@@ -1317,6 +1320,7 @@ class JarvisBridge @Inject constructor(
                     stopPresentation(turnId)
                     return
                 }
+                lensImage.dismiss()
                 if (msg.optString("mode") == "phone") {
                     // The Mac sends text clauses. XiaoAi synthesizes them locally.
                     startPhoneSpeech(turnId, msg)
@@ -1355,6 +1359,7 @@ class JarvisBridge @Inject constructor(
                 val action = msg.optString("pageAction")
                 val cursor = action.isNotEmpty() && action != "show"
                 val manual = cursor && action != "refresh" && msg.optBoolean("manual", true)
+                if (action == "refresh" && lensImage.active) return
                 if (cursor && target.isNotBlank() && localHudTurnId.isNotBlank() && target != localHudTurnId) return
                 if (!manual && localHudManualOverride && lastManualStop != null) return
                 if (action.isEmpty() && target.isNotEmpty() && !presentation.allows(target)) return
@@ -1743,8 +1748,8 @@ class JarvisBridge @Inject constructor(
         cancelScheduledFollowUp()
         stopLocalMic()
         stopLocalSpeaker()
+        lensImage.dismiss()
         if (!isFollowUp) {
-            lensImage.dismiss()
             localHudManualOverride = false
             lastManualStop = null
         }
@@ -3658,45 +3663,67 @@ class JarvisBridge @Inject constructor(
         }
     }
 
+    private suspend fun showLensImage(ws: WebSocket, requestId: String, msg: JSONObject, isDisplay: Boolean) {
+        val turn = _state.value.turnId
+        fun blocked(): String? {
+            val state = _state.value
+            if (socket !== ws || state.turnId != turn) return "IMAGE_CANCELLED"
+            val band = virtualBand.state.value
+            return imageBlock(
+                isDisplay && hasGlasses() && connection.state.value.device?.mount == "DON" && _config.value.hudEnabled,
+                lastManualStop != null && localHudManualOverride, state.phase, band.ready && band.gesturesSubscribed,
+            )
+        }
+        val hint = "Jarvis · 正在打开图片…"
+        lensImage.show(
+            decode = { LensPhoto.decode(msg.optString("imageBase64")) },
+            guard = ::blocked,
+            openPanel = { photo ->
+                // Wake the screen without touching the conversation deck, microphone or playback clocks.
+                teleprompter.show(hint, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
+                delay(2_000L)
+                blocked()?.let { throw ImageFailure(it) }
+                val hud = teleprompter.state.value
+                if (hud.shown != hint || hud.refusal != null) throw ImageFailure("DISPLAY_UNAVAILABLE")
+                teleprompter.close()
+                // The home screen can fetch the full image before opening Briefing. Do not
+                // mistake that prefetch for foreground focus or swipe a closing prompter.
+                withTimeoutOrNull(1_800L) {
+                    teleprompter.state.first { it.phase != PrompterPhase.CLOSING }
+                } ?: throw ImageFailure("DISPLAY_CLOSE_TIMEOUT")
+                delay(300L)
+                blocked()?.let { throw ImageFailure(it) }
+                if (lensImage.current !== photo || teleprompter.state.value.phase != PrompterPhase.IDLE) {
+                    throw ImageFailure("IMAGE_CANCELLED")
+                }
+                // triggerVirtualGesture also pages the conversation. Only send the display gesture here.
+                if (virtualBand.sendGesture(VirtualGesture.SCROLL_UP).isFailure)
+                    throw ImageFailure("DISPLAY_CONTROL_UNAVAILABLE")
+            },
+            reply = { sendRpcResult(ws, requestId, it) },
+            restore = {
+                if (blocked() == null) {
+                    val state = _state.value
+                    val pages = localHudPages
+                    val text = if (pages.isNotEmpty()) formatLocalHudPage(pages, state.hudPageIndex) else remotePage
+                    when {
+                        state.hudActive && text != null -> showHudText(text)
+                        state.phase == JarvisPhase.THINKING -> showHudText("◐ Jarvis 思考中…")
+                        teleprompter.state.value.shown == hint -> teleprompter.close()
+                    }
+                }
+            },
+        )
+    }
+
     private suspend fun handleGlassesControl(ws: WebSocket, requestId: String, msg: JSONObject) {
         val action = msg.optString("action")
         val audio = context.getSystemService(AudioManager::class.java)
         val isDisplay = isDisplayBuild(connection.state.value.info?.build) ||
             connection.state.value.info?.model.equals("greatwhite", ignoreCase = true)
+        if (action == "show_image") return showLensImage(ws, requestId, msg, isDisplay)
         try {
             when (action) {
-                "show_image" -> {
-                    val blocked = when {
-                        !isDisplay || !_config.value.hudEnabled -> "DISPLAY_UNAVAILABLE"
-                        lastManualStop != null && localHudManualOverride -> "MANUAL_READING"
-                        lensImage.active -> "IMAGE_BUSY"
-                        else -> null
-                    }
-                    if (blocked != null) {
-                        sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", blocked))
-                        return
-                    }
-                    var hint = false
-                    imageRequest({ sendRpcResult(ws, requestId, it) }) { submitted ->
-                        lensImage.show(msg.getString("imageBase64"), onSetup = { asking ->
-                            if (hasGlasses() && _config.value.hudEnabled && !localHudManualOverride) {
-                                val text = if (asking) "首次显示图片\n请在手机上确认" else "正在设置图片显示…"
-                                teleprompter.show(text, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
-                                hint = true
-                            }
-                        }, submitted = {
-                            submitted()
-                            if (!localHudManualOverride) teleprompter.close()
-                        }, restore = {
-                            val state = _state.value
-                            if (hasGlasses() && _config.value.hudEnabled) {
-                                val pages = localHudPages
-                                val text = if (pages.isNotEmpty()) formatLocalHudPage(pages, state.hudPageIndex) else remotePage
-                                if (state.hudActive && text != null) showHudText(text) else if (hint) teleprompter.close()
-                            }
-                        })
-                    }
-                }
                 "runtime_status" -> {
                     val recording = shutter.recording.first()
                     val observed = openingContext("status")
@@ -3708,7 +3735,13 @@ class JarvisBridge @Inject constructor(
                         .put("cameraTransferBusy", assetTransfer.busy)
                         .put("importing", media.importing.value)
                         .put("displaySupported", isDisplay)
-                        .put("imageSetup", lensImage.setupStatus())
+                        .put("imageSetup", "briefing")
+                        .put("imageActive", lensImage.active)
+                        .put("imageDelivery", lensImage.current?.let { photo ->
+                            JSONObject().put("cardRequests", photo.cardRequests.get())
+                                .put("matchingHashes", photo.matchingHashes.get())
+                                .put("transferred", photo.transferred.isCompleted)
+                        })
                         .put("interaction", JSONObject(observed))
                     sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("runtime", runtime))
                 }

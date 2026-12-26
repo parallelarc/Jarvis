@@ -10,6 +10,8 @@ import com.parallelarc.jarvis.core.protocol.Wire
 import com.parallelarc.jarvis.core.session.DataXConnection
 import com.parallelarc.jarvis.core.session.DataXMessage
 import com.parallelarc.jarvis.core.session.Responder
+import com.parallelarc.jarvis.jarvis.LENS_BASE
+import com.parallelarc.jarvis.jarvis.LensImage
 import com.parallelarc.jarvis.log.EventLog
 import com.parallelarc.jarvis.log.responderScope
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -48,6 +50,7 @@ class DataFetcher @Inject constructor(
     @ApplicationContext private val context: Context,
     private val log: EventLog,
     private val requests: RequestLog,
+    private val lens: LensImage,
 ) : Responder {
     private val scope = responderScope(log, "Fetch")
     private val running = ConcurrentHashMap<Int, Job>()
@@ -113,6 +116,28 @@ class DataFetcher @Inject constructor(
         }
         if (target.url != q.url) requests.rename(id, target.url)
         val chunk = (if (q.chunkSize > 0) q.chunkSize else DEFAULT_CHUNK).coerceAtMost(MAX_CHUNK)
+        if (target.url.startsWith(LENS_BASE)) {
+            val photo = lens.lookup(q.url) ?: return refuse("image expired")
+            try {
+                val fitted = q.scale?.let { scaled(photo.bytes, it) } ?: photo.bytes
+                val bytes = if (q.compress) ByteArrayOutputStream().also { out ->
+                    DeflaterOutputStream(out).use { it.write(fitted) }
+                }.toByteArray() else fitted
+                for (at in bytes.indices step chunk) {
+                    if (lens.current !== photo) return refuse("image expired")
+                    send(mux, reply, bytes.copyOfRange(at, minOf(bytes.size, at + chunk)), bytes.size.toLong(), q.compress)
+                }
+                mux.sendStatus(reply, OK)
+                photo.transferred.complete(Unit)
+                requests.finish(id, "local image", failed = false, bytes = bytes.size.toLong())
+            } catch (error: CancellationException) {
+                requests.finish(id, "cancelled", failed = false)
+                throw error
+            } catch (_: Exception) {
+                refuse("image transfer failed")
+            }
+            return
+        }
         val c = runCatching { open(target) }.getOrElse {
             log.add("Fetch: ${host(target.url)} failed: ${it.message}")
             return refuse("failed: ${it.message}")
