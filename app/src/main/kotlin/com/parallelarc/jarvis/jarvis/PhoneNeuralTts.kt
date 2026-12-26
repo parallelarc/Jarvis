@@ -131,15 +131,6 @@ internal object PhoneVoiceCatalog {
         ALL.firstOrNull { it.edgeVoice.equals(raw, ignoreCase = true) }?.let { return it }
         return BY_ID.getValue(DEFAULT_VOICE_ID)
     }
-
-    fun options(): List<JarvisVoiceOption> = ALL.map {
-        JarvisVoiceOption(
-            id = it.id,
-            label = it.label,
-            shortLabel = it.shortLabel,
-            gender = it.gender,
-        )
-    }
 }
 
 /**

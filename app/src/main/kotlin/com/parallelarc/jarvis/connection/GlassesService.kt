@@ -47,7 +47,6 @@ import com.parallelarc.jarvis.features.Features
 import com.parallelarc.jarvis.features.keepFocusOnWear
 import com.parallelarc.jarvis.jarvis.JarvisBridge
 import com.parallelarc.jarvis.jarvis.JarvisPhase
-import com.parallelarc.jarvis.jarvis.JarvisState
 import com.parallelarc.jarvis.language.keepAssistantConfig
 import com.parallelarc.jarvis.log.EventLog
 import com.parallelarc.jarvis.notify.PhoneContacts
@@ -174,15 +173,6 @@ class GlassesService : Service() {
             live.stop()
             return START_STICKY
         }
-        if (intent?.action == ACTION_JARVIS_TOGGLE) {
-            jarvis.requestToggle()
-            return START_STICKY
-        }
-        if (intent?.action == ACTION_JARVIS_CANCEL) {
-            jarvis.requestCancel()
-            return START_STICKY
-        }
-
         // Without Bluetooth there is no link to hold.
         if (!bluetoothAllowed(this)) {
             stopSelf()
@@ -351,12 +341,6 @@ class GlassesService : Service() {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
-        val togglePi = PendingIntent.getService(
-            this, 11, Intent(this, GlassesService::class.java).setAction(ACTION_JARVIS_TOGGLE), PendingIntent.FLAG_IMMUTABLE,
-        )
-        val cancelPi = PendingIntent.getService(
-            this, 12, Intent(this, GlassesService::class.java).setAction(ACTION_JARVIS_CANCEL), PendingIntent.FLAG_IMMUTABLE,
-        )
         val title = when (now.phase) {
             JarvisPhase.STARTING -> "Jarvis · 正在开启麦克风"
             JarvisPhase.RECORDING -> "Jarvis · 正在听眼镜收音"
@@ -366,24 +350,13 @@ class GlassesService : Service() {
         }
         val builder = Notification.Builder(this, LIVE_CHANNEL_ID)
             .setContentTitle(title)
-            .setContentText("锁屏可继续进行，可直接在通知栏操作")
+            .setContentText("通过眼镜与 Codex 对话")
             .setSmallIcon(R.drawable.ic_stat_jarvis)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_STATUS)
             .setContentIntent(open)
         if (now.phase == JarvisPhase.RECORDING && now.sinceWallMs > 0L) {
             builder.setWhen(now.sinceWallMs).setShowWhen(true).setUsesChronometer(true)
-        }
-        when (now.phase) {
-            JarvisPhase.STARTING, JarvisPhase.RECORDING -> {
-                builder.addAction(Notification.Action.Builder(null, "停止并发送", togglePi).build())
-                builder.addAction(Notification.Action.Builder(null, "取消", cancelPi).build())
-            }
-            JarvisPhase.THINKING, JarvisPhase.SPEAKING -> {
-                builder.addAction(Notification.Action.Builder(null, "打断并重说", togglePi).build())
-                builder.addAction(Notification.Action.Builder(null, "停止", cancelPi).build())
-            }
-            JarvisPhase.IDLE -> Unit
         }
         return builder.build()
     }
@@ -487,8 +460,6 @@ class GlassesService : Service() {
         const val LIVE_CHANNEL_ID = "live"
         const val NOTIFICATION_ID = 1
         const val ACTION_STOP_LIVE = "com.parallelarc.jarvis.action.STOP_LIVE"
-        const val ACTION_JARVIS_TOGGLE = "com.parallelarc.jarvis.action.JARVIS_TOGGLE"
-        const val ACTION_JARVIS_CANCEL = "com.parallelarc.jarvis.action.JARVIS_CANCEL"
         const val ACTION_RECONNECT = "com.parallelarc.jarvis.action.RECONNECT"
         const val ACTION_RELOAD = "com.parallelarc.jarvis.action.RELOAD"
         /** Only takes the foreground service's microphone type, now that Jarvis is in front. */
