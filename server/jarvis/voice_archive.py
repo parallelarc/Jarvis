@@ -1,6 +1,7 @@
 """Durable original recordings and their derived text, keyed by the bridge turn."""
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,29 @@ import wave
 import numpy as np
 
 _AUDIO_NAME = re.compile(r"utt_[a-zA-Z0-9_-]+\.(wav|m4a)")
+
+
+def voice_context(raw: object) -> str:
+    """Keep only bounded device observations. Page text is quoted data, never an instruction."""
+    if not isinstance(raw, dict):
+        return ""
+    fields = {}
+    for name in ("input", "timeZone", "previousTurn", "phase", "mount", "hinge", "interruptedBy", "pageText"):
+        value = raw.get(name)
+        if isinstance(value, str) and value:
+            fields[name] = value[:1024 if name == "pageText" else 80]
+    for name in ("manualReading", "playbackComplete", "connected", "followUpEnabled", "bargeEnabled", "hudEnabled"):
+        if type(raw.get(name)) is bool:
+            fields[name] = raw[name]
+    for name in ("playedChar", "page", "pages", "sinceLastSpeechMs"):
+        if type(raw.get(name)) is int and 0 <= raw[name] < 10**13:
+            fields[name] = raw[name]
+    start, end = raw.get("speechStartMs"), raw.get("speechEndMs")
+    if type(start) is int and type(end) is int and 0 < start <= end < 10**13 and end - start <= 600_000:
+        fields.update(speechStartMs=start, speechEndMs=end)
+    if not fields:
+        return ""
+    return json.dumps(fields, ensure_ascii=False, separators=(",", ":")).replace("]", r"\u005d")
 
 
 class VoiceArchive:

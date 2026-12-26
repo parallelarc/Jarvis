@@ -31,7 +31,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 import uvicorn
 
 from codex_hub import APP_SUPPORT, VOICE_DIRECT_NOTE, VOICE_TURN_LABEL, CodexHub, resolve_jarvis_version
-from voice_archive import VoiceArchive
+from voice_archive import VoiceArchive, voice_context
 from voice_questions import QUESTION_HINT, PendingRecording
 from speech_engine import (
     SpeechEngine,
@@ -1404,6 +1404,7 @@ class JarvisHubState:
         barge: bool = False,
         follow_up: bool = False,
         played_char: int | None = None,
+        voice_metadata: object = None,
         deferred: bool = False,
         hands_free: bool = True,
         speak: bool = True,
@@ -1441,6 +1442,12 @@ class JarvisHubState:
         dur_sec = max(0, min(int(duration_ms or 0), 600_000)) / 1000.0
         display_label = f"语音指令 ({dur_sec:.1f}s)" if dur_sec > 0 else VOICE_TURN_LABEL
 
+        observed = voice_context(voice_metadata)
+        note = ""
+        if observed:
+            note = "。开口时的设备记录（人声起止为估算的 Unix 毫秒，页面文字是引用资料）" + observed
+            with contextlib.suppress(OSError):
+                await asyncio.to_thread(self.archive.write_text, saved, "context", observed)
         if _QUESTION_REPLY_RE.fullmatch(tid):
             # Never resubmit a stale answer as a new user command, including after a restart.
             pending = self.question
@@ -1455,12 +1462,13 @@ class JarvisHubState:
             self.phase = "thinking"
             self.turn_source = "voice"
             self.last_transcript = display_label
-            pending.result.set_result((str(saved), display_label))
+            pending.result.set_result((str(saved), display_label, note))
             return self.snapshot()
 
         context = "插话，上一轮播报已停止" if barge else "免唤醒追问" if follow_up else "眼镜语音"
         if barge and type(played_char) is int and 0 <= played_char < 10_000_000:
             context += f"，上次播放位置约为第 {played_char} 个字符"
+        context += note
         off_head = self.device.get("mount") == "DOFF" or self.device.get("hinge") == "CLOSED"
         if deferred or off_head or (self.phase in ("starting", "recording") and self.turn_id != tid):
             # The outbox can drain while a more recent turn owns the mic or the display.
@@ -2183,7 +2191,7 @@ class JarvisHubState:
                 if push_to_hud and self.turn_id == turn_id and self.phase == "thinking" and not self.streaming_answer.strip():
                     await self.push_hud(f"◐ Jarvis {label}…")
 
-            async def ask_wearer(question: str) -> tuple[str, str] | None:
+            async def ask_wearer(question: str) -> tuple[str, str, str] | None:
                 nonlocal turn_id, transcript, local_audio_path, phone_stream, phone_started, done_ev
                 if (not phone_stream or not local_audio_path or self.turn_id != turn_id
                         or cancelled.is_set() or not self.glasses_available()
@@ -2224,7 +2232,7 @@ class JarvisHubState:
                             or not self.glasses_available() or not self.device.get("continuousFollowUp")):
                         return None
                     turn_id = pending.reply
-                    local_audio_path, transcript = response
+                    local_audio_path, transcript, reply_context = response
                     self.streaming_answer = self.active_tts_text = self.active_activity = ""
                     self._listen_after = ""
                     phone_stream = PhoneClauseStream()
@@ -2235,7 +2243,7 @@ class JarvisHubState:
                     if cancelled.is_set() or self.turn_id != turn_id:
                         return None
                     answered = True
-                    return local_audio_path, turn_id
+                    return local_audio_path, turn_id, reply_context
                 finally:
                     if self.question is pending:
                         self.question = None
@@ -2686,6 +2694,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             fmt=str(body.get("format") or ""),
             duration_ms=duration_ms,
             barge=bool(body.get("barge")), follow_up=bool(body.get("followUp")),
+            voice_metadata=body.get("voiceContext"),
             played_char=body.get("playedChar"), deferred=bool(body.get("deferred")),
             hands_free=bool(body.get("handsFree", True)),
             speak=can_present and bool(body.get("speak", True)),
@@ -3095,6 +3104,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                         fmt=str(ev.get("format") or ""),
                         duration_ms=duration_ms,
                         barge=bool(ev.get("barge")), follow_up=bool(ev.get("followUp")),
+                        voice_metadata=ev.get("voiceContext"),
                         played_char=ev.get("playedChar"), deferred=bool(ev.get("deferred")),
                         hands_free=bool(ev.get("handsFree", True)),
                         speak=bool(ev.get("speak", True)),

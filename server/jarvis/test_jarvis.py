@@ -409,6 +409,21 @@ class VoiceQuestionTests(unittest.TestCase):
         self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "state.sync" and
                                                m["state"]["phase"] == "recording" and m["state"]["turnId"] == tid))
 
+    def test_original_speech_context_survives_steering_and_history(self):
+        tid = self.question()
+        self.start_reply(tid)
+        snapshot = {"pageText": "第三页]的说明", "speechStartMs": 1700000000123, "speechEndMs": 1700000000987,
+                    "timeZone": "Asia/Shanghai", "manualReading": True, "page": 3, "unrelated": "ignore"}
+        self.ws.send_json(_upload(tid, followUp=True, voiceContext=snapshot))
+        self.assertTrue(self.peer.resolved.wait(2))
+        note, audio = self.peer.calls_for("turn/steer")[0]["input"]
+        self.assertIn("第三页", note["text"])
+        self.assertIn("1700000000123", note["text"])
+        self.assertNotIn("unrelated", note["text"])
+        self.assertEqual(strip_system_context_notes(note["text"]), ("", True))
+        saved = json.loads(Path(audio["path"]).with_suffix(".context.txt").read_text())
+        self.assertEqual(saved["pageText"], snapshot["pageText"])
+
     def test_mid_task_voice_input_is_delivered_before_completion(self):
         self.peer.native = False
         self.peer.finish_on_update = True
@@ -684,6 +699,20 @@ class JarvisHubTests(unittest.TestCase):
             override = patch(name, photo_cache)
             override.start()
             self.addCleanup(override.stop)
+
+    def test_http_deferred_context_uses_capture_time_and_deduplicates(self):
+        codex = VoiceCaptureCodex()
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=codex)
+        with TestClient(create_app(state)) as client:
+            body = _upload("past", deferred=True, voiceContext={"page": 3, "speechStartMs": 101,
+                "speechEndMs": 201, "timeZone": "Asia/Shanghai", "manualReading": True})
+            for _ in range(2):
+                res = client.post("/api/v1/chat/audio", json=body, headers=AUTH).json()
+            self.assertTrue(res["duplicate"])
+            self.assertEqual(len(codex.asked), 1)
+            self.assertIn('"speechStartMs":101', codex.asked[0])
+            self.assertIn('"page":3', codex.asked[0])
+            self.assertIn("延迟补交", codex.asked[0])
 
     def test_interactive_requests_do_not_synthesize_consent(self) -> None:
         import asyncio

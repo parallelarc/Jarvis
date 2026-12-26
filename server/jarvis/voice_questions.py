@@ -6,7 +6,7 @@ import json
 from dataclasses import dataclass
 from typing import Awaitable, Callable
 
-AskWearer = Callable[[str], Awaitable[tuple[str, str] | None]]
+AskWearer = Callable[[str], Awaitable[tuple[str, str, str] | None]]
 ANSWER_PREFIX = "[系统语音直通：这是对眼镜询问的原声回复。"
 QUESTION_HINT = "要提问时用 glasses_ask，一次问一个问题，不要重复朗读。选项需保留顺序和说明。选方案与授权修改分开询问。工具回执不表示用户同意。"
 
@@ -117,11 +117,11 @@ class VoiceQuestions:
                 return False
             if not answer or question is not self.pending or ws is not conn._ws:
                 return False
-            recording, voice_turn = answer
+            recording, voice_turn, context = answer
             detail = json.dumps({"requestId": question.request_id, "questionId": question.question_id,
                                  "question": question.text}, ensure_ascii=False).replace("]", r"\u005d")
             note = (f"{ANSWER_PREFIX}voice_turn={voice_turn}。请结合原声自行判断含义，"
-                    f"未代选选项或授予权限。{detail}]")
+                    f"未代选选项或授予权限。{detail}{context}]")
             result = await conn.call("turn/steer", {
                 "threadId": self.thread_id,
                 "expectedTurnId": turn_id,
@@ -155,7 +155,7 @@ class PendingRecording:
         self.reply = reply
         self.played = False
         self.started = False
-        self.result: asyncio.Future[tuple[str, str] | None] = asyncio.get_running_loop().create_future()
+        self.result: asyncio.Future[tuple[str, str, str] | None] = asyncio.get_running_loop().create_future()
 
     def cancel(self) -> None:
         if not self.result.done():

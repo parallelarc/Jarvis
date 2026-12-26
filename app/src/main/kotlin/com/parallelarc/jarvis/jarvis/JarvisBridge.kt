@@ -325,7 +325,6 @@ class JarvisBridge @Inject constructor(
     @Volatile private var followUpSpeechDetectedHudShown: Boolean = false
     @Volatile private var followUpScheduleJob: Job? = null
     @Volatile private var requestedFollowUp: VoiceFollowUp? = null
-    @Volatile private var interruptedAtChar: Int? = null
     private val voiceTurnIdsLock = Any()
     private val voiceConversationTurnIds = LinkedHashSet<String>()
     private val openSessionsPrefLock = Any()
@@ -582,6 +581,7 @@ class JarvisBridge @Inject constructor(
     }
 
     private fun beginManualReading() {
+        if (!localHudManualOverride) lastManualStop = localHudTurnId to phoneSpeech?.playedCharacter()
         cancelScheduledFollowUp()
         if (activeTurnIsFollowUp && activeTurnEndpointer?.opened != true) {
             val tid = _state.value.turnId
@@ -1354,6 +1354,7 @@ class JarvisBridge @Inject constructor(
                             teleprompter.show(text, PrompterLook(sizeSp = sizeSp, paged = paged, followVoice = false))
                         }
                         if (msg.has("pageIndex")) {
+                            remotePage = text
                             // jarvisd paginated and painted this deck itself, so later flips go through it.
                             localHudPages = emptyList()
                             localHudTurnId = ""
@@ -1628,6 +1629,60 @@ class JarvisBridge @Inject constructor(
      * Red line: the "正在听" prompt is rendered only from `notifyMicLive`, i.e. after the first real non-zero PCM
      * frame, never while the microphone is still being opened.
      */
+    @Volatile private var wakeContext: String? = null
+    @Volatile private var lastSpeechEnd: Long? = null
+    @Volatile private var lastPlayback: Pair<String, Boolean>? = null
+    @Volatile private var lastManualStop: Pair<String, Int?>? = null
+    @Volatile private var remotePage: String? = null
+
+    private fun openingContext(kind: String): String {
+        val state = _state.value
+        val device = connection.state.value.device
+        val playing = phoneSpeech?.playedCharacter()
+        val doc = localHudTurnId
+        val manual = lastManualStop?.takeIf { doc.isNotEmpty() && it.first == doc }
+        val page = localHudPages.getOrNull(state.hudPageIndex) ?: remotePage
+        val completed = lastPlayback?.takeIf { it.first == doc }?.second
+        return JSONObject()
+            .put("input", kind)
+            .put("timeZone", java.util.TimeZone.getDefault().id)
+            .put("previousTurn", doc.ifBlank { state.turnId })
+            .put("phase", state.phase.name)
+            .put("manualReading", localHudManualOverride)
+            .put("playedChar", playing ?: manual?.second)
+            .put("playbackComplete", if (playing != null) false else completed)
+            .put("interruptedBy", when {
+                playing != null -> kind
+                manual != null -> "manualPage"
+                completed == false -> "playbackIncomplete"
+                else -> null
+            })
+            .put("connected", hasGlasses())
+            .put("mount", device?.mount)
+            .put("hinge", device?.hinge)
+            .put("followUpEnabled", _config.value.continuousFollowUp)
+            .put("bargeEnabled", _config.value.fullDuplexBargeIn)
+            .put("hudEnabled", _config.value.hudEnabled)
+            .apply {
+                if (state.hudActive && _config.value.hudEnabled && page != null) {
+                    put("pageText", page)
+                    put("page", state.hudPageIndex + 1)
+                    put("pages", state.hudPageCount)
+                }
+            }.toString()
+    }
+
+    private fun voiceMetadata(recorder: PhoneAudioTurnRecorder): JSONObject {
+        val data = JSONObject(recorder.openingContext ?: "{}")
+        val base = recorder.recordingEpochMs ?: return data
+        val start = base + (recorder.firstVoiceMs ?: return data)
+        val end = base + (recorder.lastVoiceMs ?: return data)
+        data.put("speechStartMs", start).put("speechEndMs", end)
+        lastSpeechEnd?.takeIf { it <= start }?.let { data.put("sinceLastSpeechMs", start - it) }
+        lastSpeechEnd = end
+        return data
+    }
+
     private fun startLocalMic(
         turnId: String,
         requestedSource: String,
@@ -1647,6 +1702,13 @@ class JarvisBridge @Inject constructor(
             socket?.send(JSONObject().put("type", "mic.error").put("turnId", turnId).put("error", "GLASSES_OFFLINE").toString())
             return
         }
+        val opening = when {
+            fromHardwareWake -> wakeContext ?: openingContext("wake")
+            turnId.startsWith("qa_") -> openingContext("answer")
+            isFollowUp -> openingContext("followUp")
+            else -> openingContext("wake")
+        }
+        wakeContext = null
         cancelScheduledFollowUp()
         stopLocalMic()
         stopLocalSpeaker()
@@ -1674,6 +1736,7 @@ class JarvisBridge @Inject constructor(
             // First real non-zero PCM frame: the microphone is provably live, so "正在听" may be shown from here on.
             val capture = PhoneVoiceCapture(context)
             val endpointer = PhoneAudioTurnRecorder(autoEndpoint = autoEndpoint, noSpeechTimeoutSec = noSpeechTimeoutSec)
+            endpointer.openingContext = opening
             activeVoiceCapture = capture
             activeTurnEndpointer = endpointer
             val nowMs = SystemClock.elapsedRealtime()
@@ -1800,6 +1863,9 @@ class JarvisBridge @Inject constructor(
         nowMs: Long,
     ) {
         if (bytes.isEmpty()) return
+        if (endpointer.recordingEpochMs == null) {
+            endpointer.recordingEpochMs = System.currentTimeMillis() - bytes.size / PCM16K_BYTES_PER_MS
+        }
         capture.feed(bytes)
         val decision = endpointer.onPcm16(bytes, nowMs)
         if (activeTurnIsFollowUp && !followUpSpeechDetectedHudShown && endpointer.opened) {
@@ -1847,7 +1913,8 @@ class JarvisBridge @Inject constructor(
             VoiceTurnEnd.SUBMIT -> {
                 val heardSpeech = endpointer?.opened == true || endpointer?.hasAudibleSpeech == true
                 if (capture != null && heardSpeech && capture.durationMs >= PhoneVoiceCapture.MIN_SUBMIT_DURATION_MS) {
-                    scope.launch { submitVoiceCapture(turnId, capture, handsFree, barge, wasFollowUp) }
+                    val metadata = voiceMetadata(requireNotNull(endpointer))
+                    scope.launch { submitVoiceCapture(turnId, capture, handsFree, barge, wasFollowUp, metadata) }
                 } else {
                     cancelVoiceTurnWithoutSpeech(turnId, capture, wasFollowUp = wasFollowUp)
                 }
@@ -1899,7 +1966,7 @@ class JarvisBridge @Inject constructor(
      * Encode what was recorded and hand it to jarvisd as one compressed utterance. The user bubble and the "思考中"
      * lens prompt appear immediately; the answer streams back as plain text clauses.
      */
-    private suspend fun submitVoiceCapture(turnId: String, capture: PhoneVoiceCapture, handsFree: Boolean, barge: Boolean, followUp: Boolean) {
+    private suspend fun submitVoiceCapture(turnId: String, capture: PhoneVoiceCapture, handsFree: Boolean, barge: Boolean, followUp: Boolean, metadata: JSONObject) {
         if (!_config.value.enabled) {
             capture.discard()
             return
@@ -1916,6 +1983,7 @@ class JarvisBridge @Inject constructor(
         if (_state.value.turnId != turnId || _state.value.phase != JarvisPhase.THINKING) {
             // An accepted recording may finish encoding after a disconnect or the next wake.
             val saved = JSONObject().put("turnId", turnId).put("format", encoded.format)
+                .put("voiceContext", metadata).put("barge", barge).put("followUp", followUp)
                 .put("durationMs", encoded.durationMs).put("handsFree", false).put("deferred", true)
                 .put("speak", false).put("pushHud", false)
                 .put("audioBase64", Base64.getEncoder().encodeToString(encoded.bytes))
@@ -1941,6 +2009,7 @@ class JarvisBridge @Inject constructor(
         val body = JSONObject()
             .put("turnId", turnId)
             .put("format", encoded.format)
+            .put("voiceContext", metadata)
             .put("durationMs", encoded.durationMs)
             .put("handsFree", handsFree)
             .put("speak", true)
@@ -1948,7 +2017,7 @@ class JarvisBridge @Inject constructor(
             .put("audioBase64", Base64.getEncoder().encodeToString(encoded.bytes))
         if (barge) {
             body.put("barge", true)
-            interruptedAtChar?.let { body.put("playedChar", it) }
+            if (metadata.has("playedChar")) body.put("playedChar", metadata.getInt("playedChar"))
         }
         if (followUp) body.put("followUp", true)
         if (!sendVoiceUtterance(turnId, body)) {
@@ -2068,6 +2137,7 @@ class JarvisBridge @Inject constructor(
     private fun handleHardwareWakeDetected(interactionId: String, customWakePhrase: String?) {
         if (!hasGlasses() || !_config.value.enabled || !_config.value.configured) return
         cancelScheduledFollowUp()
+        wakeContext = openingContext("wake")
         if (socket == null && loopJob?.isActive != true) restartConnection()
         stopPresentation(_state.value.turnId)
         stopLocalSpeaker()
@@ -2339,7 +2409,8 @@ class JarvisBridge @Inject constructor(
 
     private fun speechReceipt(turnId: String, played: Long, rate: Int, complete: Boolean): String =
         JSONObject().put("type", "tts.done").put("turnId", turnId)
-            .put("playedMs", played * 1_000L / rate).put("complete", complete).toString()
+            .put("playedMs", played * 1_000L / rate).put("complete", complete)
+            .also { lastPlayback = turnId to complete }.toString()
 
     private fun openSpeechTrack(bufferBytes: Int): AudioTrack = AudioTrack.Builder()
         .setAudioAttributes(
@@ -2822,7 +2893,8 @@ class JarvisBridge @Inject constructor(
         rememberVoiceConversationTurn(tid)
         val capture = PhoneVoiceCapture(context)
         val endpointer = PhoneAudioTurnRecorder(autoEndpoint = true)
-        interruptedAtChar = phoneSpeech?.playedCharacter()
+        endpointer.openingContext = openingContext("barge")
+        endpointer.recordingEpochMs = System.currentTimeMillis() - preRollFrames.sumOf { it.size } / PCM16K_BYTES_PER_MS
         stopLocalSpeaker(keepPromotedBarge = true)
         bargePromotedTurnId = tid
         micJob = bargeMonitorJob

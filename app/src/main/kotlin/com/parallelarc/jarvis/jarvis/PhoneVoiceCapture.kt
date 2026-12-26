@@ -83,6 +83,14 @@ internal class PhoneAudioTurnRecorder(
         private const val SAMPLES_PER_MS = PCM16K_SAMPLE_RATE / 1_000L
     }
 
+    // Sample offsets exclude the leading wait and the endpoint detector's trailing silence.
+    var firstVoiceMs: Long? = null
+        private set
+    var lastVoiceMs: Long? = null
+        private set
+    var recordingEpochMs: Long? = null
+    var openingContext: String? = null
+
     var totalSamples = 0L
         private set
     var voicedSamples = 0L
@@ -115,6 +123,8 @@ internal class PhoneAudioTurnRecorder(
             quietSamples += samples
         } else {
             quietSamples = 0
+            if (firstVoiceMs == null) firstVoiceMs = (totalSamples - samples) / SAMPLES_PER_MS
+            lastVoiceMs = durationMs
             audibleSamples += samples
             if (rms >= VOICE_ACTIVE_RMS) voicedSamples += samples
         }

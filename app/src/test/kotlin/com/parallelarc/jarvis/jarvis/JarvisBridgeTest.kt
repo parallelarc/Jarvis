@@ -19,6 +19,19 @@ import org.junit.Test
 
 class JarvisBridgeTest {
     @Test
+    fun speechTimestampsExcludeLeadingAndTrailingSilence() {
+        val detector = PhoneAudioTurnRecorder()
+        val quiet = ByteArray(640)
+        val speech = ByteArray(640) { 32 }
+        repeat(5) { detector.onPcm16(quiet, 100L) }
+        assertNull(detector.firstVoiceMs)
+        repeat(15) { detector.onPcm16(speech, 200L) }
+        repeat(10) { detector.onPcm16(quiet, 500L) }
+        assertEquals(100L, detector.firstVoiceMs)
+        assertEquals(400L, detector.lastVoiceMs)
+    }
+
+    @Test
     fun rejectInvalidServiceAddressesBeforeConnecting() {
         for (url in listOf("bad host", "localhost:99999", "host:0", "http://user@host", "host?token=example", "ftp://host")) {
             assertFalse(url, JarvisConfig(serverUrl = url, token = "example").configured)
