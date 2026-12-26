@@ -1073,6 +1073,31 @@ class JarvisHubTests(unittest.TestCase):
             self.assertEqual(state.call_bridge_rpc.await_args.kwargs["offset"], 2)
             self.assertEqual(state.call_bridge_rpc.await_args.kwargs["fromMs"], 100)
 
+    def test_wifi_off_preserves_shutter_handle_through_bridge_and_mcp(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from device_mcp.glasses import camera
+
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        state.call_bridge_rpc = AsyncMock(return_value={
+            "ok": False, "error": "WIFI_OFF", "captureId": "already-taken",
+        })
+        with TestClient(create_app(state)) as client:
+            data = client.post("/internal/glasses/camera", headers=AUTH,
+                               json={"action": "snap", "highRes": True, "original": True}).json()
+        state.call_bridge_rpc.assert_awaited_once()
+        with patch.object(camera, "post_json", AsyncMock(return_value=data)) as rpc:
+            blocks = asyncio.run(camera.glasses_take_photo())
+            rpc.assert_awaited_once()
+        self.assertEqual(len(blocks), 1)
+        result = json.loads(blocks[0].text)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "WIFI_OFF")
+        self.assertEqual(result["retry"], {"tool": "glasses_get_photo", "capture_id": "already-taken"})
+        self.assertIn("Wi-Fi", result["message"])
+        video = camera.media_result({"ok": False, "delivered": False, "error": "WIFI_OFF", "captureId": "video"})
+        self.assertEqual(json.loads(video[0].text)["retry"]["tool"], "glasses_get_video")
+
     def test_explicit_photo_never_accepts_another_capture(self) -> None:
         from unittest.mock import AsyncMock, Mock
 

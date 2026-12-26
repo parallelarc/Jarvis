@@ -112,7 +112,10 @@ internal class AssetTransfer(
             }
             result.put("captureId", handle)
             if (!ready(ws)) return fail("BRIDGE_CHANGED")
-            val kept = imported(handle, video) ?: return fail("ASSET_UNAVAILABLE")
+            val kept = when (val outcome = imported(handle, video)) {
+                is CaptureImport.Failed -> return fail(outcome.code)
+                is CaptureImport.Ready -> outcome.kept
+            }
             val original = File(media.index.originals(kept.handle), if (video) Assembly.VIDEO else Assembly.STILL)
             val stream = when {
                 original.isFile -> original.inputStream()
@@ -156,20 +159,21 @@ internal class AssetTransfer(
         return null
     }
 
-    private suspend fun imported(handle: String, video: Boolean): Kept? {
-        fun match(kept: Kept) = (kept.type == CaptureType.VIDEO) == video
-        media.index.entries.value[handle]?.let { return it.takeIf(::match) }
+    private suspend fun imported(handle: String, video: Boolean): CaptureImport {
+        val missing = CaptureImport.Failed("ASSET_UNAVAILABLE")
+        fun match(kept: Kept) = if ((kept.type == CaptureType.VIDEO) == video) CaptureImport.Ready(kept) else missing
+        media.index.entries.value[handle]?.let { return match(it) }
         media.refresh()
         delay(500)
         val capture = media.captures.value.firstOrNull {
             it.handle == handle && it.isMedia && it.isVideo == video
-        } ?: return null
+        } ?: return missing
         val old = media.keepOnGlasses
         try {
             media.keepOnGlasses = { true }
-            media.import(listOf(capture))
-            return withTimeoutOrNull(120_000L) {
-                media.index.entries.first { handle in it }[handle]?.takeIf(::match)
+            return when (val outcome = media.obtainCapture(context, capture, 120_000L)) {
+                is CaptureImport.Ready -> match(outcome.kept)
+                is CaptureImport.Failed -> outcome
             }
         } finally {
             media.keepOnGlasses = old

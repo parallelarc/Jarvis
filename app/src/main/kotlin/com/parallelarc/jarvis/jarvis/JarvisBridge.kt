@@ -3022,10 +3022,7 @@ class JarvisBridge @Inject constructor(
     private suspend fun handleCameraSnap(ws: WebSocket, requestId: String, highRes: Boolean, forAiContext: Boolean = true) {
         if (assetTransfer.busy) return sendCameraError(ws, requestId, "CAMERA_BUSY")
         val payload = captureBackgroundIspPhotoPayload(highRes = highRes, forAiContext = forAiContext)
-        if (!payload.optBoolean("ok", false)) {
-            sendCameraError(ws, requestId, payload.optString("error", "CAMERA_SNAP_FAILED"))
-            return
-        }
+        // Preserve the handle even when the shutter worked but the original cannot be imported.
         ws.send(payload.put("type", "camera.result").put("requestId", requestId).toString())
     }
 
@@ -3159,35 +3156,30 @@ class JarvisBridge @Inject constructor(
         } ?: return JSONObject().put("ok", false).put("error", "CAPTURE_NOT_LISTED")
 
         if (highRes && !created.isVideo) {
-            var kept = media.index.entries.value[created.handle]
-            if (kept == null) {
-                media.import(listOf(created))
-                withTimeoutOrNull(45_000) {
-                    media.index.entries.first { it.containsKey(created.handle) }
-                }
-                kept = media.index.entries.value[created.handle]
+            val kept = when (val imported = media.obtainCapture(context, created, 45_000L)) {
+                is CaptureImport.Ready -> imported.kept
+                is CaptureImport.Failed -> return JSONObject().put("ok", false)
+                    .put("captureId", created.handle).put("error", imported.code)
             }
-            if (kept != null) {
-                val rawBytes = runCatching {
-                    context.contentResolver.openInputStream(Uri.parse(kept.uri))?.use { stream ->
-                        val all = stream.readBytes()
-                        if (kept.clipBytes > 0 && kept.clipBytes < all.size) {
-                            all.copyOf((all.size - kept.clipBytes).toInt())
-                        } else all
-                    }
-                }.getOrNull()
-                if (rawBytes != null && rawBytes.isNotEmpty()) {
-                    val (jpeg, bounds) = decodeUprightJpeg(rawBytes, maxSide = targetMaxSide, quality = 92)
-                        ?: (rawBytes to imageBounds(rawBytes))
-                    return JSONObject()
-                        .put("ok", true)
-                        .put("captureId", created.handle)
-                        .put("captureMode", "${captureMode}_hd")
-                        .put("isHd", true)
-                        .put("width", bounds.first)
-                        .put("height", bounds.second)
-                        .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
+            val rawBytes = runCatching {
+                context.contentResolver.openInputStream(Uri.parse(kept.uri))?.use { stream ->
+                    val all = stream.readBytes()
+                    if (kept.clipBytes > 0 && kept.clipBytes < all.size) {
+                        all.copyOf((all.size - kept.clipBytes).toInt())
+                    } else all
                 }
+            }.getOrNull()
+            if (rawBytes != null && rawBytes.isNotEmpty()) {
+                val (jpeg, bounds) = decodeUprightJpeg(rawBytes, maxSide = targetMaxSide, quality = 92)
+                    ?: (rawBytes to imageBounds(rawBytes))
+                return JSONObject()
+                    .put("ok", true)
+                    .put("captureId", created.handle)
+                    .put("captureMode", "${captureMode}_hd")
+                    .put("isHd", true)
+                    .put("width", bounds.first)
+                    .put("height", bounds.second)
+                    .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
             }
         }
 
@@ -3436,7 +3428,7 @@ class JarvisBridge @Inject constructor(
         var kept = media.index.entries.value[targetHandle]
         if (kept == null) {
             if (micJob?.isActive == true) {
-                sendCameraError(ws, requestId, "CAMERA_BUSY_DURING_VOICE")
+                sendCameraError(ws, requestId, "CAMERA_BUSY_DURING_VOICE", targetHandle)
                 return
             }
             val capture = media.captures.value.firstOrNull { it.handle == targetHandle }
@@ -3447,20 +3439,15 @@ class JarvisBridge @Inject constructor(
             val oldKeep = media.keepOnGlasses
             media.keepOnGlasses = { true }
             try {
-                media.import(listOf(capture))
-                withTimeoutOrNull(75_000) {
-                    media.index.entries.first { it.containsKey(targetHandle) }
+                kept = when (val result = media.obtainCapture(context, capture, 75_000L)) {
+                    is CaptureImport.Ready -> result.kept
+                    is CaptureImport.Failed -> return sendCameraError(ws, requestId, result.code, targetHandle)
                 }
             } finally {
                 media.keepOnGlasses = oldKeep
             }
-            kept = media.index.entries.value[targetHandle]
         }
 
-        if (kept == null) {
-            sendCameraError(ws, requestId, "HD_IMPORT_TIMEOUT")
-            return
-        }
         val rawBytes = runCatching {
             context.contentResolver.openInputStream(Uri.parse(kept.uri))?.use { stream ->
                 val all = stream.readBytes()
@@ -3470,7 +3457,7 @@ class JarvisBridge @Inject constructor(
             }
         }.getOrNull()
         if (rawBytes == null || rawBytes.isEmpty()) {
-            sendCameraError(ws, requestId, "HD_READ_FAILED")
+            sendCameraError(ws, requestId, "HD_READ_FAILED", targetHandle)
             return
         }
         val (jpeg, bounds) = decodeUprightJpeg(rawBytes, maxSide = 4032, quality = 93)
@@ -3548,10 +3535,10 @@ class JarvisBridge @Inject constructor(
         )
     }
 
-    private fun sendCameraError(ws: WebSocket, requestId: String, code: String) {
+    private fun sendCameraError(ws: WebSocket, requestId: String, code: String, captureId: String? = null) {
         ws.send(
             JSONObject().put("type", "camera.result").put("requestId", requestId)
-                .put("ok", false).put("error", code).toString(),
+                .put("ok", false).put("error", code).put("captureId", captureId).toString(),
         )
     }
 

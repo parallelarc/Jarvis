@@ -15,6 +15,16 @@ from ..client import post_json
 def media_result(data: dict) -> list[TextContent | ImageContent | ResourceLink]:
     """Keep the full file locally accessible without passing a movie through the text context."""
     jpeg = data.pop("jpegBase64", None)
+    if not data.get("ok") and data.get("captureId"):
+        remedy = {
+            "WIFI_OFF": "请在手机上打开 Wi-Fi，无需连接路由器。",
+            "WIFI_DIRECT_PERMISSION_REQUIRED": "请允许手机上的 Jarvis 使用 Wi-Fi 直连所需权限。",
+        }.get(data.get("error"))
+        if remedy:
+            video = data.get("recording") == "stopped" or "delivered" in data
+            tool = "glasses_get_video" if video else "glasses_get_photo"
+            data["message"] = "眼镜已有该素材，尚未取回。" + remedy + "之后按原编号读取，不要重新拍摄。"
+            data["retry"] = {"tool": tool, "capture_id": data["captureId"]}
     blocks = [TextContent(type="text", text=json.dumps(data, ensure_ascii=False))]
     if not data.get("ok"):
         return blocks
@@ -30,7 +40,7 @@ def media_result(data: dict) -> list[TextContent | ImageContent | ResourceLink]:
 
 @service.tool("direct")
 async def glasses_take_photo(high_res: bool = True) -> list[TextContent | ImageContent | ResourceLink]:
-    """按需拍摄当前视角。默认取高清图与可用原件，另附识图 JPEG。originalError 表示未取到原件。"""
+    """按需拍摄当前视角。默认取高清图与可用原件，另附识图 JPEG。originalError 表示未取到原件。失败但有 captureId 时保留编号，后续使用 glasses_get_photo，不要重拍。"""
     data = await post_json(
         "/internal/glasses/camera",
         {"action": "snap", "highRes": high_res, "original": high_res},

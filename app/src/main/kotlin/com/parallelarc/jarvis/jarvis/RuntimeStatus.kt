@@ -7,7 +7,8 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
-import android.os.Build
+import com.parallelarc.jarvis.core.media.wifiDirectAllowed
+import com.parallelarc.jarvis.core.media.wifiIsOn
 import org.json.JSONObject
 
 /** Sample only when the master asks. No location, network identifier or handset media. */
@@ -26,6 +27,7 @@ internal fun phoneRuntime(context: Context): JSONObject {
             ?.takeIf { it in 0..100 } ?: JSONObject.NULL)
         .put("charging", battery?.isCharging ?: JSONObject.NULL)
         .put("freeAppStorageBytes", context.filesDir.usableSpace)
+        .put("wifiEnabled", wifiIsOn(context))
         .put("network", when {
             net == null -> "unknown"
             net.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
@@ -39,6 +41,5 @@ internal fun phoneRuntime(context: Context): JSONObject {
         .put("permissions", JSONObject()
             .put("bluetoothConnect", granted(Manifest.permission.BLUETOOTH_CONNECT))
             .put("bluetoothScan", granted(Manifest.permission.BLUETOOTH_SCAN))
-            .put("wifiDirect", granted(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES
-                else Manifest.permission.ACCESS_FINE_LOCATION)))
+            .put("wifiDirect", wifiDirectAllowed(context)))
 }
