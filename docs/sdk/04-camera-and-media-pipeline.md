@@ -29,9 +29,13 @@
 
 ### 2.2 短视频
 
+下文工具名对应当前源码。录像、历史视频和照片读取的统一入口见[目标工具清单](../MCP.md#目标工具清单)。
+
 - `Shutter.video` 通过 `AGENTIC_START_RECORDING` 请求录像，`Shutter.stop` 使用 `CLOSE_APP_CAPTURE`。完整意图字符串由 `Shutter.kt` 维护。
 - [相机工具](../../server/jarvis/device_mcp/glasses/camera.py)的 `glasses_start_video` 和 `glasses_stop_video` 控制录制。`glasses_capture_video_clip` 目前请求 2 至 15 秒短片，从导入视频中抽取 1 至 6 帧，返回文字和 JPEG。拿不到高清视频时可能返回 `HD_VIDEO_UNAVAILABLE`。不得用无关照片补缺或中止已有录像。
 - [会话适配](../../server/jarvis/codex_hub.py)的 `localImage` 与 `localAudio` 分别用于图像和语音。工具返回抽帧无法证明原视频与原声已交给 Codex。按[场景 08](../SPEC.md#媒体与留存)核对原文件、音轨和关联的用户语音。持续观察另属后续能力。
+
+**整段视频验证。** 准备一段有明确动作先后、含画面外口令的测试素材，分别走新录制和按标识取回两条路径。核对资产、时长、音轨和发起请求的语音，再让 Codex 说明口令与动作的对应关系。分别记录完整文件到达、模型实际可用的输入和回答依据。仅回传文件路径或帧图时，不能判定交付成功。
 
 ## 3. 媒体来源与传送条件
 
@@ -43,6 +47,8 @@
 | Codex 根据问题请求拍摄 | 按请求拍摄并传回所需媒体，保留原始请求与结果的关联。 | 区分快门确认、文件可读、媒体传送与 Codex 实际可用，逐项检查。 |
 
 ### 按需取图
+
+核对[目标检索范围](../MCP.md#目标工具清单)时，混合多天的照片和视频，跨页查找同一时间段内的指定类型。列表只返回元数据，读取原件时核对资产标识。以下为现有路径。
 
 - [Android 桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)保留本地导入。新预览、导入完成和语音提交都不会主动附图。[Mac 服务](../../server/jarvis/jarvisd.py)忽略旧客户端推送的预览、高清更新和排队事件。验证无上传时需同时检查发送端。
 - `glasses_list_captures` 按 `offset` 与 `limit` 分页返回资产信息。Codex 可按句柄调用 `glasses_get_hd_photo`。`latest` 比较眼镜和已导入的眼镜照片，不查通用手机相册。临时取景抓拍需明确指定句柄。

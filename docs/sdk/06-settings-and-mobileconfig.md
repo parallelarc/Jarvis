@@ -41,4 +41,4 @@
 1. `GlassesConfig.tables` 按 `McParam.type` 检查传入值。类型 `1` 接受 `Boolean`，`2` 接受 `Long` 或 `Int`，`3` 接受 `String`，`4` 接受 `Number`。底层构表时跳过未知键和类型不符的值。桥接入口还会在发送前检查，可能返回 `UNKNOWN_PARAMS` 或 `TYPE_MISMATCH`。
 2. **打包推送**　`glassesConfig.send(changes)` 基于刚读出的基线表生成一对覆写 `mctables`，打包为 ZIP 后通过 `svc20` Airship 的 `"mobileconfig"` 通道发给眼镜。
 3. **生效验证**　写入后 `values[key]` 的变化仅说明期望值已更新。某些开关（如 `ROBUSTA`）可能需要眼镜重启才能生效，须用新报告中的 `reported[key]` 和对应功能核对。
-4. `config_set` 在请求回读时返回的 `confirmed` 说明是否取得新报告。`landed` 还要求报告值与请求值相符。两个字段均不代表用户授权。涉及 Codex 询问时另查[操作与确认](../SPEC.md#操作与确认)。
+4. `config_set` 在请求回读时返回的 `confirmed` 说明是否取得新报告。`landed` 还要求报告值与请求值相符。两个字段均不代表用户授权。这些是设备设置接口。[目标工具](../MCP.md#目标工具清单)仅查询相关运行状态，不提供通用设置写入。

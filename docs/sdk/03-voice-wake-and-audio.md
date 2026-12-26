@@ -60,6 +60,8 @@ sequenceDiagram
 - 手机优先把整段语音编码为 AAC-LC（M4A），编码不可用时用 WAV。只提交一个 `mic.audio` 文件，桥接连接不可用时通过 `POST /api/v1/chat/audio` 补交。沿用原 `turnId`，处理拒绝、取消和超时时只结束对应轮次。
 - [Mac 服务](../../server/jarvis/jarvisd.py) 将录音作为 `localAudio` 交给 [Codex 主对话](../../server/jarvis/codex_hub.py)。[留档与异步转写](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)独立进行，历史先显示占位文字，成功后按录音名更新。
 
+**待补齐的采集信息。** `durationMs` 是录音时长。开麦、首帧、检测到人声、提交文件和服务器收件的时间不同。按[开口时的上下文](../SPEC.md#开口时的上下文)验证实际说话起止时间与时区，保留收音提示覆盖前的文稿和播放位置。插话需计入保留的起始音频，离线补交沿用原记录。传给主对话的内容见[语音上下文](07-jarvisd-bridge-and-mcp-api.md#语音上下文)。
+
 ### 合成、播放与翻页
 
 - `tts.start(mode = "phone")` 开始播报，`tts.clause` 携带文本与原文偏移，`tts.end` 表示服务端已发完。[PhoneNeuralTts.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/PhoneNeuralTts.kt) 中的 `PhoneClauseSpeaker` 按顺序播放，允许下一句合成与当前句播放重叠。
@@ -84,6 +86,8 @@ sequenceDiagram
 | 播报后 | 开启 `continuousFollowUp` 后，`scheduleContinuousFollowUp` 会检查能否重开麦。普通追问无声等待 8 秒，Codex 通过 `glasses_listen_again` 请求的续听等待 16 秒。具体数值为实现参数。 |
 
 插话按完整语音提交，附带插话标记和可用的上一轮播放位置。核对旧播报何时停止、新输入是否完整，以及 Codex 选择沉默时能否继续收听。[等待具体问题的回答](07-jarvisd-bridge-and-mcp-api.md#codex-询问与执行)沿用较长的追问窗口，并用指定的录音标识传回原声。续听与回话都不能替代授权。Codex 可[结束本次交谈](07-jarvisd-bridge-and-mcp-api.md#结束本次眼镜交谈)，只取消这一次的播报和后续开麦。
+
+若用户在电脑任务执行中追加要求，还要检查[主对话何时收到输入](07-jarvisd-bridge-and-mcp-api.md#长任务期间的输入)。麦克风录到声音、旧播报被打断和 Codex 已收到补充要求是三个独立结果。
 
 ## 4. 旧桥兼容路径
 

@@ -14,16 +14,16 @@
 | 快门、导入、视频抽帧和视觉输入 | [Shutter](../../core/connection/src/main/kotlin/com/parallelarc/jarvis/core/connection/Shutter.kt)、[media](../../core/media/) | [04 相机与媒体](04-camera-and-media-pipeline.md) |
 | 镜片排版、翻页、显示工具与虚拟手环 | [Teleprompter](../../core/connection/src/main/kotlin/com/parallelarc/jarvis/core/connection/Teleprompter.kt)、[band](../../app/src/main/kotlin/com/parallelarc/jarvis/band/) | [05 镜片与虚拟手环](05-display-hud-and-virtual-band.md) |
 | 设备设置和固件参数 | [settings](../../core/settings/)、[GlassesConfig](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/GlassesConfig.kt) | [06 设置与 MobileConfig](06-settings-and-mobileconfig.md) |
-| 手机与 Mac 桥接、历史、接口与工具 | [Android 桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/)、[Mac 服务](../../server/jarvis/) | [07 桥接与 MCP](07-jarvisd-bridge-and-mcp-api.md)、[MCP 工具清单与审查建议](../MCP.md) |
+| 手机与 Mac 桥接、历史、接口与工具 | [Android 桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/)、[Mac 服务](../../server/jarvis/) | [07 桥接与 MCP](07-jarvisd-bridge-and-mcp-api.md)、[MCP 工具契约](../MCP.md) |
 | 排查跨模块异常 | 先确认设备、触发入口及实际走过的分支 | [08 故障排查](08-pitfalls-and-troubleshooting.md) 和涉及的分册 |
 
 ## 按产品场景交叉检查
 
 | SPEC 场景 | 相关分册 | 应核对的边界 |
 | --- | --- | --- |
-| [01–05 语音与阅读](../SPEC.md#语音与阅读) | 03、05、07，唤醒设置另查 06 | 实际收音与就绪提示，语音分段与 Codex 决策，播放进度与手动翻页。 |
+| [01–05 语音与阅读](../SPEC.md#语音与阅读) | 03、05、07，唤醒设置另查 06 | 实际收音与就绪提示，开口时的上下文与说话时间，语音分段、播放进度与手动翻页。 |
 | [06–08 媒体与留存](../SPEC.md#媒体与留存) | 03、04、07，导入切换另查 01 | 本地保存、按需传送、主对话实际输入与事后回看。 |
-| [09–11 操作与确认](../SPEC.md#操作与确认) | 07 及相应设备分册 | Codex 的询问、用户原声、设备权限和实际执行回执。 |
+| [09–11 操作与确认](../SPEC.md#操作与确认) | 07，语音与呈现另查 03、05 | 电脑任务的只读结果、询问与确认、执行中追加要求，以及停止播报、结束交谈和停止任务的区别。 |
 | [12–15 设备与连接](../SPEC.md#设备与连接) | 01、05、06、07，声音路由另查 03 | 佩戴与连接、主对话身份、离线补交、镜片呈现与虚拟手环。 |
 
 涉及设备消息时，用 02 核对服务号和字段。用 08 查历史故障，再回到对应模块确认适用条件。

@@ -20,7 +20,7 @@
 | `server/jarvis/jarvis.sh restart` | 先停止再启动，会中断连接并重新注册工具。 |
 | `server/jarvis/jarvis.sh logs` | 跟踪本机服务日志。对外提供排查信息前先脱敏。 |
 
-启动和重启只更新 `jarvis_glasses` 和 `jarvis_phone`。从旧环境升级时核对本机是否残留指向本仓库已移除脚本的 `codex_orchestrator` 配置。注册脚本不会自动删除其他配置。工具注册与 Codex 的实际确认流程见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#5-交互缺口与验证)。
+当前启动和重启会更新 `jarvis_glasses` 和 `jarvis_phone`。实际导出与[目标工具](../../docs/MCP.md#源码与目标的差异)仍有差异。注册脚本只更新列出的配置项，移除源码入口后旧配置仍可能存在。升级时核对主对话实际加载的设备服务，包括是否残留已移除的 `codex_orchestrator`。迁移检查见[注册手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#4-现有-mcp-注册清单)。
 
 原始语音、转写、回答和按需取回的图像保存在仓库外的应用支持目录。录音不按条数轮换，需要留意可用空间。后台转写需要离线识别模型，解码使用 `ffmpeg`，未安装时尝试系统 `afconvert`。转写失败时原始语音仍可用于主对话。
 

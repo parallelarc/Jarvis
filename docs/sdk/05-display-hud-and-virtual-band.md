@@ -29,9 +29,16 @@
 
 按场景 03，在回答仍有分句到达时手动翻回前页。核对声音立即停止、所选页面保持、后续分句与追问提示不抢占页面、完整回答仍留档。翻页不应触发继续播报按钮或代替用户取消任务。区别于[说话打断](03-voice-wake-and-audio.md)，翻页本身没有新的语音输入。
 
+### 文稿与翻页的已知差距
+
+[镜片工具](../../server/jarvis/device_mcp/glasses/display.py)通过 [Mac 桥接](../../server/jarvis/jarvisd.py)的 `/internal/glasses/hud` 入口控制显示。以下为代码路径，镜片与声音的实际表现仍须验证。
+
+- **投新文稿却显示旧页。** `present_hud_document` 默认使用空 `turnId`，发送 `pageAction = "show"`。[手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)把带动作且非 `refresh` 的匹配消息当作手动阅读，在检查显示开关前就可能停播。若手机仍有本地分页及轮次标识，空目标可能命中 `showLocalHudPage`，忽略新文字。用两份首行不同的文稿验证实际显示内容，并检查迟到的旧刷新。
+- **无页可翻仍中断播报。** 工具翻页采用 `manual = true`。在 `thinking` 或 `speaking` 阶段，`navigate_hud_page` 先停止呈现，再检查能否翻页。页表与上一份回答都为空时，可能先下发 `tts.interrupt` 再返回 `NO_HUD_CONTENT`。分别验证空文稿、有效的工具翻页和佩戴者手动翻页，不能把失败的请求当成用户接管阅读。
+
 ## 2. Display 内置工具与图片显示
 
-[Assistant.callDisplayTool](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 调用设备侧工具。下列是设备方法名。Mac 端向 Codex 提供的设备工具见 [MCP 工具清单](../MCP.md)。
+[Assistant.callDisplayTool](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 调用设备侧工具。下列是设备方法名。向 Codex 暴露的范围见 [MCP 工具契约](../MCP.md)，设备方法与对外工具分别核对。
 
 | 方法 | 设备侧用途 |
 | --- | --- |
@@ -41,9 +48,11 @@
 
 [DisplayCards.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/phone/DisplayCards.kt) 有天气、日历等专用卡片。`openUrl` 能请求打开网页。两者都不能证明任意一张 Codex 回答中的图片已正确显示。验收须在镜片上核对目标图片和关联文字，手机预览、环境字幕与网页启动回执均不足以通过。
 
+[场景 15](../SPEC.md#设备与连接)要求把 Mac 上的结果图片送到镜片，当前尚无完整路径。验收时用带可辨标记的本地截图或图表，依次核对文件可读、传送、镜片实际内容与缩放、切回原文稿。无显示回执时标明未知，另行实测。
+
 ## 3. 虚拟手环（`VirtualBand` · `svc52822`）
 
-[VirtualBand.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/VirtualBand.kt) 在手机上实现手环通信与手势注入，手环租约由 [DeviceLease.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/DeviceLease.kt) 应答。虚拟手环复用设备手环接口，供 Codex 控制眼镜和[手机调试](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/BandPart.kt)。日常使用不依赖实体手环。
+[VirtualBand.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/VirtualBand.kt) 在手机上实现手环通信与手势注入，手环租约由 [DeviceLease.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/DeviceLease.kt) 应答。虚拟手环复用设备手环接口，用于内部控制和[手机调试](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/BandPart.kt)。手势注入不列入日常 MCP 工具。日常使用不依赖实体手环。
 
 ### 3.1 子流 1 的建立顺序与约束
 
