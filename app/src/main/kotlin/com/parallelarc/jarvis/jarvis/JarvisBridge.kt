@@ -2672,6 +2672,8 @@ class JarvisBridge @Inject constructor(
             if (isFinal) finalText = text
         }
 
+        fun routeType(): Int? = track?.routedDevice?.type
+
         fun playedCharacter(): Int? = track?.let { speaker.charPositionAt(playedFrames(it) * 2L) }
 
         fun owns(candidate: AudioTrack): Boolean = track === candidate
@@ -3627,6 +3629,19 @@ class JarvisBridge @Inject constructor(
             connection.state.value.info?.model.equals("greatwhite", ignoreCase = true)
         try {
             when (action) {
+                "runtime_status" -> {
+                    val recording = shutter.recording.first()
+                    val observed = openingContext("status")
+                    val runtime = phoneRuntime(context)
+                        .put("speechOutputDeviceType", phoneSpeech?.routeType() ?: JSONObject.NULL)
+                        .put("glassesA2dpAvailable", audio?.let { glassesOutput(it) != null } ?: JSONObject.NULL)
+                        .put("microphoneActive", activeVoiceCapture != null || bargeMonitorJob?.isActive == true)
+                        .put("videoRecording", recording)
+                        .put("importing", media.importing.value)
+                        .put("displaySupported", isDisplay)
+                        .put("interaction", JSONObject(observed))
+                    sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("runtime", runtime))
+                }
                 "volume_get" -> {
                     val maxVol = (audio?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
                     val curVol = audio?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0

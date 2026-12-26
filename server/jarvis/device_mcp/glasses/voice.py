@@ -3,14 +3,38 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import httpx
+
 from . import service
 from ..client import get_status, post_json
 
 
 @service.tool("read")
 async def glasses_status() -> str:
-    """查看智能眼镜与手机桥接的实时连接状态、眼镜电量、眼镜盒电量、音量、佩戴状态、虚拟手环状态、固件、收音、待答问题、插话与追问开关，以及手机的上次播放回执。播放完成不能证明佩戴者听清了。"""
-    return json.dumps(await get_status(), ensure_ascii=False, indent=2)
+    """按需查询眼镜、手机与当前页面。区分最近上报与实时采样，空值表示未知。播放回执不能证明实际听感。"""
+    snapshot = await get_status()
+    keys = ("phase", "turnId", "awaitingVoiceAnswer", "lastPlayback", "hud", "lastError")
+    report = {k: snapshot.get(k) for k in keys}
+    device = snapshot.get("device") or {}
+    report["lastReported"] = {k: device.get(k) for k in (
+        "updatedAt", "phoneConnected", "glassesConnected", "mount", "hinge", "battery", "caseBattery",
+        "volume", "audioInput", "ttsBackend", "continuousFollowUp", "fullDuplexBargeIn", "voiceQuestions",
+    )}
+    report["runtime"] = None
+    if device.get("phoneConnected"):
+        try:
+            response = await post_json("/internal/glasses/control", {
+                "action": "runtime_status", "_timeout": 5,
+            }, timeout=7.0)
+            if response.get("ok") and isinstance(response.get("runtime"), dict):
+                report["runtime"] = response["runtime"]
+            else:
+                report["runtimeError"] = response.get("error") or "UNSUPPORTED"
+        except httpx.HTTPError:
+            report["runtimeError"] = "NO_DEVICE_RECEIPT"
+    else:
+        report["runtimeError"] = "PHONE_OFFLINE"
+    return json.dumps(report, ensure_ascii=False)
 
 
 @service.tool("direct")

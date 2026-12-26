@@ -766,6 +766,24 @@ class JarvisHubTests(unittest.TestCase):
             for name in ("phone_place_call", "phone_send_sms",
                          "phone_notification_reply"):
                 self.assertEqual(modes[name], "prompt")
+
+    def test_status_distinguishes_current_phone_from_last_report(self):
+        import asyncio
+        from unittest.mock import patch, AsyncMock
+        from device_mcp.glasses import voice
+        device = {"phoneConnected": True, "battery": 32, "updatedAt": 1}
+        rpc = AsyncMock(return_value={"ok": True, "runtime": {"locked": True, "sampledAtMs": 123}})
+        with patch.object(voice, "get_status", AsyncMock(return_value={"device": device})), \
+                patch.object(voice, "post_json", rpc):
+            data = json.loads(asyncio.run(voice.glasses_status()))
+            self.assertEqual(data["lastReported"]["battery"], 32)
+            self.assertTrue(data["runtime"]["locked"])
+            device["phoneConnected"] = False
+            data = json.loads(asyncio.run(voice.glasses_status()))
+            self.assertIsNone(data["runtime"])
+            self.assertEqual(data["runtimeError"], "PHONE_OFFLINE")
+            rpc.assert_awaited_once()
+
     def test_tool_registration_defaults_to_prompt_and_rejects_duplicates(self) -> None:
         from device_mcp.registry import DeviceService
 
