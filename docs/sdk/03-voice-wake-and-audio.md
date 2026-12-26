@@ -1,97 +1,35 @@
-# 03 · 离线语音唤醒、跨 60 秒连续收音与零间隔流式 TTS 规范
+# 03 · 唤醒、收音与语音播报
 
-本文档详解 Jarvis 免掏手机语音交互链路的完整硬件协议、时序控制与音频工程规范。
+> **本文维护规则（Agent）**　语音流程变化时，分别核对唤醒、收音、提交、播报和插话的触发与结束条件。分开记录日常路径和兼容路径，时延与听感结论注明验证条件。（[项目总纲](../../AGENTS.md)）
 
-对应源码：`core/assistant/Assistant.kt`、`core/assistant/CustomWakeWord.kt`、`app/.../jarvis/JarvisBridge.kt`、`app/.../jarvis/PhoneVoiceCapture.kt`、`app/.../jarvis/PhoneNeuralTts.kt`、`server/jarvis/jarvisd.py`、`server/jarvis/codex_hub.py`、`server/jarvis/speech_engine.py`、`server/jarvis/neural_voice.py`、`server/jarvis/qwen_voice.py`。
+按[场景 01–05](../SPEC.md#语音与阅读)验证眼镜交互，按[场景 13](../SPEC.md#设备与连接)检查断开与恢复。下文记录现有代码和[基线设备](README.md)约束。静音阈值及计时器用于定位实现，不能代替场景验收。信令与兼容条件见[桥接手册](07-jarvisd-bridge-and-mcp-api.md)。
 
----
+## 1. 唤醒与录入
 
-## 1. 眼镜离线唤醒芯片（Qualcomm DSP）门控规范
+[JarvisBridge.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 在 `ensureGlassesWakeArmed` 中检查设备和录入状态。设备设置读写必须遵守[去重与保护条件](06-settings-and-mobileconfig.md)。
 
-### 1.1 四个核心 RLDrive 设置键的真实硬件语义
+| 设置键 | 接管要求 |
+| --- | --- |
+| `wakeword_enabled` | 保持 `true`。基线固件的原生与自定义唤醒共用此开关。禁止为屏蔽原生助手而关闭它。 |
+| `custom_wake_word_enabled`、`hatch_enabled` | 有已录入的自定义短语时确保启用。 |
+| `wakeword_sound_enabled` | 屏蔽原生提示音时设为 `false`，保留唤醒能力。 |
 
-在 `greatwhite`（`v131`）固件上，离线唤醒由低功耗高通音频 DSP 硬件处理（仅当镜腿展开 `hinge == OPEN` 时供电监听）：
+[WakeWordModel](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/WakeWord.kt) 负责录入界面。检查 `validPhrase` 对去除首尾空白后长度的要求。当前需录入 3 份样本，单份不足 `MIN_BYTES` 时重录。这些限制来自手机实现。
 
-| 设置键（`svc33` RLDrive） | 真实硬件作用 | Jarvis 标准值 | 说明 |
-| --- | --- | --- | --- |
-| **`wakeword_enabled`** | **整个离线唤醒 DSP HAL 的总电源门控** | **`"true"`（必开！）** | **高危禁区**：设为 `"false"` 会把自定义唤醒词芯片一并断电，导致 `"Hi Jarvis"` 完全失效！ |
-| **`custom_wake_word_enabled`** | 自定义唤醒词声学模型开关 | **`"true"`** | 录入 3 遍唤醒词成功后开启 |
-| **`hatch_enabled`** | 自定义离线短语匹配引擎（Muse/Hatch）开关 | **`"true"`** | 与 `custom_wake_word_enabled` 联动开启 |
-| **`wakeword_sound_enabled`** | 原生 Meta `"Hey Meta"` 唤醒叮咚提示音 | **`"false"`** | 静音原生 Meta 提示音，改由 Jarvis 自身在麦克风真正就绪时播放清脆提示音 |
+录入协议由 [CustomWakeWord.kt](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/CustomWakeWord.kt) 管理。`EV_SESSION_BEGIN (390)` 开启会话，`EV_CAPTURE_CONTROL (394)` 采集样本，`EV_BATCH_ENROLLMENT (386)` 提交短语和样本，`EV_RESULT (368)` 返回结果。结束或取消均需关闭会话（`EV_SESSION_END (391)`）。启动或连接恢复时用 `closeStaleWakeEnrollmentSessions()` 清理残留录入会话，避免它继续占用麦克风。
 
-### 1.2 自定义唤醒词端侧训练协议（`CustomWakeWord.kt`）
+## 2. 从触发到可以说话
 
-自定义唤醒词（如 `"Hi Jarvis"` / `"Hey Jarvis"`，至少 4 个字母）**100% 在眼镜本地芯片训练建模，无需连接 Meta 云端**：
-1. `EV_SESSION_BEGIN (390)`：传入 `{1: sessionId, 2: phrase}`。**注意：会话打开期间，眼镜会暂停一切日常语音唤醒监听！**
-2. 连续 3 次调用 `EV_CAPTURE_CONTROL (394)` `{1: true, 2: requestId}` 采集 16kHz 单声道样本（切掉首尾静音后需 `>= 8000` 字节）。
-3. `EV_ENROLL (386)`：将短语文本与 3 段录音一次性发给眼镜本地训练，眼镜返回 `EV_ENROLL_RESULT (368)`。
-4. `EV_SESSION_END (391)`：**必须关闭录入会话**。若用户在录入中途杀掉 App 导致残留 `open_sessions`，`JarvisBridge.closeStaleWakeEnrollmentSessions()` 会在每次连接就绪时自动补发 `391` 解锁唤醒。
+1. [Assistant.kt](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 在 `svc15` 处理 `MT_START_INTERACTION (1023)` 等触发。接管时检查硬件交互与语音流头是否属于同一轮，防止重复触发或与旧版内置回复路径争用。
+2. 检测唤醒后进入准备状态。立即请求 `dismissNativeWakeOverlayNow` 收起原生浮层，关闭事件之间不要人为插入延时。发送关闭请求与浮层实际消失是两个观察点。
+3. `interceptedWakes` 记录已接管的交互。`Assistant.kt` 对相应的 `MT_STREAM_AUDIO` 有忽略分支。`JarvisBridge.handleHardwareWakeDismissedReady` 再启动录音，眼镜路径使用 `streamContinuous`。有权限时 `startWakePreRoll` 尝试用手机麦补录启动期间的声音。
+4. **收到当前轮次的首帧真实非零 PCM 后**，`notifyMicLive` 才能通知 `mic.started`、播放就绪提示并按设置显示「正在听」。手机在本地更新计时，Mac 不代推收音提示。`wake.detected`、开麦请求或上一轮的迟到回执均不算就绪。
 
----
+**连说仍待实测。** 能录入短语、能收到唤醒事件、能连续获得唤醒前后的语音，是三件不同的事。手机补录开始于触发之后，不能证明眼镜侧保留了第一音节。把手机锁屏放入口袋，分别验证连说与停顿后提问，核对实际输入来源、首字和整句，不以就绪提示代替录音核对。
 
-## 2. 0ms 原生 Meta 浮层消隐与“零死麦窗”时序
+眼镜单次采集存在约一分钟的设备边界。忽略 `6106` 头部后尚未收到音频时的空 `6101`。已有音频后再接到结束标记才结束本次采集。`streamContinuous` 在需要时重新发起采集，`mic.rollover` 只记录续流。验证时检查边界两侧的词是否齐全，还要单独验证应用的整轮时长上限。现有结束路径依次调用 `capture(false, request)` 和 `end(session)`，未显式等待设备流结束。若下一次唤醒失败，检查停止采集后是否等到结束事件或有界的静默期再关闭会话。
 
-当佩戴者喊出 `"Hi Jarvis"`（或长按右镜腿）时，眼镜固件会先拉起原生 SystemUI 助手浮层并在 `svc15` 发送 `MT_START_INTERACTION (1023)`。若不立即接管关闭，原生浮层会悬停 5 秒并阻塞提词器与连续收音。
-
-```mermaid
-sequenceDiagram
-    participant G as Meta 眼镜 (svc15 / svc28)
-    participant A as Android (Assistant + JarvisBridge)
-    participant M as Mac (jarvisd)
-
-    G->>A: 1. MT_START_INTERACTION (1023)
-    A->>M: 2. WS wake.detected (phase = starting，绝不提前显示“请说话”！)
-    A->>G: 3. 0ms 瞬时连发 dismissNativeWakeOverlayNow (ev71+ev52("")+ev342+静音VARM+ev60(false)+ev392)
-    Note over G,A: ~50-80ms 原生浮层彻底关闭，同时手机麦可选开启预卷缓冲
-    A->>G: 4. EV_CAPTURE_CONTROL (394) 开启连续宽带麦克风流 (950ms 快速重试机制)
-    G->>A: 5. 6106 Header -> 忽略首帧空 6101 -> 首帧真实非零 16kHz PCM 到达！
-    A->>G: 6. notifyMicLive: 0ms 本地立即渲染 svc28 HUD「● 正在听 00:00 请直接说话…」
-    A->>M: 7. WS mic.started + 连续二进制 16kHz PCM16 音频帧
-```
-
-**两条硬性体验铁律**：
-1. `dismissNativeWakeOverlayNow` 内部严禁穿插 `delay(20)`，所有关闭事件必须 0ms 紧贴发出；
-2. **看到「请直接说话」= 麦克风 100% 已经在录**：严禁在 `wake.detected` 阶段提前把「请直接说话」推上镜片，必须在首帧真实非零 PCM 抵达 `notifyMicLive` 时才渲染「● 正在听 00:00」。
-
-> 上报 `audioInput = "codex_direct"` 的手机在第 7 步只发送 `mic.started`（以及续流时的 `mic.rollover` 簿记），连续 PCM 全部留在手机本地编码，隧道里不出现任何音频帧，详见第 5 节。
-
----
-
-## 3. 跨 60 秒固件上限的无限长语音续流（`streamContinuous`）
-
-眼镜 `svc15` 的 `EV_CAPTURE_CONTROL (394)` 采样流有两个固件怪癖：
-1. **首帧假结束符**：在发出 `6106`（`MT_ENROLLMENT_HEADER`）后，固件会紧跟着发一个**空的 `6101`（`MT_STREAMER_END`）**——必须忽略该起始空帧，不能当作录音结束！
-2. **单次 60 秒硬上限**：每录满约 60 秒，固件会发第二个 `6101` 强制掐断当前 take。
-   - **标准续流机制**：`CustomWakeWord.streamContinuous` 捕获到 60 秒边界的 `6101` 后，立即在后台无缝发起下一轮 `EV_CAPTURE_CONTROL(start=true)`，同时向 `jarvisd` 发送 `mic.rollover`；
-   - `jarvisd` 收到 `mic.rollover`（或在满 28 秒且检测到 0.45 秒自然停顿静音时）自动将前半段音频交由离线 `SenseVoice` 高精度定稿落盘并清空滚动内存缓冲，从而支持**数分钟长段口述零丢字、内存恒定**。
-
-> 手机自持轮次下 `mic.rollover` 仅作簿记：`PhoneVoiceCapture` 在端侧把整段音频连续编码为单个文件（上限 `120s`），`jarvisd` 不再分段转写落盘。
-
----
-
-## 4. 零句间间隔流式 TTS 与全双工反回声打断
-
-### 4.1 为什么会出现 3~5 秒的句间停顿（以及标准架构如何彻底消除）
-
-1. **网络层（`neural_voice.py`）**：
-   - Edge ReadAloud（`speech.platform.bing.com`）要求使用 `audio-24khz-48kbitrate-mono-mp3`（含 `sentenceBoundaryEnabled: true`）；
-   - **严禁预开闲置 WebSocket 等待 LLM 思考**（服务端 ~2.5 秒无 `ssml` 即主动半关闭连接），**严禁复用已收完 `turn.end` 的旧 WebSocket**（会导致下一句卡死在 `3.8s` 超时），且必须使用 **`family=socket.AF_INET`（纯 IPv4）+ `trust_env=False` 直连优先 + 失效代理 300s 熔断**；
-   - 正确做法：复用常驻 `aiohttp.TCPConnector` Keep-Alive TLS 连接池，每次合成将 `Path:speech.config` 与 `Path:ssml` 原子连发，每累积 `960B` MP3（约 160ms）增量解码输出 24kHz PCM16，并裁掉句尾超过 `45ms` 的多余静音。
-2. **调度层（`jarvisd.py` 合并预取管道 Coalescing Prefetch）**：
-   - **首句（Batch 0）**：满 ~10~38 字且遇到句末标点时 **0ms 等待立即合成**，保证首字出声延迟极低；
-   - **后续句（Batch 1..N）**：当屏幕上已生成多行文本时，后台预取协程自动排空队列，将多句**合并为 ~165 字的完整自然段落**在首句播放期间提前合成完毕，使句间等待间隔降为 **0.00 秒**。
-3. **离线兜底（`qwen_voice.py`）**：断网时自动无缝降级到本机 Apple Silicon `Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit`（`streaming_interval = 0.34s`，仅保留 50ms 尾帧裁剪缓冲）。
-
-### 4.2 蓝牙 A2DP 播放与反回声全双工插话（Barge-in）
-
-- Android `startLocalSpeaker` 显式优先路由至 `AudioDeviceInfo.TYPE_BLUETOOTH_A2DP`（24kHz 16-bit 单声道，`48,000B` = 1.0 秒缓冲区 + `120ms` 预缓冲防蓝牙欠载爆音），并在硬件真实播完最后一帧时回发 `tts.done`。
-- 开启全双工插话（`fullDuplexBargeIn`）时，`speech_engine.is_genuine_barge_in` 会对比实时识别文本与当前正在播报的 `active_tts_text`：若字符重合度 `>= 65%` 判定为开放式扬声器声学自回声予以丢弃；一旦命中打断关键词（“等等 / 停一下 / 不对 / Jarvis”）或非回声真实语句，立即下发 `tts.interrupt(promoteBargeTurnId)` 并保留开头 ~0.56 秒预卷语音无缝转入新一轮对话。
-
----
-
-## 5. 手机自持语音轮次与端侧神经 TTS（隧道零 PCM）
-
-手机经常经 5G / Tailscale DERP 中继连接 Mac，往返延迟约 `350ms`。因此只要手机上报了 `audioInput = "codex_direct"` 与 `ttsEngine = "phone_edge"`，**麦克风 PCM 与 TTS 音频帧都必须留在手机本地**，隧道里只跑信令、文本和整段压缩语音。未上报这两项能力的旧版桥继续走第 2~4 节的二进制帧链路，`jarvisd` 的服务端 ASR / TTS 原样保留。
+## 3. 眼镜唤醒后的语音路径
 
 ```mermaid
 sequenceDiagram
@@ -99,44 +37,53 @@ sequenceDiagram
     participant P as Android (JarvisBridge)
     participant M as Mac (jarvisd)
     participant C as Codex 主控
-    participant E as Edge ReadAloud
+    participant E as 在线合成服务
 
-    U->>P: 点击 / 唤醒（0ms 本地开麦）
-    P->>M: mic.local_start
+    U->>P: 通过眼镜唤醒，手机发起收音
+    P->>M: wake.detected
     Note over P: 首帧真实 PCM 到达后才上屏「● 正在听」
     P->>M: mic.started
     U->>P: 说话
     Note over P: 端侧 VAD 断句 + AAC-LC 整段编码
-    P->>M: mic.audio（单个 m4a，Base64）
+    P->>M: mic.audio（单个语音文件，Base64）
     M->>C: turn/start（text + localAudio）
     C-->>M: 回答增量
     M-->>P: tts.start(mode=phone) → tts.clause ×N → tts.end
     P->>E: 逐句合成（至多 2 句并发）
-    E-->>P: MP3 → 24kHz PCM → A2DP 播放 + 镜片 0ms 翻页
-    P->>M: tts.done（硬件播完最后一帧）
+    E-->>P: MP3
+    Note over P: 解码为 24 kHz PCM，尝试路由至眼镜，按播放进度翻页
+    P->>M: tts.done（手机完成播放流程）
 ```
 
-### 5.1 上行：端侧断句 + 整段编码（`PhoneVoiceCapture.kt`）
+### 输入和提交
 
-| 环节 | 规范 |
+- [PhoneVoiceCapture.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/PhoneVoiceCapture.kt) 中的 `PhoneAudioTurnRecorder` 依据声音强度、尾部静音和录音时长判停。当前累计约 240 毫秒人声后，尾部静音达 1.35 秒会触发提交。整轮超过 10 秒后，静音阈值增至 1.85 秒。手动提交不走静音判停。两种方式都受 120 秒整轮上限约束。调试时核对 `PAUSE_SUBMIT_MS`、`PAUSE_SUBMIT_LONG_MS` 和 `MAX_DURATION_MS`，覆盖短问、长句、无声和用户改口。
+- 默认无人声等待上限为 7.5 秒。采集器只知道语音是否暂时停下。当前路径尚不能证明 Codex 能要求继续收听、将多段语音合并后再作答或选择不回答。校验时要区分本地切段和语义上的发言结束。
+- 手机优先把整段语音编码为 AAC-LC（M4A），编码不可用时用 WAV。只提交一个 `mic.audio` 文件，桥接连接不可用时通过 `POST /api/v1/chat/audio` 补交。沿用原 `turnId`，处理拒绝、取消和超时时只结束对应轮次。
+- [Mac 服务](../../server/jarvis/jarvisd.py) 将录音作为 `localAudio` 交给 [Codex 主对话](../../server/jarvis/codex_hub.py)。该路径没有转写文本可供关键词匹配。历史可能只显示「语音指令」。[场景 06](../SPEC.md#媒体与留存)要求另行留存原声与转写，不能因转写未完成阻塞语音提交。
+
+### 合成、播放与翻页
+
+- `tts.start(mode = "phone")` 开始播报，`tts.clause` 携带文本与原文偏移，`tts.end` 表示服务端已发完。[PhoneNeuralTts.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/PhoneNeuralTts.kt) 中的 `PhoneClauseSpeaker` 按顺序播放，最多同时预合成两句。
+- **Edge 连接生命周期**　手机和 Mac 使用 Edge 时均不得预开闲置 WebSocket，或复用已经收到 `turn.end` 的连接。每句建立新连接并连续发送 `speech.config` 和 `ssml`。复用底层连接池与复用已结束的语音会话是两件事。
+- 手机在线合成失败时可尝试系统离线中文语音。仅离线模式缺少语音包时应报告失败，不得改走在线服务。此处只合成已有文字。Codex 不可用时没有本地作答的产品需求。
+- 手机将音频解码为 24 kHz PCM，优先路由至眼镜 A2DP。根据播放头和文本偏移估计[镜片页码](05-display-hud-and-virtual-band.md)。`tts.done` 是手机播放流程的收尾回执，不能证明眼镜已播完最后一个字。排查尾音时检查 `drainAndFinish` 中的预期帧数、实际播放头和等待超时。
+
+[现有测试](../../app/src/test/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridgeTest.kt)中 `clauseSpeakerSkipsFailedClauseAndStillFinishes` 覆盖了跳过失败句后仍然结束的行为。验收还须核对普通句是否漏读、[手动翻页](05-display-hud-and-virtual-band.md#手动阅读)是否立即停止播报、眼镜断开后是否发生手机外放或重连续播。优先选择 A2DP 无法单独保证输出设备。
+
+### 播报中插话与播完追问
+
+| 时点 | 实现与核对条件 |
 | --- | --- |
-| 开麦 | `requestToggle` / `requestStartVoice` / `requestStopVoice` 在手机本地 `0ms` 启停麦克风，并只以 `mic.local_start` / `mic.cancelled` 向 `jarvisd` 同步轮次簿记 |
-| 「正在听」 | 仍然只在 `notifyMicLive`（首帧真实非零 PCM）之后上屏，由本地秒级刷新器绘制「● 正在听 mm:ss」；`jarvisd` 不代推任何收音提示 |
-| 断句 | `PhoneAudioTurnRecorder` 能量 VAD：`VOICE_ACTIVE_RMS = 0.012`、`PAUSE_RMS = 0.0065`；累计 `240ms` 人声后开轮，尾部静音 `1.35s`（整轮超过 `10s` 后为 `1.85s`）自动提交；未开轮时超过 `noSpeechTimeoutSec`（默认 `7.5s`）判为 `no_speech`；任何轮次到 `120s` 硬上限强制提交；按住说话（`autoEndpoint = false`）只受硬上限约束 |
-| 编码 | `MediaCodec` AAC-LC `24kbps` + `MediaMuxer` 实时写入应用私有缓存 `.m4a`；编码器不可用或中途失败时改交 `encodePcm16LeToWavBytes` 生成的完整 WAV，绝不丢话 |
-| 上传 | 整段编码完成后只发一帧 `mic.audio`；WebSocket 不通时改走 `POST /api/v1/chat/audio`，重试由 `jarvisd` 按 `turnId` 去重，保证只回答一次 |
+| 播报中 | 开启插话且有权限时，`startBargeInMonitor` 使用手机麦的声音强度检测插话，触发后 `promoteLocalBarge` 可携带缓存帧沿用手机麦。能量检测不能识别说话人。核对口袋收音、旁人声音、播报回声和插话首字。 |
+| 播报后 | `jarvisd` 根据免手持状态、播报状态和 `_ANSWER_ASKS_QUESTION_RE` 判断是否等待回答。对应 `tts.done` 到达后，服务空闲时尝试开启眼镜麦，设定 6.5 秒无声超时。普通回答后不保证免唤醒续听。 |
 
-### 5.2 下行：纯文本分句 + 端侧合成（`PhoneNeuralTts.kt`）
+插话要核对旧播报何时停下、新输入是否完整传回和 Codex 收到的上下文。佩戴者对旁人说的话也应完整交付，由 Codex 决定是否回应。普通追问和 Codex 等待答复要分别验证，固定的追问超时尚不能证明后者有更长的思考时间。
 
-1. **信令**：`jarvisd` 依次下发 `tts.start(mode = "phone")` → 若干 `tts.clause` → `tts.end(mode = "phone")`；手机播完最后一帧后回 `tts.done`，`jarvisd` 收到后才离开 `speaking`（免唤醒追问也在此刻打开）。`tts.start` 不带 `mode = "phone"` 时手机仍按旧的二进制帧链路播放。
-2. **分句**：`tts.clause.text` 是回答原文的连续切片，`charStart / charEnd` 是其在最终回答中的字符偏移。首句 ≤ `26` 字（硬上限 `34`），其后 ≤ `82` 字（硬上限 `88`），且永不在 Markdown 链接、加粗、行内代码或反引号围栏中间断开；手机端 `StreamingSpeechCleaner` 跨分句维护代码围栏状态，围栏内的代码只播报「代码已写入会话」。
-3. **合成**：`PhoneClauseSpeaker` 按序播放并允许至多 `2` 句并发预合成；每句新建 Edge ReadAloud WebSocket（`Proxy.NO_PROXY` 直连优先、系统代理兜底），`speech.config` 与 `ssml` 原子连发，收完 `turn.end` 即弃用，与第 9 条红线完全一致；完全断网时自动落到 Android 系统 `TextToSpeech` 离线音色。`EdgeReadAloudDrm.generateSecMsGecV2` 按 5 分钟时间桶生成 `Sec-MS-GEC` 令牌。
-4. **播放**：解码为 `24kHz` PCM16，经 `OpenEarPcm24kMaster` 响度母带后写入 `AudioTrack`（优先路由眼镜 A2DP）；`5,760B`（`120ms`）预缓冲保证起播不欠载，运行中欠载则暂停并以 `17,280B`（`360ms`）重新蓄水。气泡重播与音色试听全部在手机本地完成。
-5. **镜片翻页**：手机用 `paginateLocalHudWithOffsets` 对回答原文分页并记录每页起始偏移，播放中由 `AudioTrack.playbackHeadPosition`（叠加蓝牙与朗读提前量 `31,200B`）映射到当前字符位置并 `0ms` 翻页。`jarvisd` 不重绘这份文稿，只用 `hud.local_page` 镜像页码；REST / MCP / 语音翻页通过 `hud.show(pageAction, pageIndex, turnId)` 移动游标，手机在自己的分页上跟随。
+## 4. 旧桥兼容路径
 
-### 5.3 Mac 端：不转写、不合成（`jarvisd.py` / `codex_hub.py`）
+未声明相应能力时，Mac 才处理该方向的实时语音。不能用旧路径的结果证明手机路径也有实时字幕、关键词识别或回声过滤。
 
-- `mic.audio`（与 `POST /api/v1/chat/audio`）落到 `~/Library/Application Support/Jarvis/audio_cache`（属主只读写的 `0600` 文件，仅保留最新 `30` 个，永不进入仓库），随后作为 `{"type": "localAudio", "path": ...}` 输入直接交给 `Jarvis · 眼镜主控`；提示词只有 `[系统语音直通：…]` 说明与可选的视觉 / 个人偏好备注，Mac 端不做任何 ASR。
-- 没有转写文本，因此不走关键词快路径与拍照正则；已入队的异步画面，或 `45s` 内实体快门拍下的 `>= 480px` 原图，会随语音一并附上（蓝牙缩略图永不入模）。
-- 手机自持的轮次没有 PCM 可供判断超时，`jarvisd` 以 `135s` 看门狗兜底复位失联的轮次；等待 `tts.done` 的时长按文本长度估算，手机离线时不会卡住状态机。
-- 历史记录里纯语音轮次显示为「语音指令」（`hasAudio = true`），不暴露内部系统备注。
+- **输入**　[speech_engine.py](../../server/jarvis/speech_engine.py) 提供 Zipformer 流式识别和 SenseVoice 分段识别。`is_genuine_barge_in` 利用候选文本与正在播报的内容判断插话，该方法依赖转写。
+- **输出**　[neural_voice.py](../../server/jarvis/neural_voice.py) 的 Edge 路径使用常驻 IPv4 `TCPConnector`（`AF_INET`、`trust_env=False`），遵循上面的连接生命周期。`jarvisd` 优先处理首句，合并预取后续分句。预取可减少等待，无法保证没有句间停顿。
+- **本机合成**　依赖和模型就绪时可使用 [Qwen3-TTS](../../server/jarvis/qwen_voice.py)。手机的系统离线语音由 Android 独立提供。

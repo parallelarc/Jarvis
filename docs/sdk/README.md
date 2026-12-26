@@ -1,70 +1,31 @@
-# Meta 眼镜协议与 Jarvis 硬件桥 SDK 标准手册
+# 眼镜与桥接 SDK 索引
 
-欢迎查阅 **Jarvis 硬件协议与外设桥 SDK 文档库**。本目录将本项目在 **Meta Ray-Ban Display**（内部机型代号 `greatwhite`，基线固件 `v131.0.0.187.270`）及同代无屏 Meta 智能眼镜上完整逆向、打通并真机验证的底层接口，整理为类似官方硬件 SDK 的标准参考手册。
+> **本文维护规则（Agent）**　分册、场景编号、模块或调用入口变化时，对照产品规格和仓库路径更新阅读导航和跨模块指引。系统分工由架构文档维护，具体约束由对应分册维护。（[项目总纲](../../AGENTS.md)）
 
-> **设计目标**：让任何新接手的开发者或 AI Agent 在 **10 分钟内**摸清从蓝牙加密帧、服务总线到 Mac 端 MCP 工具的全栈调用路径，并彻底避开固件底层的隐性陷阱。
+先用[产品体验规格](../SPEC.md)定位场景，用[系统架构](../ARCHITECTURE.md)确认两端分工。修改下列模块前，按工作范围阅读涉及的分册。分册号与 SPEC 场景号独立。分册记录现有技术能力、限制与兼容路径。固件有某项服务、工具已注册或界面存在入口，均不代表产品要求开放这项功能。
 
----
+## 按改动查分册
 
-## 1. 全栈分层架构
-
-```mermaid
-flowchart TB
-    subgraph Glasses["Meta Ray-Ban Display (greatwhite · v131)"]
-        DSP["高通离线唤醒 DSP + 双麦阵列"]
-        ISP["12.2MP 硬件 ISP + Robusta 快门"]
-        HUD["600x600 光波导镜片 (App 35 提词器)"]
-        BandRx["svc52822 无线手势接收器"]
-    end
-
-    subgraph Android["Android 瘦硬件外设桥 (com.macedonga.visor.lab)"]
-        Transport["core:transport · BLE L2CAP / RFCOMM / Wi-Fi Direct TCP"]
-        Session["core:session · AirShield ECDH 加密 & 多子流复用 (Stream 0..63)"]
-        Identity["core:identity · svc36 主信任 & svc79 星座信任"]
-        Services["core:connection / media / settings / assistant + VirtualBand"]
-        Bridge["JarvisBridge · 单一持久 WebSocket 外设桥"]
-    end
-
-    subgraph Mac["macOS 中枢 (jarvisd :18768 + Codex 主控)"]
-        Hub["jarvisd.py · 状态机 / 多页 HUD 时间轴同步"]
-        Speech["speech_engine.py · Zipformer + SenseVoice + IPv4 Edge Neural / MLX Qwen3 TTS"]
-        MCP["三大常驻 MCP (jarvis_glasses 27 + jarvis_phone 14 + codex_orchestrator 5)"]
-        Master["Codex 主控会话 · Jarvis · 眼镜主控"]
-    end
-
-    Glasses <-->|"AirShield (蓝牙常驻 + svc10 5GHz Wi-Fi Direct 并发提速)"| Transport
-    Transport --> Session --> Identity --> Services --> Bridge
-    Bridge <-->|"WS /ws/bridge (JSON 控制帧 + 二进制 PCM 音频流)"| Hub
-    Hub <--> Speech
-    Hub <--> MCP <--> Master
-```
-
----
-
-## 2. SDK 文档分册导航
-
-| 章节 | 文档路径 | 核心覆盖内容 |
+| 工作范围 | 源码入口 | 修改前阅读 |
 | --- | --- | --- |
-| **01** | [01-transport-and-airshield.md](01-transport-and-airshield.md) | BLE L2CAP / RFCOMM / Wi-Fi Direct 物理传输层、DataX `4 + length` 帧结构、`secp256r1` AirShield 加密握手、子流中继与 `svc10` 无感双链路提速 |
-| **02** | [02-service-catalog.md](02-service-catalog.md) | DataX 全服务号（`svc5` ~ `svc53210`）速查表、MessageType / NetEvent 操作码字典与源码类映射 |
-| **03** | [03-voice-wake-and-audio.md](03-voice-wake-and-audio.md) | 高通离线唤醒 DSP 门控、录入会话锁解锁、`0ms` 原生浮层消隐、跨 60 秒无感续流收音、A2DP 24kHz 流式 TTS 与全双工反回声打断 |
-| **04** | [04-camera-and-media-pipeline.md](04-camera-and-media-pipeline.md) | `ROBUSTA` 12.2MP 零界面快门、`svc18/svc20` Airship 资产协议、`0.45s` 高清原图拉取、为何严禁喂 `240×320` 蓝牙缩略图、短视频抽关键帧 |
-| **05** | [05-display-hud-and-virtual-band.md](05-display-hud-and-virtual-band.md) | `600×600` 光波导 HUD 几何排版、多页自动分页与语音同步翻页、Display 内置导航/网页 MCP、子流 1 软件虚拟肌电手环（`svc52822`） |
-| **06** | [06-settings-and-mobileconfig.md](06-settings-and-mobileconfig.md) | `svc31` 与 `svc33`（RLDrive）双通道设备设置读写、写入节流防风暴、Wi-Fi BugReport 固件 `MobileConfig` 参数表读写 |
-| **07** | [07-jarvisd-bridge-and-mcp-api.md](07-jarvisd-bridge-and-mcp-api.md) | `/ws/bridge` 双向协议帧参考、`/api/v1/*` REST 接口、三大常驻 MCP 服务共 **46 项工具**完整签名手册 |
-| **08** | [08-pitfalls-and-troubleshooting.md](08-pitfalls-and-troubleshooting.md) | **Top 15 硬件协议禁区与血泪排障速查表**（任何改动前必看） |
+| 传输、主会话、设备身份、Wi-Fi 切换 | [protocol](../../core/protocol/)、[transport](../../core/transport/)、[session](../../core/session/)、[identity](../../core/identity/) | [01 传输与 AirShield](01-transport-and-airshield.md) |
+| 服务号、消息类型、应用意图与字段 | [connection](../../core/connection/) 及相应服务实现 | [02 DataX 服务与操作码](02-service-catalog.md) |
+| 唤醒、连续采集、断句、合成和打断 | [assistant](../../core/assistant/)、[手机语音模块](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/)、[Mac 语音模块](../../server/jarvis/) | [03 唤醒与语音](03-voice-wake-and-audio.md) |
+| 快门、导入、视频抽帧和视觉输入 | [Shutter](../../core/connection/src/main/kotlin/com/parallelarc/jarvis/core/connection/Shutter.kt)、[media](../../core/media/) | [04 相机与媒体](04-camera-and-media-pipeline.md) |
+| 镜片排版、翻页、显示工具与虚拟手环 | [Teleprompter](../../core/connection/src/main/kotlin/com/parallelarc/jarvis/core/connection/Teleprompter.kt)、[band](../../app/src/main/kotlin/com/parallelarc/jarvis/band/) | [05 镜片与虚拟手环](05-display-hud-and-virtual-band.md) |
+| 设备设置和固件参数 | [settings](../../core/settings/)、[GlassesConfig](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/GlassesConfig.kt) | [06 设置与 MobileConfig](06-settings-and-mobileconfig.md) |
+| 手机与 Mac 桥接、历史、接口与工具 | [Android 桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/)、[Mac 服务](../../server/jarvis/) | [07 桥接与 MCP](07-jarvisd-bridge-and-mcp-api.md) |
+| 排查跨模块异常 | 先确认设备、触发入口及实际走过的分支 | [08 故障排查](08-pitfalls-and-troubleshooting.md) 和涉及的分册 |
 
----
+## 按产品场景交叉检查
 
-## 3. 常见需求快速索引（How-To Cookbook）
+| SPEC 场景 | 相关分册 | 应核对的边界 |
+| --- | --- | --- |
+| [01–05 语音与阅读](../SPEC.md#语音与阅读) | 03、05、07，唤醒设置另查 06 | 实际收音与就绪提示，语音分段与 Codex 决策，播放进度与手动翻页。 |
+| [06–08 媒体与留存](../SPEC.md#媒体与留存) | 03、04、07，导入切换另查 01 | 本地保存、按需传送、主对话实际输入与事后回看。 |
+| [09–11 操作与确认](../SPEC.md#操作与确认) | 07 及相应设备分册 | Codex 的询问、用户原声、设备权限和实际执行回执。 |
+| [12–15 设备与连接](../SPEC.md#设备与连接) | 01、05、06、07，声音路由另查 03 | 佩戴与连接、主对话身份、离线补交、镜片呈现与虚拟手环。 |
 
-- **想在镜片上投送一段中文或长篇多页回复？**
-  - Mac / MCP 侧调用 `glasses_hud_show(text)` 或 `state.present_hud_document(text)`；分页与字宽规范详见 [05-display-hud-and-virtual-band.md](05-display-hud-and-virtual-band.md)。
-- **想不打断对话、不跳转眼镜菜单静默拍一张高清实拍图？**
-  - 调用 `glasses_take_photo(high_res=False)`（自动触发 `ROBUSTA` 12.2MP 快门并经 `svc10` 无感双链路回传 `1920×2560` 高清图，`high_res=True` 回传 `3024×4032` 原图）；详见 [04-camera-and-media-pipeline.md](04-camera-and-media-pipeline.md)。
-- **想让眼镜用自然拟真音色说一段话且句间零卡顿？**
-  - 调用 `glasses_speak(text, voice_id="xiaoxiao"|"yunxi")` 或走 `_run_codex_and_speak` 合并预合成管道；详见 [03-voice-wake-and-audio.md](03-voice-wake-and-audio.md)。
-- **想模拟肌电手环滑动/点击操控眼镜原生界面？**
-  - 调用 `glasses_band_gesture(gesture="scroll_down"|"select"|"back"|"wake")`；底层握手详见 [05-display-hud-and-virtual-band.md](05-display-hud-and-virtual-band.md)。
-- **想读写眼镜底层设置（如勿扰、亮度、唤醒开关）或固件隐藏开关（MobileConfig）？**
-  - 日常设置走 `GlassesSettings`（`svc31/svc33`），固件实验开关走 `GlassesConfig`（`config_read / config_set`）；详见 [06-settings-and-mobileconfig.md](06-settings-and-mobileconfig.md)。
+涉及设备消息时，用 02 核对服务号和字段。用 08 查历史故障，再回到对应模块确认适用条件。
+
+这些记录主要针对 Meta Ray-Ban Display（`greatwhite`，原设备基线固件 `v131.0.0.187.270`）。固件观察和性能结果仅适用于注明的测试条件。
