@@ -1,42 +1,36 @@
-# Jarvis Mac 常驻中枢 (`server/jarvis`)
+# Jarvis 的 Mac 服务
 
-单端口（默认 `18768`）统一承载 Android 眼镜硬件外设桥持久 WebSocket（`/ws/bridge`）、手机「对话」Tab 历史流与手动触发接口、Apple Watch 双指互点 REST 接口、本地流式/分段中文语音识别、零句间间隔双引擎神经语音合成、镜片多页 HUD 时间轴同步翻页，以及接入本机共享 Codex 守护进程的**三大常驻 MCP 服务（共 46 项工具）**。
+> **本文维护规则（Agent）**　运行依赖、启动方式或服务行为变化时，对照管理脚本和服务入口更新命令、影响与验证方法。只记录可复用的操作，不记录特定机器某次运行的结果。（[项目总纲](../../AGENTS.md)）
 
-> 完整双向协议帧字段与全部 46 项 MCP 工具签名详见 [../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md)。
+## 运行条件
 
----
+以下命令从仓库根目录执行。服务分工见[系统架构](../../docs/ARCHITECTURE.md)，连接方式与接口字段见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md)。
 
-## 1. 服务管理命令
+- [管理脚本](jarvis.sh) 使用 macOS 用户会话中的 `launchctl` 和已安装依赖的 `$HOME/Library/Caches/jarvis-build/p1/venv/bin/python`。脚本不负责创建环境或安装开机自启项。
+- [Codex 会话适配](codex_hub.py) 需要已登录的本机共享控制服务。默认套接字为 `~/.codex/app-server-control/app-server-control.sock`。日常对话使用持久的「Jarvis · 眼镜主控」会话。局域网、USB 转发和远程网络地址应指向同一台 Mac。
+- [服务入口](jarvisd.py) 默认监听端口 `18768`。自定义端口时检查服务、手机、工具请求和 USB 转发是否一致。
 
-```sh
-./jarvis.sh start      # 热注册三大 MCP + 确保「Jarvis · 眼镜主控」会话就绪 + 启动 launchd 后台服务
-./jarvis.sh status     # 查看运行 PID、局域网/USB/Tailscale 地址、Token 与最近日志
-./jarvis.sh restart    # 修改 server/jarvis/*.py 后必须执行重启使新代码生效！
-./jarvis.sh stop       # 停止后台服务并清理 USB 端口转发
-./jarvis.sh logs       # 实时跟踪 jarvisd.log 与 jarvisd-error.log
-```
+## 操作及影响
 
----
-
-## 2. 核心源码文件职责
-
-| 文件 | 说明 |
+| 命令 | 行为 |
 | --- | --- |
-| `jarvisd.py` | Starlette 单端口核心状态机：语音轮次生命周期、硬件口令零延迟快路、高清实拍预抓取、多句合并 TTS 预取协程、多页 HUD 音频时钟同步翻页 |
-| `speech_engine.py` | 语音处理引擎：`Sherpa-ONNX Zipformer` 实时流式字幕、`SenseVoice` 离线高精度分段定稿、唤醒前缀剥离、全双工反回声校验、`paginate_for_hud` 光波导分页排版器 |
-| `neural_voice.py` | 在线流式高拟真神经语音（`晓晓 / 晓伊 / 云希 / 云健`）：常驻纯 IPv4 `TCPConnector` 连接池、直连优先与失效代理自动熔断、`speech.config + ssml` 原子连发、响度母带软限幅 |
-| `qwen_voice.py` | Apple Silicon 本机离线 `Qwen3-TTS-12Hz-1.7B-CustomVoice-8bit`（`0.34s` 低延迟流式步长，断网自动无缝接管） |
-| `codex_hub.py` | 通过 `ws+unix://` 直连 `~/.codex/app-server-control/app-server-control.sock`，管理 `Jarvis · 眼镜主控` 会话、历史读取、热注入图片（`steer`）与跨会话调度 |
-| `mcp_glasses.py` | `jarvis_glasses` 常驻 MCP 服务（27 项眼镜感知、相机、多页 HUD、导航、计时器与虚拟手环工具） |
-| `mcp_phone.py` | `jarvis_phone` 常驻 MCP 服务（14 项随身手机 GPS、天气、日历、媒体、通知快捷回复、电话与短信工具） |
-| `mcp_orchestrator.py` | `codex_orchestrator` 常驻 MCP 服务（5 项全电脑 Codex 会话列表、检查、派发/热注入、新建与中止工具） |
-| `register_mcp.py` | 将三大 MCP 服务与免审批策略写入本机 Codex 守护进程并热重载 |
-| `test_jarvis.py` | 覆盖语音分段、唤醒零死麦窗、高清图门禁、多句合并 TTS、多页语音同步 HUD、全双工反回声打断与三大 MCP 的完整单测与集成测试套件 |
+| `server/jarvis/jarvis.sh status` | 查看进程和候选连接地址。脚本会输出令牌及含令牌的手表链接。使用下方过滤命令查看状态。 |
+| `server/jarvis/jarvis.sh start` | 加载或创建令牌，配置本仓库钩子，更新 [Jarvis 工具注册](register_mcp.py) 并确保主会话存在，必要时启动后台任务。连接 USB 手机时尝试建立端口反向转发。 |
+| `server/jarvis/jarvis.sh stop` | 移除后台任务，尝试清理 USB 反向转发。 |
+| `server/jarvis/jarvis.sh restart` | 先停止再启动，会中断连接并重新注册工具。 |
+| `server/jarvis/jarvis.sh logs` | 跟踪本机服务日志。对外提供排查信息前先脱敏。 |
 
----
+启动和重启会运行 `register_mcp.py`，重新注册包括 `codex_orchestrator` 在内的工具，更新本机 Codex 的全局审批与沙箱配置，并尝试结束已有的相关工具进程。启动、重启和状态命令都可能输出凭据，避免原样展示或收集输出。注册清单用于核对运行环境。它不能证明相关操作已获用户确认，也不要求 Jarvis 管理其他 Agent。职责见[操作与确认](../../docs/SPEC.md#操作与确认)。
 
-## 3. 运行测试套件
+## 验证与重新加载
+
+1. 按[开发指南](../../CONTRIBUTING.md)运行 Mac 测试。独立测试进程不会更新常驻进程。
+2. 修改 `server/jarvis/*.py` 后，要使常驻服务加载新代码，必须执行 `server/jarvis/jarvis.sh restart`。重启前查看状态与当前轮次，避免打断正在进行的对话。
+3. 比对重启前后的进程号。等待启动完成，再检查健康接口的 `ok` 和 `phase`。脚本退出并不保证服务已经就绪。
 
 ```sh
-"$HOME/Library/Caches/jarvis-build/p1/venv/bin/python" -m unittest -v test_jarvis.py
+server/jarvis/jarvis.sh status | grep -E 'PID|LastExitStatus|is not running|Jarvis Hub'
+curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:${JARVIS_PORT:-18768}/api/v1/health"
 ```
+
+健康接口只说明服务可响应。排查时分别检查手机桥接是否在线、眼镜是否可用、主对话是否已绑定。验证[断网与换网](../../docs/SPEC.md#设备与连接)时，区分网络恢复补交与重戴后旧回答重播。服务重启会清空进程内去重记录，不能仅凭连接恢复认定问题只提交了一次。若仍异常，按[故障排查表](../../docs/sdk/08-pitfalls-and-troubleshooting.md)区分服务未启动、手机不可达和主会话不可用。
