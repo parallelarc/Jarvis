@@ -519,13 +519,15 @@ class JarvisBridgeTest {
     private fun visualCols(line: String): Int = line.codePoints().map { if (it < 128) 1 else 2 }.sum()
 
     @Test
-    fun followUpHudPreservesAnswerWithinSevenLinesAndThirtyVisualColumns() {
-        // Default config enables both full-duplex barge-in and 8-second continuous follow-up out of the box.
+    fun defaultsKeepGlassesMicClosedDuringPlaybackAndAllowFollowUpAfterward() {
         val defaultCfg = JarvisConfig()
-        assertTrue(defaultCfg.fullDuplexBargeIn)
+        assertFalse(defaultCfg.fullDuplexBargeIn)
         assertTrue(defaultCfg.continuousFollowUp)
         assertEquals(8.0, FOLLOW_UP_NO_SPEECH_TIMEOUT_SEC, 0.0)
+    }
 
+    @Test
+    fun followUpHudPreservesAnswerWithinSevenLinesAndThirtyVisualColumns() {
         // 1. Single-page <= 6 lines: keeps all lines below the follow-up header (<= 7 lines, <= 30 visual cols).
         val single6 = (1..6).joinToString("\n") { "第${it}行简明回答内容" }
         val rendered6 = formatFollowUpHudPage(listOf(single6), 0)

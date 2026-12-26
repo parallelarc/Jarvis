@@ -123,7 +123,7 @@ data class JarvisConfig(
     val hudEnabled: Boolean = true,
     val handsFreeWake: Boolean = true,
     val disableNativeHeyMeta: Boolean = true,
-    val fullDuplexBargeIn: Boolean = true,
+    val fullDuplexBargeIn: Boolean = false,
     val continuousFollowUp: Boolean = true,
 ) {
     val isTailscaleTarget: Boolean get() = isTailscaleServerUrl(serverUrl)
@@ -386,15 +386,16 @@ class JarvisBridge @Inject constructor(
         // Apply defaults only when no explicit preference exists.
         val savedUrl = prefs.getString("server_url", null)
         val savedTok = prefs.getString("token", null)
-        return JarvisConfig(
-            enabled = prefs.getBoolean("enabled", true),
+        val defaults = JarvisConfig()
+        return defaults.copy(
+            enabled = prefs.getBoolean("enabled", defaults.enabled),
             serverUrl = (savedUrl ?: seedUrl).trim(),
             token = (savedTok ?: seedTok).trim(),
-            hudEnabled = prefs.getBoolean("hud_enabled", true),
-            handsFreeWake = prefs.getBoolean("hands_free_wake", true),
-            disableNativeHeyMeta = prefs.getBoolean("disable_native_hey_meta", true),
-            fullDuplexBargeIn = prefs.getBoolean("full_duplex_barge_in", true),
-            continuousFollowUp = prefs.getBoolean("continuous_follow_up", true),
+            hudEnabled = prefs.getBoolean("hud_enabled", defaults.hudEnabled),
+            handsFreeWake = prefs.getBoolean("hands_free_wake", defaults.handsFreeWake),
+            disableNativeHeyMeta = prefs.getBoolean("disable_native_hey_meta", defaults.disableNativeHeyMeta),
+            fullDuplexBargeIn = prefs.getBoolean("full_duplex_barge_in", defaults.fullDuplexBargeIn),
+            continuousFollowUp = prefs.getBoolean("continuous_follow_up", defaults.continuousFollowUp),
         )
     }
 
