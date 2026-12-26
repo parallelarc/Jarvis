@@ -65,13 +65,6 @@ class Looks @Inject constructor(
     /** Every pair's look known so far, by serial: the home shows each pair as it is. */
     val all: StateFlow<Map<String, GlassesLook>> = _all.asStateFlow()
 
-    init {
-        scope.launch {
-            combine(connection.pair, connection.state.map { it.info?.serial }.distinctUntilChanged(), login.status) { pair, told, _ -> pair ?: told }
-                .collect { serial -> if (serial != null) ensure(serial, force = false) }
-        }
-    }
-
     /** The lenses the person chose for [serial] over Meta's record, or null to go by Meta's. */
     fun lensChoice(serial: String): String? = prefs.getString(LENS + serial, null)
 
@@ -106,6 +99,14 @@ class Looks @Inject constructor(
     val pictures: StateFlow<Map<String, ImageBitmap>> = _pictures.asStateFlow()
     private val picturing = Mutex()
     private val askedPictures = mutableSetOf<String>()
+
+    // The first connection emission may call wantPicture immediately on another thread.
+    init {
+        scope.launch {
+            combine(connection.pair, connection.state.map { it.info?.serial }.distinctUntilChanged(), login.status) { pair, told, _ -> pair ?: told }
+                .collect { serial -> if (serial != null) ensure(serial, force = false) }
+        }
+    }
 
     /** Ask Meta once per launch for the picture of [serial]; a failed query is asked again. */
     fun wantPicture(serial: String) {
