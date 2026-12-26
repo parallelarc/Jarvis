@@ -19,6 +19,20 @@ import org.junit.Test
 
 class JarvisBridgeTest {
     @Test
+    fun assetChunksPreserveOrderLengthAndWholeFile() = runBlocking {
+        val bytes = ByteArray(ASSET_CHUNK_BYTES * 2 + 7) { (it % 251).toByte() }
+        val output = java.io.ByteArrayOutputStream()
+        val receipt = streamAsset(bytes.inputStream(), org.json.JSONObject()) { offset, data ->
+            assertEquals(output.size().toLong(), offset)
+            output.write(java.util.Base64.getDecoder().decode(data))
+        }
+        assertArrayEquals(bytes, output.toByteArray())
+        assertEquals(bytes.size.toLong(), receipt.getLong("bytes"))
+        assertEquals(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }, receipt.getString("sha256"))
+    }
+
+    @Test
     fun capturesAreFilteredBeforePagingAndTiesAreStable() {
         fun item(id: String, type: String, time: Long) = org.json.JSONObject()
             .put("captureId", id).put("type", type).put("takenAt", time)

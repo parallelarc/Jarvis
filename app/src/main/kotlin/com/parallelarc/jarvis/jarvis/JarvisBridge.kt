@@ -339,6 +339,7 @@ class JarvisBridge @Inject constructor(
     @Volatile private var lastLiveRawBytes: ByteArray? = null
     @Volatile private var lastLiveHeic: Boolean = false
     @Volatile private var lastLiveTakenAt: Long = 0L
+    private val assetTransfer = AssetTransfer(context, media, shutter) { it === socket && hasGlasses() }
     private val programmaticCapturesInFlight = AtomicInteger(0)
     @Volatile private var bgSyncJob: Job? = null
     @Volatile private var activeWakeInteractionId: String = ""
@@ -905,6 +906,7 @@ class JarvisBridge @Inject constructor(
                     .distinctUntilChanged()
                     .collect {
                         if (!hasGlasses()) {
+                            assetTransfer.disconnected()
                             lensImage.dismiss()
                             stopPresentation(_state.value.turnId)
                             stopLocalSpeaker()
@@ -921,6 +923,9 @@ class JarvisBridge @Inject constructor(
                     .map { it.ready }
                     .distinctUntilChanged()
                     .collect { pushDeviceState() }
+            }
+            scope.launch {
+                shutter.recording.collect { if (!it) assetTransfer.recordingEnded() }
             }
             // Watch physical shutter presses on the glasses: refresh capture list over Bluetooth (~1s preview)
             // and schedule non-blocking background 12MP gallery sync once voice conversation is idle.
@@ -1207,6 +1212,7 @@ class JarvisBridge @Inject constructor(
             .put("ttsEngine", "phone_edge")
             .put("ttsBackend", "xiaomi")
             .put("voiceQuestions", true)
+            .put("assetTransfer", true)
             .put("conversationEnd", true)
             .put("fullDuplexBargeIn", _config.value.fullDuplexBargeIn)
             .put("audioInput", "codex_direct")
@@ -1517,6 +1523,9 @@ class JarvisBridge @Inject constructor(
                         onStreamedAnswerText(tid, finalAnswer, isFinal = true)
                     }
                 }
+            }
+            "camera.asset" -> {
+                scope.launch { assetTransfer.request(ws, msg) }
             }
             "camera.snap" -> {
                 val reqId = msg.optString("requestId")
@@ -3009,6 +3018,7 @@ class JarvisBridge @Inject constructor(
     // ---------------- Camera Preview & Full-Resolution HD Airship Pull ----------------
 
     private suspend fun handleCameraSnap(ws: WebSocket, requestId: String, highRes: Boolean, forAiContext: Boolean = true) {
+        if (assetTransfer.busy) return sendCameraError(ws, requestId, "CAMERA_BUSY")
         val payload = captureBackgroundIspPhotoPayload(highRes = highRes, forAiContext = forAiContext)
         if (!payload.optBoolean("ok", false)) {
             sendCameraError(ws, requestId, payload.optString("error", "CAMERA_SNAP_FAILED"))
@@ -3671,6 +3681,7 @@ class JarvisBridge @Inject constructor(
                         .put("glassesA2dpAvailable", audio?.let { glassesOutput(it) != null } ?: JSONObject.NULL)
                         .put("microphoneActive", activeVoiceCapture != null || bargeMonitorJob?.isActive == true)
                         .put("videoRecording", recording)
+                        .put("cameraTransferBusy", assetTransfer.busy)
                         .put("importing", media.importing.value)
                         .put("displaySupported", isDisplay)
                         .put("interaction", JSONObject(observed))

@@ -1053,6 +1053,68 @@ class JarvisHubTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             asyncio.run(exercise(Path(td)))
 
+    def test_asset_receiver_rejects_wrong_asset_gaps_and_incomplete_files(self):
+        from asset_transfer import AssetReceiver
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            receiver = AssetReceiver(Path(tmp), "clip", True, "voice")
+            event = {"captureId": "clip", "offset": 0, "data": "YWJj"}
+            try:
+                with self.assertRaisesRegex(ValueError, "CAPTURE_ID_MISMATCH"):
+                    receiver.append(dict(event, captureId="other"))
+                receiver.append(event)
+                with self.assertRaisesRegex(ValueError, "ASSET_OFFSET_MISMATCH"):
+                    receiver.append(event)
+                result = receiver.finish({"ok": True, "captureId": "clip", "bytes": 3, "sha256": "wrong"})
+                self.assertEqual(result["error"], "INCOMPLETE_ASSET")
+                self.assertFalse(result["delivered"])
+            finally:
+                receiver.close()
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_video_transfer_preserves_mp4_and_audio_track(self):
+        import hashlib
+        import shutil
+        import subprocess
+        import tempfile
+        from concurrent.futures import ThreadPoolExecutor
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg and ffprobe needed for AV fixture")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            clip = root / "input.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=128x96:rate=10",
+                            "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "1", "-c:v", "mpeg4",
+                            "-c:a", "aac", str(clip)], check=True, timeout=15)
+            raw = clip.read_bytes()
+            state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub(),
+                                    audio_cache_dir=root / "audio")
+            state.turn_id = "voice"
+            with TestClient(create_app(state)) as client, client.websocket_connect(BRIDGE_URL) as ws:
+                ws.receive_json()
+                ws.send_json({**PHONE_DEVICE_STATE, "assetTransfer": True})
+                ws.send_json({"type": "ping"})
+                while ws.receive_json()["type"] != "pong":
+                    pass
+                with ThreadPoolExecutor(1) as pool:
+                    response = pool.submit(client.post, "/internal/glasses/camera", headers=AUTH,
+                                           json={"action": "video", "captureId": "clip"})
+                    event = ws.receive_json()
+                    self.assertEqual(event["type"], "camera.asset")
+                    req = {"requestId": event["requestId"], "captureId": "clip"}
+                    for i in range(0, len(raw), 4096):
+                        ws.send_json(dict(req, type="camera.chunk", offset=i,
+                                          data=base64.b64encode(raw[i:i + 4096]).decode()))
+                    ws.send_json(dict(req, type="camera.result", ok=True, source="original",
+                                      bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest()))
+                    result = response.result(timeout=5).json()
+                self.assertTrue(result["delivered"], result)
+                self.assertEqual(result["voiceTurn"], "voice")
+                self.assertEqual(result["audioTracks"], 1)
+                self.assertEqual(result["durationMs"], 1000)
+                self.assertEqual(Path(result["videoPath"]).read_bytes(), raw)
+                self.assertFalse(state.asset_receivers)
+
     def test_camera_hd_photo_rpc(self) -> None:
         state = JarvisHubState(
             token="test-secret-token-1234567890",

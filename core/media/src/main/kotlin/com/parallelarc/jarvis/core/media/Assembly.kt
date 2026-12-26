@@ -107,6 +107,13 @@ class Assembly(
                 val made = File(scratch, "$handle.mp4").apply { parentFile?.mkdirs() }
                 val finished = steadyOrCrop(dir, main, made, handle, landscape, meta.optInt("steadiness"))
                 val (uri, where) = try {
+                    // Retain the sensor file if the gallery is about to receive a processed copy.
+                    val original = File(keep, VIDEO)
+                    if (finished != null) {
+                        val partial = File(keep, "$VIDEO.part")
+                        main.copyTo(partial, overwrite = true)
+                        Files.move(partial.toPath(), original.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    } else original.delete()
                     insert(format, takenAt) { out -> (if (finished != null) made else main).inputStream().use { it.copyTo(out) } }
                 } finally {
                     made.delete()
@@ -219,6 +226,7 @@ class Assembly(
 
     companion object {
         const val STILL = "still.heic"
+        const val VIDEO = "original.mp4"
         const val IMU = "imu"
         const val FRAMES = "frames"
         private const val MAIN = "main"
