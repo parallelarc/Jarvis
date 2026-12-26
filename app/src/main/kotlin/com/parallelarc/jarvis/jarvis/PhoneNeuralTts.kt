@@ -1306,8 +1306,8 @@ internal suspend fun <C> executePhoneTtsRouting(
     if (preferLocalOffline) {
         val ok = synthesizeOffline()
         if (!ok && !cancelled.get()) {
-            onLogWarn("Local offline TTS unavailable, trying direct Edge backup")
-            streamEdgeOnce(directClient, "directBackup", emitPcm24k)
+            // A local-only choice must never disclose the response to an online synthesizer.
+            throw IllegalStateException("TTS_LOCAL_UNAVAILABLE")
         }
         return
     }
@@ -1340,7 +1340,8 @@ internal suspend fun <C> executePhoneTtsRouting(
         } catch (t: Throwable) {
             lastError = t
             onLogWarn("Edge synthesis failed ($clientTag): ${t.javaClass.simpleName}:${t.message?.take(80)}")
-            if (emittedAny) return
+            // Do not replay a prefix that the listener has already heard, or report a partial clause as complete.
+            if (emittedAny) throw t
         }
     }
 
@@ -1607,7 +1608,7 @@ internal class PhoneNeuralTts(private val context: Context) {
             // Fast-fail BEFORE initializing MediaCodec if the handshake failed or closed with zero MP3 audio bytes!
             if (!sawAudioChunk.get()) {
                 wsError.get()?.let { throw it }
-                if (turnEnded.get()) return@withContext
+                if (turnEnded.get() && text.none { it.isLetterOrDigit() }) return@withContext
                 throw RuntimeException("EDGE_TTS_CLOSED_BEFORE_AUDIO")
             }
 
@@ -1900,6 +1901,19 @@ internal class PhoneNeuralTts(private val context: Context) {
     ): Boolean = withContext(Dispatchers.IO) {
         val tts = ensureSystemTts() ?: return@withContext false
         if (cancelled.get()) return@withContext true
+        // The system default may itself be a network voice. Require an installed Chinese voice.
+        val available = runCatching {
+            fun android.speech.tts.Voice.usableOffline() =
+                !isNetworkConnectionRequired && locale.language == Locale.CHINESE.language &&
+                    TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in features.orEmpty()
+            if (tts.voice?.usableOffline() != true) {
+                val local = tts.voices.orEmpty().filter { it.usableOffline() }
+                    .maxByOrNull { if (it.locale == Locale.SIMPLIFIED_CHINESE) 1 else 0 }
+                if (local == null || tts.setVoice(local) != TextToSpeech.SUCCESS) return@runCatching false
+            }
+            tts.voice?.usableOffline() == true
+        }.getOrDefault(false)
+        if (!available) return@withContext false
         val uttId = "jarvis-local-${UUID.randomUUID()}"
         val wavFile = File(context.cacheDir, "$uttId.wav")
         val sink = SystemUtteranceStream()
@@ -1995,6 +2009,7 @@ internal fun summarizePhoneTtsError(err: Throwable?): String {
         msg.startsWith("EDGE_WS_HTTP_") -> msg.substringBefore(' ').take(24)
         msg.startsWith("EDGE_TTS_") -> msg.take(32)
         msg.startsWith("MP3_DECODER_") -> msg.take(32)
+        msg == "TTS_LOCAL_UNAVAILABLE" -> "请先安装手机系统的中文离线语音包"
         msg == "TTS_ALL_BACKENDS_FAILED" -> "离线与在线引擎均不可用"
         else -> err.javaClass.simpleName.ifBlank { "TTS_ERROR" }
     }
@@ -2055,30 +2070,35 @@ internal fun normalizeDecodedPcmTo24kMono(rawLe: ByteArray, sampleRate: Int, cha
 internal fun decodeWavTo24kMonoPcm(wavBytes: ByteArray): ByteArray? {
     if (wavBytes.size <= 44) return null
     val bb = ByteBuffer.wrap(wavBytes).order(ByteOrder.LITTLE_ENDIAN)
-    if (wavBytes[0] != 'R'.code.toByte() || wavBytes[1] != 'I'.code.toByte()) return null
+    if (String(wavBytes, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+        String(wavBytes, 8, 4, Charsets.US_ASCII) != "WAVE" ||
+        bb.getInt(4) != wavBytes.size - 8
+    ) return null
     var offset = 12
-    var channels = 1
-    var sampleRate = 24_000
-    var bitsPerSample = 16
+    var channels = 0
+    var sampleRate = 0
+    var bitsPerSample = 0
     var dataOffset = -1
     var dataSize = 0
     while (offset + 8 <= wavBytes.size) {
         val id = String(wavBytes, offset, 4, Charsets.US_ASCII)
         val chunkSize = bb.getInt(offset + 4)
-        if (chunkSize < 0) break
         val bodyStart = offset + 8
-        if (id == "fmt " && bodyStart + 16 <= wavBytes.size) {
-            channels = bb.getShort(bodyStart + 2).toInt().coerceAtLeast(1)
+        if (chunkSize !in 0..(wavBytes.size - bodyStart)) return null
+        if (id == "fmt ") {
+            if (chunkSize < 16 || bb.getShort(bodyStart).toInt() != 1) return null
+            channels = bb.getShort(bodyStart + 2).toInt()
             sampleRate = bb.getInt(bodyStart + 4)
             bitsPerSample = bb.getShort(bodyStart + 14).toInt()
         } else if (id == "data") {
             dataOffset = bodyStart
-            dataSize = minOf(chunkSize, wavBytes.size - bodyStart)
+            dataSize = chunkSize
             break
         }
         offset = bodyStart + chunkSize + (chunkSize and 1)
     }
-    if (dataOffset < 0 || dataSize <= 0 || bitsPerSample != 16) return null
+    if (channels !in 1..2 || sampleRate !in 8_000..96_000 || bitsPerSample != 16) return null
+    if (dataOffset < 0 || dataSize <= 0 || dataSize % (channels * 2) != 0) return null
     return normalizeDecodedPcmTo24kMono(
         wavBytes.copyOfRange(dataOffset, dataOffset + dataSize),
         sampleRate = sampleRate,
