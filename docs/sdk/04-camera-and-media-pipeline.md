@@ -30,7 +30,7 @@
 ### 2.2 短视频
 
 - `Shutter.video` 通过 `AGENTIC_START_RECORDING` 请求录像，`Shutter.stop` 使用 `CLOSE_APP_CAPTURE`。完整意图字符串由 `Shutter.kt` 维护。
-- [相机工具](../../server/jarvis/mcp_glasses.py)的 `glasses_start_video` 和 `glasses_stop_video` 控制录制。`glasses_capture_video_clip` 目前请求 2 至 15 秒短片，从导入视频中抽取 1 至 6 帧，返回文字和 JPEG。拿不到高清视频时可能返回 `HD_VIDEO_UNAVAILABLE`。不得用无关照片补缺或中止已有录像。
+- [相机工具](../../server/jarvis/device_mcp/glasses/camera.py)的 `glasses_start_video` 和 `glasses_stop_video` 控制录制。`glasses_capture_video_clip` 目前请求 2 至 15 秒短片，从导入视频中抽取 1 至 6 帧，返回文字和 JPEG。拿不到高清视频时可能返回 `HD_VIDEO_UNAVAILABLE`。不得用无关照片补缺或中止已有录像。
 - [会话适配](../../server/jarvis/codex_hub.py)的 `localImage` 与 `localAudio` 分别用于图像和语音。工具返回抽帧无法证明原视频与原声已交给 Codex。按[场景 08](../SPEC.md#媒体与留存)核对原文件、音轨和关联的用户语音。持续观察另属后续能力。
 
 ## 3. 媒体来源与传送条件

@@ -354,14 +354,47 @@ class JarvisHubTests(unittest.TestCase):
             modes = {name: item["approval_mode"] for edit in batch["edits"]
                      for name, item in edit["value"]["tools"].items()}
             self.assertFalse(any(name.startswith(("glasses_timer", "glasses_captions", "codex_")) for name in modes))
-            self.assertEqual({k for k, v in modes.items() if v == "approve"}, register_mcp.READ_ONLY_TOOLS | register_mcp.DIRECT_DEVICE_TOOLS)
+            self.assertEqual({k for k, v in modes.items() if v == "prompt"}, {
+                "glasses_band_gesture", "glasses_band_open_camera", "glasses_open_url",
+                "glasses_speak", "phone_directions", "phone_find_ring",
+                "phone_notification_reply", "phone_place_call", "phone_send_sms",
+            })
             for name in ("glasses_status", "phone_calendar", "phone_notifications_list"):
                 self.assertEqual(modes[name], "approve")
             for name in ("phone_place_call", "phone_send_sms",
                          "phone_notification_reply"):
                 self.assertEqual(modes[name], "prompt")
-            tool = register_mcp._server_cfg("python", Path(__file__), ["future_tool"])["tools"]["future_tool"]
-            self.assertEqual(tool["approval_mode"], "prompt")
+    def test_tool_registration_defaults_to_prompt_and_rejects_duplicates(self) -> None:
+        from device_mcp.registry import DeviceService
+
+        service = DeviceService("test_device")
+
+        @service.tool()
+        async def future_tool() -> str:
+            return "ok"
+
+        self.assertEqual(service.tools["future_tool"]["approval_mode"], "prompt")
+        with self.assertRaises(ValueError):
+            service.tool("direct")(future_tool)
+
+    def test_device_package_revision_and_token_location(self) -> None:
+        import tempfile
+        from unittest.mock import patch
+        import register_mcp
+        from device_mcp.client import DEFAULT_TOKEN_FILE
+
+        self.assertEqual(DEFAULT_TOKEN_FILE, Path(__file__).resolve().parents[2] / "secrets/jarvis.token")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(register_mcp, "HERE", Path(tmp)):
+            script = Path(tmp, "entry.py")
+            script.write_text("pass")
+            module = Path(tmp, "device_mcp/glasses/camera.py")
+            module.parent.mkdir(parents=True)
+            module.write_text("value = 1")
+            before = register_mcp._revision(script)
+            module.touch()
+            self.assertEqual(register_mcp._revision(script), before)
+            module.write_text("value = 2")
+            self.assertNotEqual(register_mcp._revision(script), before)
 
     def test_phone_rejection_and_delayed_mic_events_do_not_reopen_turn(self) -> None:
         from unittest.mock import Mock
@@ -637,8 +670,8 @@ class JarvisHubTests(unittest.TestCase):
             return orig_async_client(*args, **kwargs)
 
         async def run_calls() -> None:
-            with patch("mcp_glasses._headers", return_value={"Authorization": "Bearer test"}), patch(
-                "mcp_glasses.httpx.AsyncClient", side_effect=fake_client
+            with patch("device_mcp.client._headers", return_value={"Authorization": "Bearer test"}), patch(
+                "device_mcp.client.httpx.AsyncClient", side_effect=fake_client
             ):
                 snap_res = await mcp_glasses.mcp.call_tool("glasses_take_photo", {"high_res": False})
                 hd_res = await mcp_glasses.mcp.call_tool("glasses_get_hd_photo", {"capture_id": "latest"})
@@ -704,8 +737,8 @@ class JarvisHubTests(unittest.TestCase):
         # Verify tool catalogs match actual MCPServer registered tools
         glasses_registered = {t.name for t in asyncio.run(mcp_glasses.mcp.list_tools())}
         phone_registered = {t.name for t in asyncio.run(mcp_phone.mcp.list_tools())}
-        self.assertEqual(set(register_mcp.GLASSES_TOOLS), glasses_registered)
-        self.assertEqual(set(register_mcp.PHONE_TOOLS), phone_registered)
+        self.assertEqual(set(register_mcp.glasses.tools), glasses_registered)
+        self.assertEqual(set(register_mcp.phone.tools), phone_registered)
         self.assertFalse(any(t.startswith("codex_") for t in glasses_registered | phone_registered))
 
         state = JarvisHubState(
@@ -764,8 +797,8 @@ class JarvisHubTests(unittest.TestCase):
             return orig_client(*args, **kwargs)
 
         async def call_phone_tool() -> None:
-            with patch("mcp_phone._headers", return_value={"Authorization": "Bearer test"}), patch(
-                "mcp_phone.httpx.AsyncClient", side_effect=fake_client
+            with patch("device_mcp.client._headers", return_value={"Authorization": "Bearer test"}), patch(
+                "device_mcp.client.httpx.AsyncClient", side_effect=fake_client
             ):
                 loc = await mcp_phone.mcp.call_tool("phone_location", {})
                 blocks = loc.content if hasattr(loc, "content") else list(loc)
@@ -810,8 +843,8 @@ class JarvisHubTests(unittest.TestCase):
             return orig_client(*args, **kwargs)
 
         async def call_clip_tool() -> None:
-            with patch("mcp_glasses._headers", return_value={"Authorization": "Bearer test"}), patch(
-                "mcp_glasses.httpx.AsyncClient", side_effect=fake_client
+            with patch("device_mcp.client._headers", return_value={"Authorization": "Bearer test"}), patch(
+                "device_mcp.client.httpx.AsyncClient", side_effect=fake_client
             ):
                 res = await mcp_glasses.mcp.call_tool("glasses_capture_video_clip", {"duration_sec": 4, "extract_frames": 2})
                 blocks = res.content if hasattr(res, "content") else list(res)

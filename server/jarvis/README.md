@@ -27,7 +27,7 @@
 ## 验证与重新加载
 
 1. 按[开发指南](../../CONTRIBUTING.md)运行 Mac 测试。独立测试进程不会更新常驻进程。
-2. 修改 `server/jarvis/*.py` 后，要使常驻服务加载新代码，必须执行 `server/jarvis/jarvis.sh restart`。重启前查看状态与当前轮次，避免打断正在进行的对话。
+2. 修改 Mac 服务或[设备工具包](device_mcp/)后，要使常驻服务加载新代码，必须执行 `server/jarvis/jarvis.sh restart`。重启前查看状态与当前轮次，避免打断正在进行的对话。
 3. 比对重启前后的进程号。等待启动完成，再检查健康接口的 `ok` 和 `phase`。脚本退出并不保证服务已经就绪。
 
 ```sh

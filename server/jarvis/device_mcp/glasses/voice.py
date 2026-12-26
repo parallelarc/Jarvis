@@ -1,0 +1,29 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from . import service
+from ..client import get_status, post_json
+
+
+@service.tool("read")
+async def glasses_status() -> str:
+    """查看智能眼镜与手机桥接的实时连接状态、眼镜电量、眼镜盒电量、音量、佩戴状态、虚拟手环状态、固件版本与当前录音/播报状态。"""
+    return json.dumps(await get_status(), ensure_ascii=False, indent=2)
+
+
+@service.tool("direct")
+async def glasses_listen_again() -> str:
+    """用户似乎还没说完或你需要等用户答复时请求续听。当前回答结束后打开较长的眼镜收音窗口，可不作答。返回值仅表示已安排。"""
+    return json.dumps(await post_json("/internal/glasses/listen", {}, timeout=5.0), ensure_ascii=False)
+
+
+@service.tool("prompt")
+async def glasses_speak(text: str, voice_id: str = "") -> str:
+    """按佩戴者要求通过眼镜朗读中文。手机使用固定的小爱音色，忽略兼容参数 voice_id。"""
+    payload: dict[str, Any] = {"text": text}
+    if voice_id.strip():
+        payload["voiceId"] = voice_id.strip()
+    data = await post_json("/internal/glasses/speak", payload, timeout=45.0)
+    return json.dumps(data, ensure_ascii=False)

@@ -123,9 +123,11 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ## 4. 现有 MCP 注册清单
 
-[注册脚本](../../server/jarvis/register_mcp.py)为 `READ_ONLY_TOOLS` 和 `DIRECT_DEVICE_TOOLS` 中的工具设置 `approval_mode = "approve"`，包括读取、按需拍摄、续听和部分设备控制。其他工具使用 `prompt`，包括拨号、短信和通知回复。注册配置、Codex 询问、Android 系统权限和执行结果分别验证，见[场景 10](../SPEC.md#操作与确认)。
+[注册脚本](../../server/jarvis/register_mcp.py)读取[设备工具包](../../server/jarvis/device_mcp/)中每个工具的声明。[注册器](../../server/jarvis/device_mcp/registry.py)为标明 `read` 和 `direct` 的工具设置 `approval_mode = "approve"`，包括读取、按需拍摄、续听和部分设备控制。其他工具使用 `prompt`，包括拨号、短信和通知回复。注册配置、Codex 询问、Android 系统权限和执行结果分别验证，见[场景 10](../SPEC.md#操作与确认)。
 
-### 4.1 [`jarvis_glasses`](../../server/jarvis/mcp_glasses.py)（眼镜感知与控制）
+[眼镜入口](../../server/jarvis/mcp_glasses.py)和[手机入口](../../server/jarvis/mcp_phone.py)保留原来的启动路径，共用[本机请求客户端](../../server/jarvis/device_mcp/client.py)。增加眼镜能力时，在对应模块声明工具，新模块需加入[眼镜包](../../server/jarvis/device_mcp/glasses/__init__.py)的导入清单。注册配置随工具定义生成，注册脚本根据入口和工具包内容更新加载标识。用[契约测试](../../server/jarvis/test_jarvis.py)对照实际工具、确认模式和设备回执，重启后另核对 Codex 后台列出的工具。
+
+### 4.1 [`jarvis_glasses`](../../server/jarvis/device_mcp/glasses/)（眼镜感知与控制）
 
 | 类别 | 工具名 | 功能说明 |
 | --- | --- | --- |
@@ -148,7 +150,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 | **虚拟肌电手环** | `glasses_band_status` / `glasses_band_gesture` | 查看虚拟手环状态，发送[手环手势](05-display-hud-and-virtual-band.md) |
 | | `glasses_band_open_camera` / `glasses_band_take_photo` | 通过虚拟手环通道唤起取景或触发异步抓拍 |
 
-### 4.2 [`jarvis_phone`](../../server/jarvis/mcp_phone.py)（随身 Android 手机感知与动作）
+### 4.2 [`jarvis_phone`](../../server/jarvis/device_mcp/phone.py)（随身 Android 手机感知与动作）
 
 | 类别 | 工具与用途 |
 | --- | --- |
