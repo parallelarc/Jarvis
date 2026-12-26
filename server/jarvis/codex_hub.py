@@ -339,9 +339,11 @@ class CodexHub:
             thread = res.get("thread") or res
             if not thread or thread.get("archived"):
                 raise RuntimeError("主对话不可用，请检查 Codex 中的会话状态")
-            self.master_name = thread.get("name") or MASTER_TITLE
-            self.master_cwd = thread.get("cwd") or self.master_cwd
-            self._save_state()
+            name = thread.get("name") or MASTER_TITLE
+            cwd = thread.get("cwd") or self.master_cwd
+            if (name, cwd) != (self.master_name, self.master_cwd):
+                self.master_name, self.master_cwd = name, cwd
+                self._save_state()
             return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
 
         # Search if an unarchived "Jarvis · 眼镜主控" already exists before creating a new one.
@@ -351,8 +353,6 @@ class CodexHub:
                 self.master_thread_id = item["id"]
                 self.master_name = MASTER_TITLE
                 self.master_cwd = item.get("cwd") or self.master_cwd
-                with contextlib.suppress(CodexRpcError):
-                    await self.conn.call("thread/resume", {"threadId": self.master_thread_id})
                 self._save_state()
                 return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
 
@@ -394,7 +394,13 @@ class CodexHub:
         async with _turn_events(self, bool(local_audio_path)) as events:
             info = await self.ensure_master_thread()
             tid = info["thread_id"]
-            with contextlib.suppress(CodexRpcError):
+            # Subscribe to events on this connection without fetching the entire media history.
+            try:
+                await self.conn.call("thread/resume", {"threadId": tid, "excludeTurns": True})
+            except CodexRpcError as exc:
+                if exc.code != -32602:
+                    raise
+                # Older app servers reject unknown parameters. No user input has been sent yet.
                 await self.conn.call("thread/resume", {"threadId": tid})
 
             recipient: asyncio.Future[str] | None = None

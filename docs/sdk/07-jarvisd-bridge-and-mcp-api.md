@@ -150,7 +150,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ### 长任务期间的输入
 
-[会话适配](../../server/jarvis/codex_hub.py)在语音轮次启动前建立事件队列。新到的前台语音进入原队列，通过 `turn/steer` 携带当前 `threadId`、`expectedTurnId` 和 `localAudio`。回执匹配后，后续输出才转给新录音。原轮次已结束、连接断开或回执不符时不自动改为新命令。延迟补交不接管当前输出。询问回话另按问题标识匹配。
+[会话适配](../../server/jarvis/codex_hub.py)在语音轮次启动前建立事件队列。`thread/resume` 设置 `excludeTurns=true`，只恢复订阅，不回传整段历史。遇到不支持该参数的旧服务，在提交用户输入前兼容原请求。历史页仍用 `thread/read` 显式读取轮次。新到的前台语音进入原队列，通过 `turn/steer` 携带当前 `threadId`、`expectedTurnId` 和 `localAudio`。回执匹配后，后续输出才转给新录音。原轮次已结束、连接断开或回执不符时不自动改为新命令。延迟补交不接管当前输出。询问回话另按问题标识匹配。
 
 按[场景 11](../SPEC.md#操作与确认)用模拟主对话分别验证两种情况。
 

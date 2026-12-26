@@ -8,7 +8,7 @@ from typing import Awaitable, Callable
 
 AskWearer = Callable[[str], Awaitable[tuple[str, str, str] | None]]
 ANSWER_PREFIX = "[系统语音直通：这是对眼镜询问的原声回复。"
-QUESTION_HINT = "要提问时用 glasses_ask，一次问一个问题，不要重复朗读。选项需保留顺序和说明。选方案与授权修改分开询问。工具回执不表示用户同意。"
+QUESTION_HINT = "提问时直接调用 glasses_ask，不先发过渡语，一次问一个问题，不要重复朗读。选项需保留顺序和说明。选方案与授权修改分开询问。工具回执不表示用户同意。"
 
 
 def question_text(params: dict) -> str:

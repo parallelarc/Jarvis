@@ -2470,6 +2470,8 @@ class JarvisHubTests(unittest.TestCase):
             image = Path(td) / "a.jpg"
             conn = RecordingConn()
             self.assertEqual(asyncio.run(ask(conn, local_audio_path=str(audio), local_image_paths=[str(image)])), "好的。")
+            self.assertEqual([p for m, p in conn.calls if m == "thread/resume"],
+                             [{"threadId": "thread-jarvis-master-01", "excludeTurns": True}])
             self.assertEqual(
                 [params for method, params in conn.calls if method == "turn/start"][0]["input"],
                 [
@@ -2478,6 +2480,19 @@ class JarvisHubTests(unittest.TestCase):
                     {"type": "localAudio", "path": str(audio)},
                 ],
             )
+            class LegacyConn(RecordingConn):
+                async def call(self, method, params, timeout=None):
+                    if method == "thread/resume" and "excludeTurns" in params:
+                        from codex_hub import CodexRpcError
+                        self.calls.append((method, params))
+                        raise CodexRpcError(-32602, "unknown parameter")
+                    return await super().call(method, params, timeout)
+
+            legacy = LegacyConn()
+            asyncio.run(ask(legacy))
+            self.assertEqual([m for m, _ in legacy.calls], ["thread/resume", "thread/resume", "turn/start"])
+            self.assertNotIn("excludeTurns", legacy.calls[1][1])
+
             plain = RecordingConn()
             asyncio.run(ask(plain))
             self.assertEqual([i["type"] for i in [params for method, params in plain.calls if method == "turn/start"][0]["input"]], ["text"])
