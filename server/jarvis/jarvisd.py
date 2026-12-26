@@ -2809,7 +2809,12 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         action = body.get("action", "snap")
         try:
             if action == "list":
-                res = await state.call_bridge_rpc("camera.list", timeout=12.0, limit=int(body.get("limit", 5)), offset=max(0, int(body.get("offset", 0))))
+                filters = {key: body[key] for key in ("mediaType", "fromMs", "untilMs")
+                           if body.get(key) is not None and body[key] != "all"}
+                res = await state.call_bridge_rpc("camera.list", timeout=12.0, limit=int(body.get("limit", 5)),
+                                                  offset=max(0, int(body.get("offset", 0))), **filters)
+                if filters and res.get("ok") and not res.get("filtersApplied"):
+                    res = {"ok": False, "error": "CAPTURE_FILTERS_UNSUPPORTED"}
                 return JSONResponse(res)
             if action == "video_start":
                 res = await state.call_bridge_rpc(

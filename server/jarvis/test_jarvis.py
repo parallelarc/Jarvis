@@ -1008,6 +1008,17 @@ class JarvisHubTests(unittest.TestCase):
             self.assertIsNone(res["displayed"])
             self.assertEqual(base64.b64decode(rpc.await_args.args[1]["imageBase64"]), path.read_bytes())
 
+    def test_filtered_media_rejects_a_legacy_unfiltered_list(self):
+        from unittest.mock import AsyncMock
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        state.call_bridge_rpc = AsyncMock(return_value={"ok": True, "captures": []})
+        with TestClient(create_app(state)) as client:
+            payload = {"action": "list", "mediaType": "video", "fromMs": 100, "untilMs": 200, "offset": 2}
+            result = client.post("/internal/glasses/camera", headers=AUTH, json=payload).json()
+            self.assertEqual(result["error"], "CAPTURE_FILTERS_UNSUPPORTED")
+            self.assertEqual(state.call_bridge_rpc.await_args.kwargs["offset"], 2)
+            self.assertEqual(state.call_bridge_rpc.await_args.kwargs["fromMs"], 100)
+
     def test_explicit_photo_never_accepts_another_capture(self) -> None:
         from unittest.mock import AsyncMock, Mock
 
@@ -1130,7 +1141,7 @@ class JarvisHubTests(unittest.TestCase):
                 "device_mcp.client.httpx.AsyncClient", side_effect=fake_client
             ):
                 snap_res = await mcp_glasses.mcp.call_tool("glasses_take_photo", {"high_res": False})
-                hd_res = await mcp_glasses.mcp.call_tool("glasses_get_hd_photo", {"capture_id": "latest"})
+                hd_res = await mcp_glasses.mcp.call_tool("glasses_get_photo", {"capture_id": "latest"})
                 for result in (snap_res, hd_res):
                     # mcp 2.x call_tool returns list[ContentBlock] or CallToolResult depending on structured output
                     blocks = result.content if hasattr(result, "content") else list(result)

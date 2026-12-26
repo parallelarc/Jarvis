@@ -19,6 +19,17 @@ import org.junit.Test
 
 class JarvisBridgeTest {
     @Test
+    fun capturesAreFilteredBeforePagingAndTiesAreStable() {
+        fun item(id: String, type: String, time: Long) = org.json.JSONObject()
+            .put("captureId", id).put("type", type).put("takenAt", time)
+        val items = listOf(item("end", "VIDEO", 200), item("b", "VIDEO", 100),
+            item("a", "VIDEO", 100), item("photo", "PHOTO", 150), item("unknown", "VIDEO", 0))
+        val query = org.json.JSONObject().put("mediaType", "video").put("fromMs", 100).put("untilMs", 200)
+        assertEquals(listOf("a", "b"), filterCaptures(items, query).map { it.getString("captureId") })
+        assertEquals(5, filterCaptures(items, org.json.JSONObject()).size)
+    }
+
+    @Test
     fun newDocumentNeverUsesPreviousLocalPages() {
         assertFalse(useLocalPage("show", "", "old", 3))
         assertFalse(useLocalPage("show", "old", "old", 3))

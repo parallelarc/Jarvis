@@ -1540,7 +1540,7 @@ class JarvisBridge @Inject constructor(
             "camera.list" -> {
                 val reqId = msg.optString("requestId")
                 val limit = msg.optInt("limit", 5)
-                scope.launch { handleCameraList(ws, reqId, limit, msg.optInt("offset", 0)) }
+                scope.launch { handleCameraList(ws, reqId, limit, msg) }
             }
             "camera.video_start" -> {
                 val reqId = msg.optString("requestId")
@@ -3383,7 +3383,9 @@ class JarvisBridge @Inject constructor(
         val newestKeptPhoto = media.index.entries.value.values.filter { it.type.name != "VIDEO" }.maxByOrNull { it.takenAt }
 
         val liveBytes = lastLiveRawBytes
-        if (liveBytes != null && captureId.isNotBlank() && captureId == lastLiveCaptureId) {
+        val newestTime = maxOf(newestGlassesPhoto?.takenAtMillis ?: 0L, newestKeptPhoto?.takenAt ?: 0L)
+        if (liveBytes != null && captureId.isNotBlank() &&
+            (captureId == lastLiveCaptureId || (captureId == "latest" && lastLiveTakenAt > newestTime))) {
             val (jpeg, bounds) = decodeUprightJpeg(liveBytes, maxSide = 4032, quality = 93)
                 ?: (liveBytes to imageBounds(liveBytes))
             ws.send(
@@ -3400,7 +3402,7 @@ class JarvisBridge @Inject constructor(
             return
         }
 
-        val targetHandle = if (captureId == "latest" || captureId.isBlank()) {
+        val targetHandle = if (captureId == "latest") {
             if ((newestKeptPhoto?.takenAt ?: 0L) > (newestGlassesPhoto?.takenAtMillis ?: 0L)) {
                 newestKeptPhoto?.handle
             } else newestGlassesPhoto?.handle ?: newestKeptPhoto?.handle
@@ -3470,7 +3472,7 @@ class JarvisBridge @Inject constructor(
         )
     }
 
-    private suspend fun handleCameraList(ws: WebSocket, requestId: String, limit: Int, offset: Int) {
+    private suspend fun handleCameraList(ws: WebSocket, requestId: String, limit: Int, request: JSONObject) {
         media.refresh()
         delay(500)
         val keptMap = media.index.entries.value
@@ -3489,11 +3491,11 @@ class JarvisBridge @Inject constructor(
         if (lastLiveCaptureId.isNotBlank() && lastLiveRawBytes != null) {
             add(lastLiveCaptureId, "PHOTO", lastLiveTakenAt, true, true)
         }
-        val entries = items.values.sortedByDescending { it.optLong("takenAt") }
-        val arr = JSONArray(entries.drop(offset.coerceAtLeast(0)).take(limit.coerceIn(1, 20)))
+        val entries = filterCaptures(items.values, request)
+        val arr = JSONArray(entries.drop(request.optInt("offset", 0).coerceAtLeast(0)).take(limit.coerceIn(1, 20)))
         ws.send(
             JSONObject().put("type", "camera.result").put("requestId", requestId)
-                .put("ok", true).put("captures", arr).put("total", entries.size).toString(),
+                .put("ok", true).put("filtersApplied", true).put("captures", arr).put("total", entries.size).toString(),
         )
     }
 
