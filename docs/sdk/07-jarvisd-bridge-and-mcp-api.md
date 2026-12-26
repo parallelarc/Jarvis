@@ -128,40 +128,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 [眼镜入口](../../server/jarvis/mcp_glasses.py)和[手机入口](../../server/jarvis/mcp_phone.py)保留原来的启动路径，共用[本机请求客户端](../../server/jarvis/device_mcp/client.py)。增加眼镜能力时，在对应模块声明工具，新模块需加入[眼镜包](../../server/jarvis/device_mcp/glasses/__init__.py)的导入清单。注册配置随工具定义生成，注册脚本根据入口和工具包内容更新加载标识。用[契约测试](../../server/jarvis/test_jarvis.py)对照实际工具、确认模式和设备回执，重启后另核对 Codex 后台列出的工具。
 
-### 4.1 [`jarvis_glasses`](../../server/jarvis/device_mcp/glasses/)（眼镜感知与控制）
-
-| 类别 | 工具名 | 功能说明 |
-| --- | --- | --- |
-| **状态与 HUD** | `glasses_status` | 查看眼镜/充电盒电量、佩戴与镜腿状态、虚拟手环、固件及当前语音状态，含插话与追问开关、待答状态和手机播放回执 |
-| | `glasses_ask` | 传入当前语音的 `voice_turn` 和一个 `question`，等候眼镜原声。[提问与回话](#codex-询问与执行) |
-| | `glasses_end_conversation` | 用最新的 `voice_turn` [结束本次眼镜交谈](#结束本次眼镜交谈)。保留唤醒和连续追问偏好。 |
-| | `glasses_listen_again` | 在当前语音轮次请求延长续听。回执只表示已安排，开麦仍受佩戴、连接和连续追问设置影响。 |
-| | `glasses_hud_show` | 在镜片提词器投送文字，长文分页。 |
-| | `glasses_hud_page` | 控制镜片多页文档翻页（`next` / `prev` / `first` / `last` / `goto` / `close`） |
-| | `glasses_hud_close` | 关闭镜片提词器 HUD |
-| | `glasses_speak` | 按佩戴者要求朗读文本。手机使用小爱语音引擎，忽略兼容参数 `voice_id`。 |
-| **第一视角相机** | `glasses_take_photo` | 请求抓拍。小字可请求 `high_res=True`。分辨率依实际回执，取图可能失败 |
-| | `glasses_capture_video_clip` | 返回[短视频抽帧](04-camera-and-media-pipeline.md)，不包含完整原视频 |
-| | `glasses_get_latest_photo` | 按眼镜资产和本地导入索引查询最近的照片。 |
-| | `glasses_get_hd_photo` | 按 `capture_id`（或 `latest`）请求高清照片，核对返回图像的实际尺寸 |
-| | `glasses_list_captures` | 用 `limit` 和 `offset` 分页列出眼镜媒体句柄与同步状态。 |
-| | `glasses_start_video` / `glasses_stop_video` | 启动或停止普通录像 / 延时摄影 |
-| **眼镜硬件控制** | `glasses_get_volume` / `glasses_set_volume` | 读取或设置眼镜媒体与提示音量（0~100%） |
-| | `glasses_get_brightness` / `glasses_set_brightness` | 读取或设置光波导屏幕亮度百分比及自动亮度模式 |
-| | `glasses_set_dnd` | 开启或关闭眼镜勿扰模式 |
-| **导航与网页** | `glasses_navigate` / `glasses_stop_navigation` / `glasses_open_url` | 在镜片上启动实景路线导航、停止导航或打开网页 |
-| **虚拟肌电手环** | `glasses_band_status` / `glasses_band_gesture` | 查看虚拟手环状态，发送[手环手势](05-display-hud-and-virtual-band.md) |
-| | `glasses_band_open_camera` / `glasses_band_take_photo` | 通过虚拟手环通道唤起取景或触发异步抓拍 |
-
-### 4.2 [`jarvis_phone`](../../server/jarvis/device_mcp/phone.py)（随身 Android 手机感知与动作）
-
-| 类别 | 工具与用途 |
-| --- | --- |
-| 状态、位置与日程 | `phone_status` 查询手机状态，`phone_location` 查询位置，`phone_weather` 查询天气与显示卡片，`phone_calendar` 读取系统日历。 |
-| 媒体 | `phone_now_playing` 查询当前播放，`phone_media_control` 控制播放，`phone_media_play` 请求搜索播放。 |
-| 通知 | `phone_notifications_list` 读取可见消息，`phone_notification_reply` 请求快捷回复。 |
-| 通讯 | `phone_recent_calls` 查询通话，`phone_place_call` 请求电话或 WhatsApp 通话，`phone_send_sms` 请求发送短信。 |
-| 出行与寻机 | `phone_directions` 启动地图导航，`phone_find_ring` 请求手机响铃。 |
+逐项用途、声明、重叠入口和待审能力统一见 [MCP 工具清单与审查建议](../MCP.md)。工具变化时同步核对清单，协议字段与端到端交互的验证方法在本册维护。
 
 ## 5. 交互缺口与验证
 

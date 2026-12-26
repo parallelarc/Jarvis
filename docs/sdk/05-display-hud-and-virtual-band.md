@@ -31,7 +31,7 @@
 
 ## 2. Display 内置工具与图片显示
 
-[Assistant.callDisplayTool](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 调用设备侧工具。下列是设备方法名。Mac 端可调用的工具以[桥接手册](07-jarvisd-bridge-and-mcp-api.md)列出的注册项为准。
+[Assistant.callDisplayTool](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 调用设备侧工具。下列是设备方法名。Mac 端向 Codex 提供的设备工具见 [MCP 工具清单](../MCP.md)。
 
 | 方法 | 设备侧用途 |
 | --- | --- |

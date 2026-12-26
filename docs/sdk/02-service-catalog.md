@@ -4,7 +4,7 @@
 
 本文按 `serviceId` 汇总 Meta Ray-Ban Display（`greatwhite`，基线固件见 [SDK 索引](README.md)）的 DataX 服务、关键消息类型（`messageType` / NetEvent ID）与源码入口。
 
-表内保留原生计时器、翻译、视频流和手环输入等协议项，便于识别设备消息。[产品范围](../SPEC.md#范围边界)决定哪些用于日常交互。设备侧工具、[Mac 注册的 MCP 工具](07-jarvisd-bridge-and-mcp-api.md)与最终可用体验需要分别验证。
+表内保留原生计时器、翻译、视频流和手环输入等协议项，便于识别设备消息。[产品范围](../SPEC.md#范围边界)决定哪些用于日常交互。设备侧工具、[Mac 注册的 MCP 工具](../MCP.md)与最终可用体验需要分别验证。
 
 ---
 
