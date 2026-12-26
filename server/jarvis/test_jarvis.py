@@ -439,6 +439,7 @@ class VoiceQuestionTests(unittest.TestCase):
 
         self.peer.native = False
         path = "/internal/glasses/ask"
+
         def ask(turn="parent"):
             return self.client.post(path, headers=AUTH, json={
                 "question": "请确认具体日期。", "voiceTurn": turn,
@@ -446,7 +447,7 @@ class VoiceQuestionTests(unittest.TestCase):
 
         self.assertEqual(ask()["error"], "QUESTION_UNAVAILABLE")
         self.ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": True, "voiceQuestions": True,
-                           "ttsBackend": "xiaomi", "fullDuplexBargeIn": False})
+                           "conversationEnd": True, "ttsBackend": "xiaomi", "fullDuplexBargeIn": False})
         self.ws.send_json(_upload("parent"))
         self.assertTrue(self.peer.started.wait(2))
         self.assertIn("voice_turn=parent", self.peer.calls_for("turn/start")[0]["input"][0]["text"])
@@ -472,8 +473,89 @@ class VoiceQuestionTests(unittest.TestCase):
                 steer, = self.peer.calls_for("turn/steer")
                 self.assertIn("voice_turn=" + tid, steer["input"][0]["text"])
                 self.assertEqual(steer["input"][1]["type"], "localAudio")
+                end_path = "/internal/glasses/end"
+                self.assertFalse(self.client.post(end_path, headers=AUTH, json={"voiceTurn": "parent"}).json()["ok"])
+                ending = pool.submit(self.client.post, end_path, headers=AUTH, json={"voiceTurn": tid})
+                command = self.log.wait_for(lambda m: m["type"] == "conversation.end", timeout=2)
+                self.assertIsNotNone(command)
+                self.assertEqual(command["turnId"], tid)
+                self.ws.send_json({"type": "rpc.result", "requestId": command["requestId"],
+                                   "turnId": tid, "ok": True})
+                self.assertTrue(ending.result(timeout=2).json()["ended"])
+                self.assertEqual(len(self.log.of_type("tts.start")), 1)
             finally:
                 self.client.portal.call(self.peer.event, "turn/completed")
+
+    def test_end_conversation_stops_current_output_and_next_wake_stays_available(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from functools import partial
+
+        self.peer.native = False
+        path = "/internal/glasses/end"
+
+        def end(tid):
+            return self.client.post(path, headers=AUTH, json={"voiceTurn": tid}).json()
+
+        def emit(method, **params):
+            self.client.portal.call(partial(self.peer.event, method, **params))
+
+        self.ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": True, "conversationEnd": True})
+        self.ws.send_json(_upload("voice", followUp=True))
+        self.assertTrue(self.peer.started.wait(2))
+        self.assertIn("glasses_end_conversation", self.peer.calls_for("turn/start")[0]["input"][0]["text"])
+        self.assertFalse(end("stale")["ok"])
+        self.assertTrue(self.client.post("/internal/glasses/listen", headers=AUTH, json={}).json()["scheduled"])
+        emit("item/agentMessage/delta", turnId="active", delta="这段话正在播报中，现在应该立即停止。")
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "tts.start"))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(end, "voice")
+            command = self.log.wait_for(lambda m: m["type"] == "conversation.end", timeout=2)
+            self.assertIsNotNone(command)
+            self.assertEqual(command["turnId"], "voice")
+            self.ws.send_json({"type": "rpc.result", "requestId": command["requestId"],
+                               "turnId": "voice", "ok": True})
+            self.assertEqual(result.result(timeout=2), {"ok": True, "ended": True})
+
+        self.assertIsNotNone(_idle_sync(self.log, "voice"))
+        self.assertFalse(end("voice")["ok"])
+        self.assertFalse(self.client.post("/internal/glasses/listen", headers=AUTH, json={}).json()["ok"])
+        self.assertEqual(self.state._listen_after, "")
+        self.assertFalse(self.state.hud_active)
+        self.assertTrue(self.state.device["continuousFollowUp"])
+        marker = self.log.mark()
+        emit("item/agentMessage/delta", turnId="active", delta="不应播报这句话。")
+        emit("turn/completed", turn={"id": "active", "status": "completed"})
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "history.updated", after=marker))
+        for event in ("tts.start", "tts.clause", "turn.summary", "mic.start", "hud.show", "chat.delta"):
+            self.assertEqual(self.log.of_type(event, after=marker), [])
+        self.assertFalse(self.peer.calls_for("turn/interrupt"))
+        self.ws.send_json(_upload("next"))
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "chat.turn_started" and m["turnId"] == "next"))
+        self.assertFalse(end("voice")["ok"])
+        self.assertEqual(self.state.turn_id, "next")
+        self.assertEqual(self.state.codex.master_thread_id, "master")
+        emit("turn/completed", turn={"id": "active", "status": "completed"})
+
+    def test_end_works_without_auto_followup_and_requires_matching_phone_receipt(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from functools import partial
+
+        self.peer.native = False
+        self.ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": False, "conversationEnd": True})
+        self.ws.send_json(_upload("voice"))
+        self.assertTrue(self.peer.started.wait(2))
+        note = self.peer.calls_for("turn/start")[0]["input"][0]["text"]
+        self.assertIn("voice_turn=voice", note)
+        self.assertNotIn("glasses_ask", note)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(self.client.post, "/internal/glasses/end", headers=AUTH, json={"voiceTurn": "voice"})
+            command = self.log.wait_for(lambda m: m["type"] == "conversation.end", timeout=2)
+            self.assertIsNotNone(command)
+            self.ws.send_json({"type": "rpc.result", "requestId": command["requestId"],
+                               "turnId": "wrong", "ok": True})
+            self.assertEqual(result.result(timeout=2).json()["error"], "END_UNCONFIRMED")
+        self.client.portal.call(partial(self.peer.event, "turn/completed", turn={"id": "active"}))
+        self.assertFalse(self.log.of_type("tts.start"))
 
     def test_resolved_prompt_stops_listening_and_rejects_late_audio(self):
         from functools import partial
@@ -612,7 +694,8 @@ class JarvisHubTests(unittest.TestCase):
                 "glasses_speak", "phone_directions", "phone_find_ring",
                 "phone_notification_reply", "phone_place_call", "phone_send_sms",
             })
-            for name in ("glasses_status", "phone_calendar", "phone_notifications_list"):
+            for name in ("glasses_status", "glasses_ask", "glasses_end_conversation",
+                         "phone_calendar", "phone_notifications_list"):
                 self.assertEqual(modes[name], "approve")
             for name in ("phone_place_call", "phone_send_sms",
                          "phone_notification_reply"):

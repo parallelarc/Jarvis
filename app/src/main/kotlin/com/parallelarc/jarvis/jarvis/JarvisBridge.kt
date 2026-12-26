@@ -552,6 +552,35 @@ class JarvisBridge @Inject constructor(
         if (notify) socket?.send(JSONObject().put("type", "presentation.stop").put("turnId", turnId).toString())
     }
 
+    /** End only this glasses exchange. A delayed command must not disturb a later wake. */
+    private fun endConversation(ws: WebSocket, msg: JSONObject) {
+        val tid = msg.optString("turnId")
+        val requestId = msg.optString("requestId")
+        val cur = _state.value
+        val receipt = JSONObject().put("turnId", tid)
+        if (!hasGlasses() || !presentation.canEndConversation(tid, cur.turnId, cur.phase)) {
+            sendRpcResult(ws, requestId, receipt.put("ok", false).put("error", "VOICE_TURN_UNAVAILABLE"))
+            return
+        }
+        requestedFollowUp = null
+        stopPresentation(tid, notify = false)
+        if (_state.value.turnId != tid) {
+            sendRpcResult(ws, requestId, receipt.put("ok", false).put("error", "VOICE_TURN_UNAVAILABLE"))
+            return
+        }
+        localHudPages = emptyList()
+        localHudPageOffsets = listOf(0)
+        localHudTurnId = ""
+        if (_config.value.hudEnabled) teleprompter.close()
+        _state.update { state ->
+            if (state.turnId != tid) state else state.copy(
+                phase = JarvisPhase.IDLE, hudActive = false, hudShowingDeck = false,
+                hudPageIndex = 0, hudPageCount = 0,
+            )
+        }
+        sendRpcResult(ws, requestId, receipt.put("ok", true))
+    }
+
     private fun beginManualReading() {
         cancelScheduledFollowUp()
         if (activeTurnIsFollowUp && activeTurnEndpointer?.opened != true) {
@@ -1168,6 +1197,7 @@ class JarvisBridge @Inject constructor(
             .put("ttsEngine", "phone_edge")
             .put("ttsBackend", "xiaomi")
             .put("voiceQuestions", true)
+            .put("conversationEnd", true)
             .put("fullDuplexBargeIn", _config.value.fullDuplexBargeIn)
             .put("audioInput", "codex_direct")
             .put("continuousFollowUp", _config.value.continuousFollowUp)
@@ -1188,6 +1218,7 @@ class JarvisBridge @Inject constructor(
             return
         }
         when (type) {
+            "conversation.end" -> endConversation(ws, msg)
             "history.updated" -> refreshHistory()
             "mic.accepted" -> markVoiceUploadAcked(msg.optString("turnId"))
             "bridge.welcome", "state.sync" -> {

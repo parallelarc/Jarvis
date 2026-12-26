@@ -653,6 +653,7 @@ class JarvisHubState:
             "ttsEngine": None,
             "ttsBackend": None,
             "voiceQuestions": False,
+            "conversationEnd": False,
             "fullDuplexBargeIn": None,
             "audioInput": None,
             "continuousFollowUp": None,
@@ -920,6 +921,14 @@ class JarvisHubState:
             self.hud_active = True
             self.hud_showing_deck = int(page_count) > 1
 
+    def clear_hud(self) -> None:
+        self.hud_active = False
+        self.hud_showing_deck = False
+        self.hud_pages = []
+        self.hud_page_offsets = [0]
+        self.hud_page_index = 0
+        self.hud_turn_id = ""
+
     async def navigate_hud_page(
         self,
         action: str = "next",
@@ -934,12 +943,7 @@ class JarvisHubState:
         if manual and act in ("next", "prev", "first", "last", "goto", "close") and self.phase in ("speaking", "thinking"):
             await self.stop_presentation()
         if act == "close":
-            self.hud_active = False
-            self.hud_showing_deck = False
-            self.hud_pages = []
-            self.hud_page_offsets = [0]
-            self.hud_page_index = 0
-            self.hud_turn_id = ""
+            self.clear_hud()
             ok = await self.send_json("hud.close")
             if sync_state:
                 await self.send_json("state.sync", state=self.snapshot())
@@ -2235,7 +2239,8 @@ class JarvisHubState:
                 finally:
                     if self.question is pending:
                         self.question = None
-                    if not answered and self.turn_id in (pending.parent, pending.reply) and self.tts_cancel is cancelled:
+                    if (not answered and self.turn_id in (pending.parent, pending.reply)
+                            and self.tts_cancel is cancelled and not cancelled.is_set()):
                         self._release_direct_turn_watchdog()
                         if self.turn_id == pending.reply and self.phase in ("starting", "recording"):
                             await self.send_json("mic.cancel", turnId=pending.reply)
@@ -2244,10 +2249,15 @@ class JarvisHubState:
                         await self.send_json("state.sync", state=self.snapshot())
 
             codex_kwargs: dict[str, Any] = {"local_audio_path": local_audio_path} if local_audio_path else {}
-            if (local_audio_path and phone_stream and self.device.get("voiceQuestions") is True
-                    and self.device.get("continuousFollowUp") and self.phone_owns_voice_input()):
-                codex_kwargs["on_question"] = ask_wearer
-                prompt_for_codex += f"\n\n[系统语音直通：voice_turn={turn_id}。{QUESTION_HINT}]"
+            if local_audio_path and self.phone_owns_voice_input():
+                hints = []
+                if self.device.get("conversationEnd") is True:
+                    hints.append("结合上下文判断佩戴者是否在结束交谈，若是请直接调用 glasses_end_conversation，安静结束。")
+                if phone_stream and self.device.get("voiceQuestions") is True and self.device.get("continuousFollowUp"):
+                    codex_kwargs["on_question"] = ask_wearer
+                    hints.append(QUESTION_HINT)
+                if hints:
+                    prompt_for_codex += f"\n\n[系统语音直通：voice_turn={turn_id}。{''.join(hints)}]"
             answer = await self.codex.ask_master(
                 prompt_for_codex,
                 local_image_paths=None,
@@ -2712,6 +2722,29 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             return JSONResponse({"ok": False, "error": "QUESTION_UNAVAILABLE"})
         return JSONResponse(await session.ask_device(question.strip(), turn, state.turn_id))
 
+    async def internal_end_conversation(request: Request) -> JSONResponse:
+        if err := require_localhost(request):
+            return err
+        body = await request.json()
+        tid = body.get("voiceTurn") if isinstance(body, dict) else None
+        if (not tid or tid != state.turn_id or state.turn_source != "voice"
+                or state.phase not in ("thinking", "speaking") or state.tts_cancel.is_set()
+                or not state.glasses_available() or state.device.get("conversationEnd") is not True):
+            return JSONResponse({"ok": False, "error": "VOICE_TURN_UNAVAILABLE"})
+
+        # Detach the current output before waiting for the phone. Never interrupt the Codex task.
+        await state.stop_presentation(tid, notify=False)
+        try:
+            receipt = await state.call_bridge_rpc("conversation.end", turnId=tid, timeout=5.0)
+        except (RuntimeError, ConnectionError, asyncio.TimeoutError):
+            return JSONResponse({"ok": False, "error": "END_UNCONFIRMED"})
+        if receipt.get("turnId") != tid or receipt.get("ok") is not True:
+            return JSONResponse({"ok": False, "error": receipt.get("error") or "END_UNCONFIRMED"})
+        if state.turn_id == tid:
+            state.clear_hud()
+            await state.send_json("state.sync", state=state.snapshot())
+        return JSONResponse({"ok": True, "ended": True})
+
     async def internal_listen(request: Request) -> JSONResponse:
         if err := require_localhost(request):
             return err
@@ -2869,7 +2902,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         old_ws = state.bridge_ws
         state.last_playback = None
         state.cancel_question()
-        state.device.update(voiceQuestions=False, ttsBackend=None, fullDuplexBargeIn=None)
+        state.device.update(voiceQuestions=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
         if old_ws is not None and state.phase in ("thinking", "speaking"):
             await state.stop_presentation(notify=False)
         state.bridge_ws = ws
@@ -2919,6 +2952,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                         "ttsEngine",
                         "ttsBackend",
                         "voiceQuestions",
+                        "conversationEnd",
                         "fullDuplexBargeIn",
                         "audioInput",
                     ):
@@ -3154,7 +3188,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             if state.bridge_ws is ws:
                 state.cancel_question()
                 state.bridge_ws = None
-                state.device.update(voiceQuestions=False, ttsBackend=None, fullDuplexBargeIn=None)
+                state.device.update(voiceQuestions=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
                 state.device["phoneConnected"] = False
                 state.device["glassesConnected"] = False
                 # The next bridge may be an older build that still streams PCM and plays server-synthesized audio.
@@ -3210,6 +3244,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         Route("/api/v1/chat/audio", chat_audio_endpoint, methods=["POST"]),
         Route("/api/v1/hud/page", hud_page_endpoint, methods=["POST"]),
         Route("/internal/glasses/ask", internal_ask, methods=["POST"]),
+        Route("/internal/glasses/end", internal_end_conversation, methods=["POST"]),
         Route("/internal/glasses/listen", internal_listen, methods=["POST"]),
         Route("/internal/glasses/hud", internal_hud, methods=["POST"]),
         Route("/internal/glasses/speak", internal_speak, methods=["POST"]),

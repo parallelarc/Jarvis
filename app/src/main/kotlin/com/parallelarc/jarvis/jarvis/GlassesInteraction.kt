@@ -18,6 +18,10 @@ internal class GlassesPresentation {
     @Synchronized
     fun allows(turnId: String): Boolean = turnId.isNotBlank() && turnId !in stopped
 
+    fun canEndConversation(eventTurn: String, activeTurn: String, phase: JarvisPhase): Boolean =
+        targetsCurrent(eventTurn, activeTurn) && allows(eventTurn) &&
+            (phase == JarvisPhase.THINKING || phase == JarvisPhase.SPEAKING)
+
     fun targetsCurrent(eventTurn: String, activeTurn: String): Boolean =
         eventTurn.isNotBlank() && eventTurn == activeTurn
 }

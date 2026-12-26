@@ -37,3 +37,12 @@ async def glasses_ask(question: str, voice_turn: str) -> str:
     return json.dumps(await post_json("/internal/glasses/ask", {
         "question": question, "voiceTurn": voice_turn,
     }, timeout=190.0), ensure_ascii=False)
+
+
+@service.tool("direct")
+async def glasses_end_conversation(voice_turn: str) -> str:
+    """佩戴者希望结束本次交谈时调用，voice_turn 使用最新眼镜输入给出的标识。结合上下文区分告别与转述。
+    停止本轮播报、显示和自动追问，等待下次唤醒。保留主对话、历史和后台任务。成功后安静结束，无需再告别。
+    """
+    data = await post_json("/internal/glasses/end", {"voiceTurn": voice_turn}, timeout=7.0)
+    return json.dumps(data, ensure_ascii=False)

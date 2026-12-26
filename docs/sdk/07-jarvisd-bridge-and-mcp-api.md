@@ -58,7 +58,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 | Android → Mac | 用途 |
 | --- | --- |
-| `device.state` | 连接、电量、充电盒、音量、镜腿开合 `hinge`、佩戴状态 `mount`、虚拟手环、自定义唤醒词、固件和 `ttsEngine`、`ttsBackend`、`audioInput`、`voiceQuestions`、`fullDuplexBargeIn`、`continuousFollowUp` 等能力。连接和佩戴要分别判断。 |
+| `device.state` | 连接、电量、充电盒、音量、镜腿开合 `hinge`、佩戴状态 `mount`、虚拟手环、自定义唤醒词、固件和 `ttsEngine`、`ttsBackend`、`audioInput`、`voiceQuestions`、`conversationEnd`、`fullDuplexBargeIn`、`continuousFollowUp` 等能力。连接和佩戴要分别判断。 |
 | `wake.detected`、`mic.started`、`mic.rollover`、`mic.stopped`、`mic.error` | 唤醒和麦克风生命周期。见[唤醒手册](03-voice-wake-and-audio.md)。 |
 | `mic.local_start`、`mic.audio`、`mic.cancelled` | 手机启动一轮收音、提交文件或放弃。 |
 | `hud.local_page`、`tts.done`、`presentation.stop` | 同步页码，报告播放流程结束，或按 `turnId` 停止本轮呈现。停止呈现不取消主对话任务。 |
@@ -76,6 +76,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 | `tts.start`、`tts.clause`、`tts.end`、`tts.interrupt` | 播报控制。手机合成使用文本分句。旧桥打断时可用 `promoteBargeTurnId` 沿用插话录音。 |
 | `hud.show`、`hud.close` | 控制提词器。分页文稿另带 `pageIndex`、`pageCount`、`turnId`，翻页指令另带 `pageAction`。 |
 | `chat.turn_started`、`chat.activity`、`chat.delta`、`turn.summary` | 同步对话过程。`pushHud` 控制镜片输出，`listenAfter` 表示 Codex 请求续听。仅等待具体问题的原声时带 `replyTurnId`。 |
+| `conversation.end` | 按 `turnId` 结束眼镜交谈，手机用 `rpc.result` 回传 `requestId` 和 `turnId`。 |
 | `camera.*`、`glasses.control`、`band.control`、`phone.control` | 带 `requestId` 的设备请求。 |
 
 ### 3.3 手机负责收音和合成的轮次
@@ -133,6 +134,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 | --- | --- | --- |
 | **状态与 HUD** | `glasses_status` | 查看眼镜/充电盒电量、佩戴与镜腿状态、虚拟手环、固件及当前语音状态，含插话与追问开关、待答状态和手机播放回执 |
 | | `glasses_ask` | 传入当前语音的 `voice_turn` 和一个 `question`，等候眼镜原声。[提问与回话](#codex-询问与执行) |
+| | `glasses_end_conversation` | 用最新的 `voice_turn` [结束本次眼镜交谈](#结束本次眼镜交谈)。保留唤醒和连续追问偏好。 |
 | | `glasses_listen_again` | 在当前语音轮次请求延长续听。回执只表示已安排，开麦仍受佩戴、连接和连续追问设置影响。 |
 | | `glasses_hud_show` | 在镜片提词器投送文字，长文分页。 |
 | | `glasses_hud_page` | 控制镜片多页文档翻页（`next` / `prev` / `first` / `last` / `goto` / `close`） |
@@ -168,6 +170,14 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 [会话适配](../../server/jarvis/codex_hub.py)使用 `VOICE_DIRECT_NOTE` 与 `localAudio` 提交语音。随输入说明眼镜交互、普通追问、插话和可用的播报位置。Codex 可以调用续听工具。桥接层不按关键词本地作答或附图。
 
 按[场景 01–05](../SPEC.md#语音与阅读)核对 Codex 是否能获得佩戴状态、轮次关联、播报进度、插话与待答问题，能否请求继续听、暂不作答或按需调用设备。桥接层已有这些事件的一部分，不代表模型能看到全部上下文。按[场景 07、08](../SPEC.md#媒体与留存)另验指定历史媒体与新拍媒体能否按请求交付。
+
+### 结束本次眼镜交谈
+
+当手机上报 `conversationEnd = true` 时，当前眼镜原声附带 `voice_turn`，即使关闭连续追问也可结束。Codex 根据语境决定是否调用 `glasses_end_conversation`。Jarvis 不匹配告别词。用户刚回答过询问时，使用最新回复的标识。
+
+`POST /internal/glasses/end` 仅接受与处理或播报中的眼镜语音匹配的 `voiceTurn`。Mac 停止后续呈现，手机核对轮次后停播、取消本轮后续开麦、请求关闭提词器并回到待机。成功回执表示手机已处理指令。`VOICE_TURN_UNAVAILABLE` 表示轮次或设备条件不符，`END_UNCONFIRMED` 表示没有匹配的完成回执。过期请求不能影响下一轮。
+
+这项操作不修改追问偏好、不删除历史、不重建主对话，也不打断电脑任务。与[手动阅读](05-display-hud-and-virtual-band.md#手动阅读)分别验收。核对结束后没有二次开麦和迟到播报，再唤醒时仍能正常追问。
 
 ### Codex 询问与执行
 

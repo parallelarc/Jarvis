@@ -46,6 +46,22 @@ class GlassesInteractionTest {
     }
 
     @Test
+    fun endingAnExchangeBlocksLatePlaybackAndOnlyTheNextWakeMayStartAgain() {
+        val output = GlassesPresentation()
+        assertFalse(output.canEndConversation("", "", JarvisPhase.THINKING))
+        assertFalse(output.canEndConversation("old", "new", JarvisPhase.SPEAKING))
+        for (phase in listOf(JarvisPhase.STARTING, JarvisPhase.RECORDING, JarvisPhase.IDLE)) {
+            assertFalse(output.canEndConversation("voice", "voice", phase))
+        }
+        assertTrue(output.canEndConversation("voice", "voice", JarvisPhase.THINKING))
+        assertTrue(output.canEndConversation("voice", "voice", JarvisPhase.SPEAKING))
+        output.stop("voice")
+        assertFalse(output.allows("voice"))
+        assertFalse(output.canEndConversation("voice", "voice", JarvisPhase.SPEAKING))
+        assertTrue(output.allows("next"))
+    }
+
+    @Test
     fun notificationReplyRequiresOneExactKey() {
         val keys = listOf("chat-1", "chat-10")
         assertEquals("chat-1", exactReplyTarget("chat-1", keys) { it })
