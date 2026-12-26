@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable
 
 from websockets.asyncio.client import unix_connect
 
+from media_history import history_segments
 from voice_questions import AskWearer, Question, VoiceQuestions
 
 _VISUAL_NOTE_PREFIX = (
@@ -260,20 +261,6 @@ class CodexDaemonConnection:
             reply = {"id": req_id, "error": {"code": -32601, "message": f"Unsupported interactive request: {method}"}}
         with contextlib.suppress(Exception):
             await self._ws.send(json.dumps(reply))
-
-
-def _history_segments(turns: list[dict]):
-    """One Codex turn can contain several glasses recordings. Preserve each playback link."""
-    for turn in turns:
-        items = []
-        for item in turn.get("items") or []:
-            if item.get("type") == "userMessage" and items:
-                content = item.get("content") or []
-                if any(c.get("type") == "localAudio" for c in content):
-                    yield {**turn, "items": items, "hasVoiceReply": True}
-                    items = []
-            items.append(item)
-        yield {**turn, "items": items}
 
 
 @dataclass
@@ -582,7 +569,7 @@ class CodexHub:
         raw_turns = thread.get("turns") or []
         capped = raw_turns[-max(1, min(limit, 200)) :]
         turns: list[dict[str, Any]] = []
-        for tr in _history_segments(capped):
+        for tr in history_segments(capped):
             turn_id = str(tr.get("id") or "")
             status = str(tr.get("status") or "completed")
             user_parts: list[str] = []
@@ -619,18 +606,11 @@ class CodexHub:
                 elif itype == "mcpToolCall":
                     srv = str(item.get("server") or "").strip()
                     tl = str(item.get("tool") or "").strip()
-                    if srv == "jarvis_glasses" and isinstance(item.get("result"), dict):
-                        for block in item["result"].get("content") or []:
-                            if not isinstance(block, dict) or block.get("type") != "text":
-                                continue
-                            try:
-                                data = json.loads(block.get("text") or "")
-                            except (TypeError, ValueError):
-                                continue
-                            if not isinstance(data, dict) or not data.get("ok"):
-                                continue
+                    for data in item.get("_receipts", []):
+                        if data.get("ok") is True:
                             video = data.get("videoPath")
-                            if data.get("delivered") and isinstance(video, str) and video.endswith(".mp4"):
+                            if (data.get("delivered") and isinstance(video, str) and video.endswith(".mp4")
+                                    and not any(v["filename"] == Path(video).name for v in videos)):
                                 videos.append({"filename": Path(video).name, "captureId": data.get("captureId"),
                                                "takenAt": data.get("takenAt"), "durationMs": data.get("durationMs"),
                                                "audioTracks": data.get("audioTracks"), "source": data.get("source")})

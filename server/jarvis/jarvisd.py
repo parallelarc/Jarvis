@@ -2838,6 +2838,8 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             return err
         body = await request.json()
         action = body.get("action", "snap")
+        # The wearer can speak again while camera import is still in flight.
+        owner = state.turn_id if state.turn_source == "voice" and state.phase in ("thinking", "speaking") else ""
         try:
             if action == "list":
                 filters = {key: body[key] for key in ("mediaType", "fromMs", "untilMs")
@@ -2883,6 +2885,8 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                 res = await state._snap_and_cache_photo(high_res=bool(body.get("highRes", False)), for_ai_context=True)
             else:
                 return JSONResponse({"ok": False, "error": "UNKNOWN_CAMERA_ACTION"}, status_code=400)
+            if owner:
+                res["voiceTurn"] = owner
             if res.get("ok") and res.get("captureId") and body.get("original"):
                 original = await state.transfer_asset("photo", res["captureId"])
                 if original.get("delivered"):

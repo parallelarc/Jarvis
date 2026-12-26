@@ -427,6 +427,41 @@ class VoiceQuestionTests(unittest.TestCase):
         saved = json.loads(Path(audio["path"]).with_suffix(".context.txt").read_text())
         self.assertEqual(saved["pageText"], snapshot["pageText"])
 
+    def test_delayed_nested_photo_stays_with_its_request(self):
+        def envelope(value):
+            return {"content": [{"type": "text", "text": json.dumps(value)},
+                                {"type": "image", "data": "no-inlining"}], "isError": False}
+
+        def message(name, timestamp):
+            path, _ = self.state.archive.save(name, b"audio", "m4a")
+            return {"type": "userMessage", "content": [
+                {"type": "text", "text": '[系统语音直通：' + json.dumps({"speechStartMs": timestamp}) + ']'},
+                {"type": "localAudio", "path": str(path)},
+            ]}
+
+        photo = {"ok": True, "savedPath": "/private/example.jpg"}
+        self.peer.items = [message("first", 1700000000000), message("later", 1700000002000)]
+        tool = {"type": "mcpToolCall", "server": "jarvis_glasses", "tool": "glasses_get_photo",
+                "startedAtMs": 1700000001000}
+        self.peer.items.append(tool)
+        for explicit in (False, True):
+            if explicit:
+                photo["voiceTurn"] = "first"
+                tool["startedAtMs"] = 1700000003000
+            tool["result"] = {**envelope(envelope(envelope(photo))), "structuredContent": photo}
+            first, later = self.client.get("/api/v1/history", headers=AUTH).json()["turns"]
+            self.assertEqual(first["bridgeTurnId"], "first")
+            self.assertEqual(first["images"], [{"filename": "example.jpg", "exists": False}])
+            self.assertEqual(first["tools"], ["glasses_get_photo"])
+            self.assertEqual(later["images"], [])
+            self.assertEqual(later["tools"], [])
+            self.assertNotIn("/private/", json.dumps(first))
+        for result in (envelope({**envelope(photo), "isError": True}), envelope(dict(photo, ok=False)),
+                       {"content": [{"type": "text", "text": "{broken"}]}):
+            tool["result"] = result
+            history = self.client.get("/api/v1/history", headers=AUTH).json()["turns"]
+            self.assertFalse(any(row["images"] for row in history))
+
     def test_video_is_related_to_the_voice_segment_that_requested_it(self):
         self.peer.items = [
             {"type": "userMessage", "content": [{"type": "localAudio", "path": "/voice/utt_1.m4a"}]},
@@ -1079,9 +1114,13 @@ class JarvisHubTests(unittest.TestCase):
         from device_mcp.glasses import camera
 
         state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
-        state.call_bridge_rpc = AsyncMock(return_value={
-            "ok": False, "error": "WIFI_OFF", "captureId": "already-taken",
-        })
+        state.turn_source, state.phase, state.turn_id = "voice", "thinking", "first"
+
+        async def delayed_call(*args, **kwargs):
+            state.turn_id = "later"
+            return {"ok": False, "error": "WIFI_OFF", "captureId": "already-taken"}
+
+        state.call_bridge_rpc = AsyncMock(side_effect=delayed_call)
         with TestClient(create_app(state)) as client:
             data = client.post("/internal/glasses/camera", headers=AUTH,
                                json={"action": "snap", "highRes": True, "original": True}).json()
@@ -1093,6 +1132,7 @@ class JarvisHubTests(unittest.TestCase):
         result = json.loads(blocks[0].text)
         self.assertFalse(result["ok"])
         self.assertEqual(result["error"], "WIFI_OFF")
+        self.assertEqual(result["voiceTurn"], "first")
         self.assertEqual(result["retry"], {"tool": "glasses_get_photo", "capture_id": "already-taken"})
         self.assertIn("Wi-Fi", result["message"])
         video = camera.media_result({"ok": False, "delivered": False, "error": "WIFI_OFF", "captureId": "video"})

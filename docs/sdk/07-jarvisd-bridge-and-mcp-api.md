@@ -122,7 +122,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 **媒体。** `photos` 保存识图 JPEG 与兼容抽帧，`assets` 保存按需传回的完整文件。仅当手机上报 `assetTransfer` 时使用 `camera.asset`。单块解码后最多 192 KiB。只接收当前连接、对应请求的分块。`camera.result` 给出最终 `bytes` 与 `sha256`。断线、顺序错误或校验失败时清理临时文件，不能将开启录像当作文件交付。见[媒体分册](04-camera-and-media-pipeline.md#22-短视频)。
 
-[历史解析](../../server/jarvis/codex_hub.py)按同轮原声分段。读取工具结果的 `savedPath`、`savedPaths` 和已交付的 `videoPath`，向手机历史提供图片和视频元数据。[手机历史](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisMarkdown.kt)为新旧工具保留中文名称。调用记录和文件可用标记都不能证明执行成功或模型理解了文件。
+[历史分段](../../server/jarvis/media_history.py)以原声为界。设备工具可能在下一段录音之后才完成。优先按调用开始时的 `voiceTurn` 关联同轮原声。旧回执缺少标识时，用工具开始时间排除尚未开口的后续输入，缺少可靠时序时保持原顺序。检查多层 `content` 文本封装、结构化副本和失败结果，避免遗漏或重复。[历史解析](../../server/jarvis/codex_hub.py)读取工具结果的 `savedPath`、`savedPaths` 和已交付的 `videoPath`，向手机历史提供图片和视频元数据。[手机历史](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisMarkdown.kt)为新旧工具保留中文名称。调用记录和文件可用标记都不能证明执行成功或模型理解了文件。
 
 ---
 
