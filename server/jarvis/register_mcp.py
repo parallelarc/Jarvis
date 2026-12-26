@@ -1,4 +1,4 @@
-"""Register the two device services without changing other Codex settings."""
+"""Register the glasses service without changing other Codex settings."""
 from __future__ import annotations
 
 import asyncio
@@ -9,12 +9,11 @@ import sys
 
 from codex_hub import CodexHub
 from device_mcp.glasses import service as glasses
-from device_mcp.phone import service as phone
 from device_mcp.registry import DeviceService
 
 HERE = Path(__file__).resolve().parent
 PYTHON_BIN = Path.home() / "Library/Caches/jarvis-build/p1/venv/bin/python"
-SERVICES = {glasses: HERE / "mcp_glasses.py", phone: HERE / "mcp_phone.py"}
+SERVICES = {glasses: HERE / "mcp_glasses.py"}
 
 
 def _revision(script: Path) -> str:
@@ -46,6 +45,13 @@ async def setup_codex_integration() -> dict:
     hub = CodexHub()
     try:
         await hub.conn.ensure_connected()
+        # An upgrade must not leave our obsolete stdio process enabled, nor own someone else's config.
+        current = await hub.conn.call("config/read", {"includeLayers": False})
+        servers = (current.get("config") or {}).get("mcp_servers") or {}
+        legacy = servers.get("jarvis_phone") or {}
+        if legacy.get("args") == [str(HERE / "mcp_phone.py")] and legacy.get("enabled") is not False:
+            edits.append({"keyPath": "mcp_servers.jarvis_phone.enabled",
+                          "mergeStrategy": "replace", "value": False})
         await hub.conn.call("config/batchWrite", {"edits": edits, "reloadUserConfig": True})
         await hub.conn.call("config/mcpServer/reload", {})
         master = await hub.ensure_master_thread()

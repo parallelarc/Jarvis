@@ -1,4 +1,4 @@
-"""Shared transport for the two local MCP services."""
+"""Shared transport for the local device MCP service."""
 from __future__ import annotations
 
 import os

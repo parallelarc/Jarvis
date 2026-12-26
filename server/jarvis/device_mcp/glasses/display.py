@@ -36,13 +36,6 @@ async def glasses_hud_page(action: str = "next", page: int = 0) -> str:
 
 
 @service.tool("direct")
-async def glasses_hud_close() -> str:
-    """关闭眼镜镜片上的提词器 HUD 显示。"""
-    data = await post_json("/internal/glasses/hud", {"close": True}, timeout=6.0)
-    return json.dumps(data, ensure_ascii=False)
-
-
-@service.tool("direct")
 async def glasses_show_image(path: str) -> str:
     """将 Mac 上指定的 PNG 或 JPEG 结果图送到镜片，使用绝对路径。返回文字按钮可关闭图片。displayed 为空表示未确认实际显示。"""
     file = Path(path)

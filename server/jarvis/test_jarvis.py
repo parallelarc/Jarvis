@@ -746,26 +746,20 @@ class JarvisHubTests(unittest.TestCase):
             hub = constructor.return_value
             hub.conn = AsyncMock()
             hub.ensure_master_thread = AsyncMock(return_value={})
-            asyncio.run(register_mcp.setup_codex_integration())
-            method, batch = hub.conn.call.await_args_list[0].args
-            self.assertEqual(method, "config/batchWrite")
-            self.assertEqual([edit["keyPath"] for edit in batch["edits"]], [
-                "mcp_servers.jarvis_glasses", "mcp_servers.jarvis_phone",
-            ])
-            modes = {name: item["approval_mode"] for edit in batch["edits"]
-                     for name, item in edit["value"]["tools"].items()}
-            self.assertFalse(any(name.startswith(("glasses_timer", "glasses_captions", "codex_")) for name in modes))
-            self.assertEqual({k for k, v in modes.items() if v == "prompt"}, {
-                "glasses_band_gesture", "glasses_band_open_camera", "glasses_open_url",
-                "glasses_speak", "phone_directions", "phone_find_ring",
-                "phone_notification_reply", "phone_place_call", "phone_send_sms",
-            })
-            for name in ("glasses_status", "glasses_ask", "glasses_end_conversation",
-                         "phone_calendar", "phone_notifications_list"):
-                self.assertEqual(modes[name], "approve")
-            for name in ("phone_place_call", "phone_send_sms",
-                         "phone_notification_reply"):
-                self.assertEqual(modes[name], "prompt")
+            for args, owned in ((None, False), (["/other/phone.py"], False),
+                                ([str(register_mcp.HERE / "mcp_phone.py")], True)):
+                old = {"jarvis_phone": {"args": args}} if args else {}
+                hub.conn.call.reset_mock()
+                hub.conn.call.return_value = {"config": {"mcp_servers": old}}
+                result = asyncio.run(register_mcp.setup_codex_integration())
+                self.assertEqual(list(result["mcp_servers"]), ["jarvis_glasses"])
+                method, batch = hub.conn.call.await_args_list[1].args
+                self.assertEqual(method, "config/batchWrite")
+                service, *cleanup = batch["edits"]
+                self.assertEqual(service["keyPath"], "mcp_servers.jarvis_glasses")
+                self.assertEqual(cleanup, [{"keyPath": "mcp_servers.jarvis_phone.enabled",
+                                            "mergeStrategy": "replace", "value": False}] if owned else [])
+                self.assertTrue(all(v["approval_mode"] == "approve" for v in service["value"]["tools"].values()))
 
     def test_status_distinguishes_current_phone_from_last_report(self):
         import asyncio
@@ -1191,23 +1185,16 @@ class JarvisHubTests(unittest.TestCase):
             self.assertEqual(state.call_bridge_rpc.await_args.kwargs["captureId"], "latest")
             self.assertEqual(len(list(PHOTO_CACHE_DIR.glob("*.jpg"))), 1)
 
-    def test_glasses_band_and_phone_control_rpc_and_mcp_tools(self) -> None:
+    def test_only_glasses_service_is_exported(self):
         import asyncio
-        import threading
-        from unittest.mock import patch
-
-        import httpx
         import mcp_glasses
-        import mcp_phone
         import register_mcp
 
-        # Verify tool catalogs match actual MCPServer registered tools
-        glasses_registered = {t.name for t in asyncio.run(mcp_glasses.mcp.list_tools())}
-        phone_registered = {t.name for t in asyncio.run(mcp_phone.mcp.list_tools())}
-        self.assertEqual(set(register_mcp.glasses.tools), glasses_registered)
-        self.assertEqual(set(register_mcp.phone.tools), phone_registered)
-        self.assertFalse(any(t.startswith("codex_") for t in glasses_registered | phone_registered))
+        names = {t.name for t in asyncio.run(mcp_glasses.mcp.list_tools())}
+        self.assertEqual(set(register_mcp.glasses.tools), names)
+        self.assertFalse(any(t.startswith(("codex_", "phone_", "glasses_band_")) for t in names))
 
+    def test_legacy_device_rpc_is_independent_of_mcp_exports(self):
         state = JarvisHubState(
             token="test-secret-token-1234567890",
             speech=FakeSpeechEngine(),
@@ -1250,28 +1237,6 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertEqual((r4["ok"], r4["echoType"], r4["echoAction"]), (True, "band.control", "open_camera"))
                 self.assertEqual(r5["captureMode"], "band_keycode_capture_photo")
                 self.assertTrue(r5.get("savedPath", "").endswith("_band_preview.jpg"))
-
-        # Test mcp_phone tool execution over MockTransport
-        def mock_phone_handler(request: httpx.Request) -> httpx.Response:
-            body = json.loads(request.content.decode("utf-8"))
-            return httpx.Response(200, json={"ok": True, "action": body["action"], "latitude": 31.2304, "longitude": 121.4737})
-
-        transport = httpx.MockTransport(mock_phone_handler)
-        orig_client = httpx.AsyncClient
-
-        def fake_client(*args, **kwargs):
-            kwargs["transport"] = transport
-            return orig_client(*args, **kwargs)
-
-        async def call_phone_tool() -> None:
-            with patch("device_mcp.client._headers", return_value={"Authorization": "Bearer test"}), patch(
-                "device_mcp.client.httpx.AsyncClient", side_effect=fake_client
-            ):
-                loc = await mcp_phone.mcp.call_tool("phone_location", {})
-                blocks = loc.content if hasattr(loc, "content") else list(loc)
-                self.assertIn("31.2304", blocks[0].text)
-
-        asyncio.run(call_phone_tool())
 
     def test_video_clip_mcp(self) -> None:
         import asyncio

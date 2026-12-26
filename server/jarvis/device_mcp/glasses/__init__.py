@@ -3,4 +3,4 @@ from ..registry import DeviceService
 
 service = DeviceService("jarvis_glasses")
 
-from . import voice, display, camera, controls, band  # noqa: E402, F401
+from . import voice, display, camera  # noqa: E402, F401
