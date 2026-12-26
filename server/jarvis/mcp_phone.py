@@ -1,12 +1,4 @@
-"""Resident jarvis_phone MCP Server.
-
-Exposes the paired Android phone's real-time sensing & actions to Codex over local jarvisd:
-- Real-time GPS coordinates & geocoded street address
-- Local weather & phone system calendar (with native Display HUD cards)
-- Media playback inspection, transport controls (pause/resume/next/previous), and music search/play
-- Active phone notifications / chat messages (WeChat, SMS, WhatsApp, Telegram, etc.) and 1-step inline reply
-- Phone call history, placing phone/WhatsApp calls, sending SMS, opening phone map directions, and Find My Phone ring.
-"""
+"""Android companion tools for the glasses conversation, routed through the local Jarvis hub."""
 from __future__ import annotations
 
 import json
@@ -96,8 +88,8 @@ async def phone_notifications_list() -> str:
 
 
 @mcp.tool()
-async def phone_notification_reply(text: str, target: str = "") -> str:
-    """直接通过手机通知栏快捷回复消息。target 可传联系人姓名、App 名或会话 key（留空则默认回复最新一条可回复通知）。"""
+async def phone_notification_reply(text: str, target: str) -> str:
+    """在用户确认对象和内容后回复通知。target 必须使用 phone_notifications_list 返回的可回复会话 key。"""
     return await _phone_rpc({"action": "notifications_reply", "target": target, "text": text}, timeout=15.0)
 
 
