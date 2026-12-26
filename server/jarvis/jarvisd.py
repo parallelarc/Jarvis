@@ -951,12 +951,6 @@ class JarvisHubState:
                 await self.send_json("state.sync", state=self.snapshot())
             return {"ok": ok, "active": False, "changed": True, "pageIndex": 0, "pageCount": 0, "shown": ""}
 
-        if not self.hud_pages and self.last_answer.strip():
-            pages, offsets = paginate_for_hud(self.last_answer)
-            self.hud_pages = pages
-            self.hud_page_offsets = offsets
-            self.hud_page_index = 0
-
         total = len(self.hud_pages)
         if total == 0:
             return {"ok": False, "error": "NO_HUD_CONTENT", "active": self.hud_active, "changed": False, "pageIndex": 0, "pageCount": 0}

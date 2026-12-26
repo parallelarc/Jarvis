@@ -1031,6 +1031,14 @@ class JarvisHubTests(unittest.TestCase):
             self.assertEqual(state.phase, "speaking")
             self.assertTrue(hud(text="测试文稿" * 80)["ok"])
             self.assertTrue(hud(action="next")["ok"])
+            state.last_answer = "旧回答不能代替当前文稿"
+            self.assertTrue(hud(action="close")["ok"])
+            self.assertFalse(any(c.args[0] == "tts.interrupt" for c in state.send_json.await_args_list))
+            state.send_json.reset_mock()
+            self.assertEqual(hud(action="next")["error"], "NO_HUD_CONTENT")
+            self.assertFalse(state.hud_active)
+            state.send_json.assert_not_awaited()
+            self.assertTrue(hud(text="另一份文稿")["ok"])
             self.assertEqual(state.phase, "speaking")
             self.assertFalse(any(c.args[0] == "tts.interrupt" for c in state.send_json.await_args_list))
             state.hud_manual_override = True
