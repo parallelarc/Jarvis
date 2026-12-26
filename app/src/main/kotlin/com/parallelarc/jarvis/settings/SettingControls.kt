@@ -211,7 +211,7 @@ fun GlassesRow(key: String, overline: String? = null) {
                 },
                 onDone = { x ->
                     val s = snap(x.toDouble())
-                    settings.write(key, if (info?.kind == Kind.INT) s.roundToLong().toString() else number(s)).also { if (!it) host.notice.show(refused) }
+                    settings.write(key, if (info.kind == Kind.INT) s.roundToLong().toString() else number(s)).also { if (!it) host.notice.show(refused) }
                 },
                 onLongClick = long, locked = locked, changed = changed, overline = overline, keyLine = keyLine, problem = problem, dense = dense, busy = busy,
             )
@@ -220,7 +220,7 @@ fun GlassesRow(key: String, overline: String? = null) {
         is Control.Number -> {
             ValueRow(spec.label, spec.words(value), onClick = { sheet = true }, onLongClick = long, locked = locked, changed = changed, overline = overline, keyLine = keyLine, problem = problem, dense = dense, busy = busy)
             if (sheet) {
-                val integer = info?.kind == Kind.INT
+                val integer = info.kind == Kind.INT
                 TextSheet(
                     spec.label, value.trim(), onSave = write, onDismiss = { sheet = false }, sub = spec.note.takeIf { engineering },
                     keyboard = if (integer) KeyboardType.Number else KeyboardType.Decimal,

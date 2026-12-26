@@ -39,4 +39,4 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
       - name: Run unit tests and compile Debug & Release variants
-        run: ./gradlew :core:assistant:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+        run: ./gradlew :core:assistant:testDebugUnitTest :core:settings:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease

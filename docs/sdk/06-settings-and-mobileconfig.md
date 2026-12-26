@@ -22,7 +22,7 @@
 
 ### 1.3 受保护的设置
 
-- 禁止关闭 `wakeword_enabled`。`ensureGlassesWakeArmed` 会尝试恢复该值，但通用写入路径的 `PROTECTED` 集合没有覆盖它。停用 Jarvis 接管时也应保留硬件唤醒能力。具体开关组合见[唤醒手册](03-voice-wake-and-audio.md)。
+- `canWriteSetting` 阻止通过通用设置写入关闭 `wakeword_enabled` 的值。停用 Jarvis 接管时也应保留硬件唤醒能力。具体开关组合见[唤醒手册](03-voice-wake-and-audio.md)。
 - `sg_disable_thermal_shutdown` 在 `PROTECTED` 中，保持只读，禁止写入。
 
 ---
