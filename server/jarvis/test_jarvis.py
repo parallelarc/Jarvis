@@ -1113,7 +1113,7 @@ class JarvisHubTests(unittest.TestCase):
         from unittest.mock import AsyncMock, patch
         from device_mcp.glasses import display
         with tempfile.TemporaryDirectory() as folder, patch.object(display, "post_json", AsyncMock(
-                return_value={"ok": True, "submitted": True})) as rpc:
+                return_value={"ok": True, "submitted": True, "imageTransferred": True})) as rpc:
             path = Path(folder, "chart.png")
             path.write_bytes(b"not an image")
             self.assertFalse(json.loads(asyncio.run(display.glasses_show_image(str(path))))["ok"])
@@ -1124,13 +1124,23 @@ class JarvisHubTests(unittest.TestCase):
             self.assertTrue(res["submitted"])
             self.assertIsNone(res["displayed"])
             self.assertEqual(base64.b64decode(rpc.await_args.args[1]["imageBase64"]), path.read_bytes())
-            self.assertGreater(rpc.await_args.args[1]["_timeout"], 360)
+            self.assertTrue(res["imageTransferred"])
+            self.assertGreater(rpc.await_args.args[1]["_timeout"], 14)
+            self.assertLess(rpc.await_args.args[1]["_timeout"], 60)
             self.assertGreater(rpc.await_args.kwargs["timeout"], rpc.await_args.args[1]["_timeout"])
             rpc.return_value = {"ok": False, "submitted": False, "error": "DISPLAY_LOGIN_REQUIRED"}
             error = json.loads(asyncio.run(display.glasses_show_image(str(path))))
-            self.assertIn("Meta 账户", error["message"])
+            self.assertIn("更新", error["message"])
             self.assertFalse(error["submitted"])
             self.assertIsNone(error["displayed"])
+            path.write_bytes(b"\xff\xd8\xff" + bytes(17))
+            rpc.return_value = {"ok": False, "submitted": True, "imageTransferred": False, "error": "IMAGE_FETCH_TIMEOUT"}
+            frame = json.loads(asyncio.run(display.glasses_show_image(str(path))))
+            self.assertEqual(base64.b64decode(rpc.await_args.args[1]["imageBase64"]), path.read_bytes())
+            self.assertTrue(frame["submitted"])
+            self.assertFalse(frame["imageTransferred"])
+            self.assertIn("未确认", frame["message"])
+            self.assertIsNone(frame["displayed"])
             rpc.return_value = {"ok": False, "error": ""}
             timed_out = json.loads(asyncio.run(display.glasses_show_image(str(path))))
             self.assertEqual(timed_out["error"], "DISPLAY_UNCONFIRMED")
