@@ -14,7 +14,7 @@
 | 04 | `glasses_end_conversation` | 05、11 | 结合语境判断佩戴者希望结束交谈 | 结束匹配的这次交互，停止播报、显示和免唤醒追问，安静待机。保留主对话、历史、任务和下次唤醒偏好。 |
 | 05 | `glasses_hud_show` | 03、09 | 单独展示摘要、报告、清单等文字 | 展示指定文稿并分页。新文稿与在原文稿中翻页分开处理，普通回答不必再次投送。 |
 | 06 | `glasses_hud_page` | 03、05 | 控制当前文稿 | 上下页、首尾页、指定页或关闭。尊重手动阅读，不把关闭文稿当成结束交谈。 |
-| 07 | `glasses_show_image` | 15 | 向佩戴者展示 Mac 上的截图、分析图或其他指定图片 | 适配镜片，能切回文字。区分已发出、实际呈现、失败和未知。打开链接或手机预览不足以证明已显示。 |
+| 07 | `glasses_show_image` | 15 | 向佩戴者展示 Mac 上的截图、分析图或其他指定图片 | 无需登录 Meta，按顺序换图并能切回文字。区分已发出、实际呈现、失败和未知。打开链接或手机预览不足以证明已显示。 |
 | 08 | `glasses_take_photo` | 07、08 | 需要看清当前视角 | 按需拍摄，返回可关联的资产标识与清晰原图。无法取得目标图像时说明原因。 |
 | 09 | `glasses_get_photo` | 07、08 | 问到刚拍的照片或指定历史照片 | 按标识或最新一张读取眼镜照片，包含已导入手机的眼镜资产。不以其他照片替代。 |
 | 10 | `glasses_list_captures` | 07、08 | 需要从已拍摄媒体中选择素材 | 按时间范围、类型和分页检索，返回资产标识、拍摄时间、类型与可用状态。列表请求不附原件或预览。 |
@@ -35,7 +35,7 @@
 | 范围 | 现有路径和限制 |
 | --- | --- |
 | [状态与语音](../server/jarvis/device_mcp/glasses/voice.py) | 状态查询合并最近设备上报与手机按需采样，实时采样失败时保留原因。开口时的页面与时间另随原声传送。提问支持有序选项，原生权限请求仍有限制，见[询问与执行](sdk/07-jarvisd-bridge-and-mcp-api.md#codex-询问与执行)。 |
-| [镜片](../server/jarvis/device_mcp/glasses/display.py) | 关闭文稿使用 `glasses_hud_page(action="close")`。投新文稿与移动游标分开处理。[本地图片](sdk/05-display-hud-and-virtual-band.md#2-display-内置工具与图片显示)走眼镜卡片通道。收到投送回执后仍需实测镜片可见性。 |
+| [镜片](../server/jarvis/device_mcp/glasses/display.py) | 关闭文稿使用 `glasses_hud_page(action="close")`。投新文稿与移动游标分开处理。[本地图片](sdk/05-display-hud-and-virtual-band.md#2-display-内置工具与图片显示)通过临时简报卡片显示，逐张等待传输回执。实际可见性由佩戴者核对。 |
 | [照片与列表](../server/jarvis/device_mcp/glasses/camera.py) | `glasses_get_photo` 接受 `latest` 或资产标识，列表支持类型、时间与分页。识图 JPEG 和可用的 HEIC 原件分别交付。原件不可用时检查 `originalError`。 |
 | [录像与历史视频](sdk/04-camera-and-media-pipeline.md#22-短视频) | `glasses_record_video` 支持 `timed`、`start`、`stop`。`glasses_get_video` 需要明确资产标识。完整文件交给 Mac，MCP 返回本地资源链接和路径。实际模型能否读取画面、使用音轨需独立验证。 |
 | 升级范围 | 原独立手机服务、单独朗读与关闭文稿、通用设备控制和手势工具不再导出。保留设备协议、手动设置和调试能力。旧记录仍可回看，升级检查见[桥接手册](sdk/07-jarvisd-bridge-and-mcp-api.md#4-现有-mcp-注册清单)。 |

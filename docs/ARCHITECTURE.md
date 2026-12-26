@@ -93,7 +93,7 @@ Codex 需要知道这是一轮眼镜语音交互，包括当前设备状态、�
 | 12 | 手机对话页只供回看，已移除文字、附图和独立录音入口。[设备条件](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/GlassesInteraction.kt)检查连接、摘下及镜腿合拢。[「我的」页面](../app/src/main/kotlin/com/parallelarc/jarvis/settings/SettingsScreen.kt)单独承载舞台，[渲染器](../app/src/main/kotlin/com/parallelarc/jarvis/stage/Stage.kt)随模型视图释放。 | 佩戴状态未知时仍允许已连接的眼镜。实测状态上报、设备切换以及断开后的历史和设置。核对冷启动和离开「我的」后首页的渲染负载。 |
 | 13 | [手机待发队列](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceOutbox.kt)保留已编码的输入。Mac 按文件去重，过期轮次补交不接管新一轮。 | [文件接收与执行](sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)之间仍有异常退出窗口。补交沿用原时间和当时页面，核对换网、音频路由丢失及重戴不续播。 |
 | 14 | [服务配置](../server/jarvis/README.md)支持同一电脑的多个地址。已绑定主对话不可用时报告错误。 | 用同一组设备验证首次使用、换网和主会话恢复。核对统一设备查询能否区分状态未知、能力不可用和数据过期。 |
-| 15 | [显示与虚拟手环](sdk/05-display-hud-and-virtual-band.md)支持文字、部分卡片、网页和内部手势控制。[首次配置](../app/src/main/kotlin/com/parallelarc/jarvis/setup/Onboarding.kt)跳过实体手环，设置中保留虚拟手环调试。 | [图片卡片](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/LensImage.kt)能报告提交结果。仍需核对实际显示、失败反馈及切回文字。 |
+| 15 | [显示与虚拟手环](sdk/05-display-hud-and-virtual-band.md)支持文字、免登录图片简报、网页和内部手势控制。[首次配置](../app/src/main/kotlin/com/parallelarc/jarvis/setup/Onboarding.kt)跳过实体手环，设置中保留虚拟手环调试。 | [图片卡片](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/LensImage.kt)分别报告卡片和图片传输结果。真机已验证同页换图和自动返回文稿。镜片停在快捷设置页时，仍可能收图但不可见。语音发起投图再连续追问仍需验证。 |
 
 ## 现有传输约束
 
