@@ -1,0 +1,66 @@
+package com.parallelarc.jarvis.jarvis
+
+import java.nio.file.Files
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GlassesInteractionTest {
+    @Test
+    fun offHeadOrClosedOverridesALiveBluetoothConnection() {
+        assertTrue(glassesAvailable(true, "DON", "OPEN"))
+        assertFalse(glassesAvailable(false, "DON", "OPEN"))
+        assertFalse(glassesAvailable(true, "DOFF", "OPEN"))
+        assertFalse(glassesAvailable(true, "DON", "CLOSED"))
+    }
+
+    @Test
+    fun stoppedRepliesStaySilentAndLateStopsCannotAffectTheNextTurn() {
+        val output = GlassesPresentation()
+        assertTrue(output.allows("first"))
+        assertTrue(output.stop("first"))
+        assertFalse(output.stop("first"))
+        assertFalse(output.allows("first"))
+        assertTrue(output.allows("next"))
+        assertFalse(output.targetsCurrent("first", "next"))
+        assertFalse(output.targetsCurrent("", "next"))
+        assertTrue(output.targetsCurrent("next", "next"))
+    }
+
+    @Test
+    fun codexCanAskForALongerListeningWindow() {
+        assertEquals(FOLLOW_UP_NO_SPEECH_TIMEOUT_SEC, followUpTimeout(false), 0.0)
+        assertTrue(followUpTimeout(true) > followUpTimeout(false))
+    }
+
+    @Test
+    fun notificationReplyRequiresOneExactKey() {
+        val keys = listOf("chat-1", "chat-10")
+        assertEquals("chat-1", exactReplyTarget("chat-1", keys) { it })
+        for (target in listOf("", "chat", "other")) {
+            assertEquals(null, exactReplyTarget(target, keys) { it })
+        }
+        assertEquals(null, exactReplyTarget("chat-1", keys + "chat-1") { it })
+    }
+
+    @Test
+    fun offlineUploadsSurviveRestartAndOnlyTheAcknowledgedIdIsRemoved() {
+        val dir = Files.createTempDirectory("voice-outbox").toFile()
+        try {
+            val outbox = VoiceOutbox(dir)
+            outbox.enqueue("a", "first")
+            outbox.enqueue("a", "first")
+            outbox.enqueue("b", "second")
+            assertTrue(runCatching { outbox.enqueue("a", "different") }.isFailure)
+            val restored = VoiceOutbox(dir)
+            assertEquals(2, restored.pending().size)
+            restored.acknowledge("a")
+            restored.acknowledge("a")
+            restored.acknowledge("../b")
+            assertEquals("second", restored.pending().single().readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+}
