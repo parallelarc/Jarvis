@@ -903,7 +903,7 @@ class JarvisHubState:
             pageIndex=self.hud_page_index,
             pageCount=len(self.hud_pages),
             turnId=self.hud_turn_id,
-            pageAction="show",
+            pageAction="show", manual=False,
         )
         return {
             "ok": ok,
@@ -940,11 +940,11 @@ class JarvisHubState:
     ) -> dict[str, Any]:
         """Flip or close the multi-page Display HUD deck (`next`|`prev`|`first`|`last`|`goto`|`refresh`|`close`)."""
         act = (action or "next").strip().lower()
-        if manual and act in ("next", "prev", "first", "last", "goto", "close") and self.phase in ("speaking", "thinking"):
-            await self.stop_presentation()
         if act == "close":
+            if manual and self.phase in ("speaking", "thinking"):
+                await self.stop_presentation()
             self.clear_hud()
-            ok = await self.send_json("hud.close")
+            ok = await self.send_json("hud.close", manual=manual)
             if sync_state:
                 await self.send_json("state.sync", state=self.snapshot())
             return {"ok": ok, "active": False, "changed": True, "pageIndex": 0, "pageCount": 0, "shown": ""}
@@ -973,6 +973,8 @@ class JarvisHubState:
         else:
             nxt = cur
 
+        if manual and self.phase in ("speaking", "thinking"):
+            await self.stop_presentation()
         changed = (nxt != cur) or (not self.hud_showing_deck)
         self.hud_page_index = nxt
         self.hud_active = True
@@ -989,7 +991,7 @@ class JarvisHubState:
             pageIndex=nxt,
             pageCount=total,
             turnId=self.hud_turn_id,
-            pageAction=act,
+            pageAction=act, manual=manual,
         )
         if sync_state:
             await self.send_json("state.sync", state=self.snapshot())
@@ -2768,18 +2770,22 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         if err := require_localhost(request):
             return err
         body = await request.json()
+        if state.hud_manual_override:
+            return JSONResponse({"ok": False, "error": "MANUAL_READING"})
         if body.get("close") or body.get("action") == "close":
-            res = await state.navigate_hud_page("close")
+            res = await state.navigate_hud_page("close", manual=False)
             return JSONResponse(res)
         if body.get("action") in ("next", "prev", "first", "last", "goto", "refresh"):
             raw_p = body.get("page")
             res = await state.navigate_hud_page(
                 str(body["action"]),
                 page=int(raw_p) if raw_p is not None else None,
-                manual=True,
+                manual=False,
             )
             return JSONResponse(res)
         text = str(body.get("text", "")).strip()
+        if not text:
+            return JSONResponse({"ok": False, "error": "EMPTY_DOCUMENT"})
         size_sp = int(body.get("sizeSp", 28))
         res = await state.present_hud_document(text, size_sp=size_sp, page_index=int(body.get("page", 0)))
         await state.send_json("state.sync", state=state.snapshot())
@@ -3124,7 +3130,10 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                         page_idx, page_cnt = int(ev.get("pageIndex") or 0), int(ev.get("pageCount") or 0)
                     except (TypeError, ValueError):
                         page_idx, page_cnt = 0, 0
-                    state.adopt_hud_cursor(page_idx, page_cnt)
+                    if ev.get("turnId") in (state.hud_turn_id, state.turn_id):
+                        state.adopt_hud_cursor(page_idx, page_cnt)
+                        if ev.get("manual") is True:
+                            state.hud_manual_override = True
                 elif kind == "mic.rollover":
                     state.rollover_count = int(ev.get("segment", state.rollover_count + 1))
                     if state.speech_turn is not None and not state.phone_owns_voice_input():

@@ -179,6 +179,10 @@ internal fun normalizeBridgeWsUrl(raw: String): String {
     return if (base.endsWith("/ws/bridge")) base else "$base/ws/bridge"
 }
 
+internal fun useLocalPage(action: String, target: String, document: String, pages: Int): Boolean =
+    action in setOf("next", "prev", "first", "last", "goto", "refresh") &&
+        target.isNotBlank() && target == document && pages > 0
+
 internal fun normalizeHttpBaseUrl(raw: String): String {
     val trimmed = raw.trim().trimEnd('/').removeSuffix("/ws/bridge")
     require(trimmed.isNotEmpty()) { "EMPTY_URL" }
@@ -581,7 +585,7 @@ class JarvisBridge @Inject constructor(
     }
 
     private fun beginManualReading() {
-        if (!localHudManualOverride) lastManualStop = localHudTurnId to phoneSpeech?.playedCharacter()
+        if (lastManualStop == null) lastManualStop = localHudTurnId to phoneSpeech?.playedCharacter()
         cancelScheduledFollowUp()
         if (activeTurnIsFollowUp && activeTurnEndpointer?.opened != true) {
             val tid = _state.value.turnId
@@ -600,8 +604,9 @@ class JarvisBridge @Inject constructor(
         ensureStarted()
         val act = action.trim().lowercase()
         if (!hasGlasses() || act !in setOf("next", "prev", "first", "last", "goto", "close")) return
-        beginManualReading()
         val pages = localHudPages
+        if (act != "close" && pages.isEmpty() && _state.value.hudPageCount <= 0) return
+        beginManualReading()
         if (act == "close") {
             localHudPages = emptyList()
             localHudTurnId = ""
@@ -634,6 +639,7 @@ class JarvisBridge @Inject constructor(
                 JSONObject()
                     .put("type", "hud.local_page")
                     .put("turnId", localHudTurnId)
+                    .put("manual", true)
                     .put("pageIndex", _state.value.hudPageIndex)
                     .put("pageCount", pages.size)
                     .toString(),
@@ -1329,17 +1335,18 @@ class JarvisBridge @Inject constructor(
             "hud.show" -> {
                 if (!hasGlasses()) return
                 val target = msg.optString("turnId")
-                if (msg.has("pageAction") && target.isNotBlank() && localHudTurnId.isNotBlank() && target != localHudTurnId) return
-                if (msg.has("pageAction") && msg.optString("pageAction") != "refresh") beginManualReading()
-                else if (localHudManualOverride || (msg.has("turnId") && !presentation.allows(msg.optString("turnId")))) return
+                val action = msg.optString("pageAction")
+                val cursor = action.isNotEmpty() && action != "show"
+                val manual = cursor && action != "refresh" && msg.optBoolean("manual", true)
+                if (cursor && target.isNotBlank() && localHudTurnId.isNotBlank() && target != localHudTurnId) return
+                if (!manual && localHudManualOverride && lastManualStop != null) return
+                if (action.isEmpty() && target.isNotEmpty() && !presentation.allows(target)) return
                 if (_config.value.hudEnabled) {
+                    if (manual) beginManualReading()
                     val text = msg.optString("text")
                     val sizeSp = msg.optInt("sizeSp", 28).coerceIn(24, 56).toDouble()
                     val paged = msg.optBoolean("paged", true)
-                    val deckTurn = msg.optString("turnId")
-                    val localDeck = localHudPages.isNotEmpty() && localHudTurnId.isNotBlank() &&
-                        (deckTurn.isBlank() || deckTurn == localHudTurnId)
-                    if (msg.has("pageAction") && localDeck) {
+                    if (useLocalPage(action, target, localHudTurnId, localHudPages.size)) {
                         // jarvisd moved the cursor of a deck this phone paginated itself (REST, MCP or a voice page
                         // command): flip the local pages in step instead of repainting it with jarvisd's own line breaks.
                         localHudManualOverride = true
@@ -1372,7 +1379,10 @@ class JarvisBridge @Inject constructor(
                 }
             }
             "hud.close" -> {
-                beginManualReading()
+                if (msg.optBoolean("manual", true)) beginManualReading()
+                remotePage = null
+                localHudPages = emptyList()
+                localHudTurnId = ""
                 teleprompter.close()
                 localHudManualOverride = true
                 _state.update { it.copy(hudActive = false, hudShowingDeck = false, hudPageIndex = 0) }
@@ -1648,7 +1658,7 @@ class JarvisBridge @Inject constructor(
             .put("timeZone", java.util.TimeZone.getDefault().id)
             .put("previousTurn", doc.ifBlank { state.turnId })
             .put("phase", state.phase.name)
-            .put("manualReading", localHudManualOverride)
+            .put("manualReading", lastManualStop != null && localHudManualOverride)
             .put("playedChar", playing ?: manual?.second)
             .put("playbackComplete", if (playing != null) false else completed)
             .put("interruptedBy", when {
@@ -1712,7 +1722,10 @@ class JarvisBridge @Inject constructor(
         cancelScheduledFollowUp()
         stopLocalMic()
         stopLocalSpeaker()
-        if (!isFollowUp) localHudManualOverride = false
+        if (!isFollowUp) {
+            localHudManualOverride = false
+            lastManualStop = null
+        }
         autoEndpointFiredTurnId = ""
         activeTurnIsFollowUp = isFollowUp
         followUpSpeechDetectedHudShown = false

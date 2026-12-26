@@ -954,6 +954,24 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertEqual(len(codex.asked), 1)
                 self.assertGreaterEqual(len(speech.synthesized), 1)
 
+    def test_tool_page_never_interrupts_voice_or_overrides_manual_reading(self):
+        from unittest.mock import AsyncMock
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        state.phase = "speaking"
+        state.send_json = AsyncMock(return_value=True)
+        with TestClient(create_app(state)) as client:
+            def hud(**data):
+                return client.post("/internal/glasses/hud", headers=AUTH, json=data).json()
+            self.assertEqual(hud(action="next")["error"], "NO_HUD_CONTENT")
+            self.assertEqual(hud(text=" ")["error"], "EMPTY_DOCUMENT")
+            self.assertEqual(state.phase, "speaking")
+            self.assertTrue(hud(text="测试文稿" * 80)["ok"])
+            self.assertTrue(hud(action="next")["ok"])
+            self.assertEqual(state.phase, "speaking")
+            self.assertFalse(any(c.args[0] == "tts.interrupt" for c in state.send_json.await_args_list))
+            state.hud_manual_override = True
+            self.assertEqual(hud(text="迟到")["error"], "MANUAL_READING")
+
     def test_explicit_photo_never_accepts_another_capture(self) -> None:
         from unittest.mock import AsyncMock, Mock
 
@@ -1991,7 +2009,7 @@ class JarvisHubTests(unittest.TestCase):
                     deck_text = "\n".join(f"第{i}条：光波导镜片多页自动排版与语音同步翻页的验证文本。" for i in range(1, 10))
                     pages, _ = paginate_for_hud(deck_text)
                     async def present():
-                        await state.present_hud_document(deck_text, render=False)
+                        await state.present_hud_document(deck_text, turn_id="hud-local", render=False)
                     client.portal.call(present)
                     for _ in range(200):
                         if len(state.hud_pages) == len(pages):

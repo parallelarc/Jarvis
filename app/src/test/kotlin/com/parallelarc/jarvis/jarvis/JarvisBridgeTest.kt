@@ -19,6 +19,14 @@ import org.junit.Test
 
 class JarvisBridgeTest {
     @Test
+    fun newDocumentNeverUsesPreviousLocalPages() {
+        assertFalse(useLocalPage("show", "", "old", 3))
+        assertFalse(useLocalPage("show", "old", "old", 3))
+        assertFalse(useLocalPage("next", "stale", "now", 3))
+        assertTrue(useLocalPage("next", "now", "now", 3))
+    }
+
+    @Test
     fun speechTimestampsExcludeLeadingAndTrailingSilence() {
         val detector = PhoneAudioTurnRecorder()
         val quiet = ByteArray(640)
