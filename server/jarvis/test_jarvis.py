@@ -1096,6 +1096,17 @@ class JarvisHubTests(unittest.TestCase):
             self.assertTrue(res["submitted"])
             self.assertIsNone(res["displayed"])
             self.assertEqual(base64.b64decode(rpc.await_args.args[1]["imageBase64"]), path.read_bytes())
+            self.assertGreater(rpc.await_args.args[1]["_timeout"], 360)
+            self.assertGreater(rpc.await_args.kwargs["timeout"], rpc.await_args.args[1]["_timeout"])
+            rpc.return_value = {"ok": False, "submitted": False, "error": "DISPLAY_LOGIN_REQUIRED"}
+            error = json.loads(asyncio.run(display.glasses_show_image(str(path))))
+            self.assertIn("Meta 账户", error["message"])
+            self.assertFalse(error["submitted"])
+            self.assertIsNone(error["displayed"])
+            rpc.return_value = {"ok": False, "error": ""}
+            timed_out = json.loads(asyncio.run(display.glasses_show_image(str(path))))
+            self.assertEqual(timed_out["error"], "DISPLAY_UNCONFIRMED")
+            self.assertNotIn("submitted", timed_out)
 
     def test_filtered_media_rejects_a_legacy_unfiltered_list(self):
         from unittest.mock import AsyncMock

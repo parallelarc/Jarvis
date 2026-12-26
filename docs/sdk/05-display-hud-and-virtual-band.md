@@ -50,6 +50,10 @@
 
 [场景 15](../SPEC.md#设备与连接)走 `glasses_show_image`，要求 Mac 上可读的 PNG 或 JPEG 绝对路径，输入上限 8 MiB。手机通过 [LensImage](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/LensImage.kt) 打开眼镜卡片，[DatLayout](../../app/src/main/kotlin/com/parallelarc/jarvis/dat/DatLayout.kt) 等比适配图片。`submitted = true` 表示工具包已接受请求，`displayed = null` 表示没有像素显示证明。手动阅读、显示关闭、设备不支持和图片占用时均应核对反馈。
 
+[首次配置](../../app/src/main/kotlin/com/parallelarc/jarvis/dat/Toolkit.kt)需要佩戴者在手机上确认时，镜片显示操作提示。确认窗口为 120 秒。已配置的设备可复用现有设置，缺少显示组件时才向 Meta 获取。手机打开图片的总预算为 360 秒，覆盖确认、安装与显示会话启动。外层桥接和 HTTP 等待时间逐级留出余量。拒绝、超时和取消都要退出设置中状态。收到提交回执后单独等待返回文字或自动关闭，不能再给同一请求发第二份结果。
+
+`glasses_status` 的 `runtime.imageSetup` 表示手机当前设置页状态。`unknown` 表示没有正在显示的结果，不能据此判断是否装过组件。复测使用可辨认的测试图，分别核对首次确认、拒绝后重试、已配置直达和返回原文字页。
+
 验收时用带可辨标记的截图或图表，检查镜片内容、缩放、「返回文字」、退出与超时后的文稿。再验证新唤醒、翻页或摘下时旧卡片不抢屏。
 
 ## 3. 虚拟手环（`VirtualBand` · `svc52822`）

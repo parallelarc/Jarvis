@@ -3650,17 +3650,26 @@ class JarvisBridge @Inject constructor(
                         sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", blocked))
                         return
                     }
-                    lensImage.show(msg.getString("imageBase64"), submitted = {
-                        sendRpcResult(ws, requestId, JSONObject().put("ok", true)
-                            .put("submitted", true).put("displayed", JSONObject.NULL))
-                    }, restore = {
-                        val state = _state.value
-                        if (hasGlasses() && state.hudActive && _config.value.hudEnabled) {
-                            val pages = localHudPages
-                            if (pages.isNotEmpty()) showHudText(formatLocalHudPage(pages, state.hudPageIndex))
-                            else remotePage?.let(::showHudText)
-                        }
-                    })
+                    var hint = false
+                    imageRequest({ sendRpcResult(ws, requestId, it) }) { submitted ->
+                        lensImage.show(msg.getString("imageBase64"), onSetup = { asking ->
+                            if (hasGlasses() && _config.value.hudEnabled && !localHudManualOverride) {
+                                val text = if (asking) "首次显示图片\n请在手机上确认" else "正在设置图片显示…"
+                                teleprompter.show(text, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
+                                hint = true
+                            }
+                        }, submitted = {
+                            submitted()
+                            if (!localHudManualOverride) teleprompter.close()
+                        }, restore = {
+                            val state = _state.value
+                            if (hasGlasses() && _config.value.hudEnabled) {
+                                val pages = localHudPages
+                                val text = if (pages.isNotEmpty()) formatLocalHudPage(pages, state.hudPageIndex) else remotePage
+                                if (state.hudActive && text != null) showHudText(text) else if (hint) teleprompter.close()
+                            }
+                        })
+                    }
                 }
                 "runtime_status" -> {
                     val recording = shutter.recording.first()
@@ -3673,6 +3682,7 @@ class JarvisBridge @Inject constructor(
                         .put("cameraTransferBusy", assetTransfer.busy)
                         .put("importing", media.importing.value)
                         .put("displaySupported", isDisplay)
+                        .put("imageSetup", lensImage.setupStatus())
                         .put("interaction", JSONObject(observed))
                     sendRpcResult(ws, requestId, JSONObject().put("ok", true).put("runtime", runtime))
                 }
