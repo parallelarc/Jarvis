@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 import re
 import subprocess
@@ -13,7 +14,7 @@ from typing import Any, Awaitable, Callable
 
 from websockets.asyncio.client import unix_connect
 
-from voice_questions import ANSWER_PREFIX, AskWearer, Question, VoiceQuestions
+from voice_questions import AskWearer, Question, VoiceQuestions
 
 _VISUAL_NOTE_PREFIX = (
     r"(?:系统(?:已接收|自动抓拍|已秒级命中|已自动读取)|用户在对话过程中|用户在你思考期间|检测到用户刚刚)"
@@ -26,7 +27,8 @@ _VISUAL_BRACKET_NOTE_RE = re.compile(rf"(?:^|\n)\s*\[{_VISUAL_NOTE_PREFIX}[\s\S]
 VOICE_DIRECT_NOTE = (
     "[系统语音直通：你正通过眼镜与佩戴者交谈。请听完整原声，允许停顿、改口和打断。"
     "音频分段不表示话已说完，结合前文判断是否继续听、回答或保持沉默。需要更多语音可调用 glasses_listen_again。"
-    "拍摄或调取已拍内容由你按需决定。发送、拨号或修改用户内容前请先确认对象和内容，无法确认就暂停。]"
+    "继续处理电脑任务时请结合新的原声要求。只问进度不改变任务。结束交谈不取消任务。"
+    "拍摄或调取已拍内容由你按需决定。修改或发送内容前请先确认对象和内容，无法确认就暂停。]"
 )
 _VOICE_DIRECT_NOTE_RE = re.compile(r"^\s*\[系统语音直通[：:][\s\S]*?\]\s*")
 # Shown in history bubbles for turns whose only user input was a spoken utterance.
@@ -78,7 +80,8 @@ MASTER_INSTRUCTIONS = (
     "你是通过眼镜与佩戴者交谈的语音助手 Jarvis（贾维斯）。"
     "回答可能会被朗读并在镜片分页显示。用自然中文先给结论，长网址、路径和代码留在文字里。\n"
     "只读操作可直接执行。修改或发送内容前必须向机主确认对象和具体内容，无法确认就暂停。"
-    "询问状态只查看进度，不据此派发或中断任务。"
+    "通过眼镜接收电脑任务和中途补充。询问状态只查看进度，不据此派发或中断任务。"
+    "停止朗读、结束眼镜交谈不撤销任务。明确要求停止电脑任务时核对目标和实际结果，无法确认时如实说明。"
     "眼镜控制与视觉工具在 jarvis_glasses，手机伴侣工具在 jarvis_phone。由你判断是否取图、拍摄或录像。"
     "以当前可用工具、实际附图和执行回执为准。没有清晰图片时说明情况，不猜画面。"
     "区分已请求、已拍摄和已存入相册。工具失败或结果未知时明确说明。"
@@ -260,12 +263,37 @@ def _history_segments(turns: list[dict]):
         for item in turn.get("items") or []:
             if item.get("type") == "userMessage" and items:
                 content = item.get("content") or []
-                if (any(c.get("type") == "text" and str(c.get("text")).startswith(ANSWER_PREFIX) for c in content)
-                        and any(c.get("type") == "localAudio" for c in content)):
+                if any(c.get("type") == "localAudio" for c in content):
                     yield {**turn, "items": items, "hasVoiceReply": True}
                     items = []
             items.append(item)
         yield {**turn, "items": items}
+
+
+@dataclass
+class VoiceUpdate:
+    text: str
+    audio: str
+    delta: Callable[[str], Awaitable[None]]
+    activity: Callable[[str], Awaitable[None]] | None
+    question: AskWearer | None
+    result: asyncio.Future[str]
+
+
+@contextlib.asynccontextmanager
+async def _turn_events(hub, live_voice: bool):
+    # Install the queue before turn/start so input arriving during startup stays with this turn.
+    async with hub._turn_lock:
+        events = asyncio.Queue()
+        hub._voice_events = events if live_voice else None
+        try:
+            yield events
+        finally:
+            hub._voice_events = None
+            while not events.empty():
+                pending = events.get_nowait()
+                if isinstance(pending, VoiceUpdate) and not pending.result.done():
+                    pending.result.set_exception(RuntimeError("原轮次已结束，补充要求未送达"))
 
 
 class CodexHub:
@@ -279,6 +307,7 @@ class CodexHub:
         self.master_cwd: str = str(DEFAULT_MASTER_CWD if DEFAULT_MASTER_CWD.is_dir() else Path.home())
         self.active_turn_id: str | None = None
         self._turn_lock = asyncio.Lock()
+        self._voice_events: asyncio.Queue | None = None
         self._master_lock = asyncio.Lock()
         self._load_saved_state()
 
@@ -362,13 +391,21 @@ class CodexHub:
         on_question: AskWearer | None = None,
     ) -> str:
         """Send user utterance to the Jarvis Master Thread and stream assistant response."""
-        async with self._turn_lock:
+        live_voice = bool(local_audio_path and on_delta)
+        pending = getattr(self, "_voice_events", None)
+        if live_voice and pending is not None:
+            result = asyncio.get_running_loop().create_future()
+            pending.put_nowait(VoiceUpdate(text, local_audio_path, on_delta, on_activity, on_question, result))
+            return await result
+
+        async with _turn_events(self, live_voice) as events:
             info = await self.ensure_master_thread()
             tid = info["thread_id"]
             with contextlib.suppress(CodexRpcError):
                 await self.conn.call("thread/resume", {"threadId": tid})
 
-            events: asyncio.Queue[dict[str, Any] | Question] = asyncio.Queue()
+            recipient: asyncio.Future[str] | None = None
+            original_answer = ""
             unsubscribe = self.conn.subscribe(events.put_nowait)
             questions = VoiceQuestions(tid, events, on_question) if on_question else None
             if questions:
@@ -406,6 +443,45 @@ class CodexHub:
                 need_paragraph_break = False
                 while True:
                     msg = await asyncio.wait_for(events.get(), timeout=300.0)
+                    if isinstance(msg, VoiceUpdate):
+                        if msg.result.cancelled():
+                            continue
+                        try:
+                            receipt = await self.conn.call("turn/steer", {
+                                "threadId": tid, "expectedTurnId": turn_id,
+                                "input": [{"type": "text", "text": msg.text},
+                                          {"type": "localAudio", "path": msg.audio}],
+                            }, _skip_ensure=True)
+                            if receipt.get("turnId") != turn_id:
+                                raise RuntimeError("wrong turn")
+                        except asyncio.CancelledError:
+                            msg.result.cancel()
+                            raise
+                        except Exception:
+                            if not msg.result.done():
+                                msg.result.set_exception(RuntimeError("未确认补充要求送达，未自动重试"))
+                            continue
+                        # Route future output to the new recording only after a matching receipt.
+                        partial = "".join(chunks).strip() or "\n\n".join(completed_agent_texts).strip()
+                        if recipient is None:
+                            original_answer = partial
+                        elif not recipient.done():
+                            recipient.set_result(partial)
+                        recipient = msg.result
+                        on_delta, on_activity = msg.delta, msg.activity
+                        if msg.question and questions:
+                            questions.ask = msg.question
+                        elif msg.question:
+                            questions = VoiceQuestions(tid, events, msg.question)
+                            self.conn.voice_questions = questions
+                        elif questions:
+                            questions.cancel()
+                            self.conn.voice_questions = questions = None
+                        chunks.clear()
+                        completed_agent_texts.clear()
+                        last_agent_item_id = ""
+                        need_paragraph_break = False
+                        continue
                     if questions and isinstance(msg, Question):
                         if await questions.handle(msg, turn_id, self.conn):
                             chunks.clear()
@@ -474,8 +550,14 @@ class CodexHub:
                         if status == "failed" and not answer:
                             err = ((params.get("turn") or {}).get("error") or {}).get("message", "执行失败")
                             raise RuntimeError(err)
+                        if recipient is not None:
+                            if not recipient.done():
+                                recipient.set_result(answer)
+                            return original_answer
                         return answer
             finally:
+                if recipient is not None and not recipient.done():
+                    recipient.set_exception(RuntimeError("主对话已中断，任务结果未知"))
                 if questions:
                     questions.cancel()
                     self.conn.voice_questions = None

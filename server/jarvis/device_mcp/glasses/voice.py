@@ -30,10 +30,15 @@ async def glasses_speak(text: str, voice_id: str = "") -> str:
 
 
 @service.tool("direct")
-async def glasses_ask(question: str, voice_turn: str) -> str:
+async def glasses_ask(question: str, voice_turn: str, options: list[str] | None = None) -> str:
     """向眼镜佩戴者问一个简短问题并等原声回复。只在当前输入提供 voice_turn 时调用，传入该标识。问题由眼镜播出，不要再复述。
+    options 按顺序传入每个选项的完整说明。选择方案与确认具体操作分开询问。
     audioSubmitted 仅表示原声已提交到当前对话，不能当作同意。根据实际原声判断回答、改口或拒绝，没收到有效答复时暂停操作。
     """
+    if options:
+        if any(not choice.strip() for choice in options):
+            return json.dumps({"ok": False, "error": "EMPTY_OPTION"})
+        question += "".join(f"\n{i}. {choice.strip()}" for i, choice in enumerate(options, 1))
     return json.dumps(await post_json("/internal/glasses/ask", {
         "question": question, "voiceTurn": voice_turn,
     }, timeout=190.0), ensure_ascii=False)

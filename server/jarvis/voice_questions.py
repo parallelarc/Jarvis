@@ -8,7 +8,7 @@ from typing import Awaitable, Callable
 
 AskWearer = Callable[[str], Awaitable[tuple[str, str] | None]]
 ANSWER_PREFIX = "[系统语音直通：这是对眼镜询问的原声回复。"
-QUESTION_HINT = "要提问时用 glasses_ask，一次问一个问题，不要重复朗读。工具回执不表示用户同意。"
+QUESTION_HINT = "要提问时用 glasses_ask，一次问一个问题，不要重复朗读。选项需保留顺序和说明。选方案与授权修改分开询问。工具回执不表示用户同意。"
 
 
 def question_text(params: dict) -> str:
@@ -25,9 +25,15 @@ def question_text(params: dict) -> str:
     options = question.get("options") or []
     if not isinstance(options, list):
         return ""
-    labels = [opt["label"] for opt in options
-              if isinstance(opt, dict) and isinstance(opt.get("label"), str) and opt["label"].strip()]
-    return text.strip() + ("\n可选项有" + "、".join(labels) + "。" if labels else "")
+    lines = [text.strip()]
+    for index, option in enumerate(options, 1):
+        if not isinstance(option, dict):
+            return ""
+        label, detail = option.get("label"), option.get("description") or ""
+        if not isinstance(label, str) or not label.strip() or not isinstance(detail, str):
+            return ""
+        lines.append(f"{index}. {label.strip()}" + (f"。{detail.strip()}" if detail.strip() else ""))
+    return "\n".join(lines)
 
 
 @dataclass

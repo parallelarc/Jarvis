@@ -309,6 +309,7 @@ class CodexQuestionSocket:
         self.params = {"threadId": "master", "turnId": "active"}
         self.items = []
         self.fail_steer = False
+        self.finish_on_update = False
         self.native = True
         self.started = threading.Event()
 
@@ -346,6 +347,9 @@ class CodexQuestionSocket:
         self.messages.put_nowait({"id": msg["id"], "result": data})
         if method == "turn/start":
             self.started.set()
+        if method == "turn/steer" and self.finish_on_update:
+            self.event("item/agentMessage/delta", turnId="active", delta="已补查。")
+            self.event("turn/completed", turn={"id": "active", "status": "completed"})
         if method == "turn/start" and self.native:
             self.messages.put_nowait({
                 "id": 70, "method": "item/tool/requestUserInput",
@@ -404,6 +408,37 @@ class VoiceQuestionTests(unittest.TestCase):
         self.ws.send_json({"type": "mic.started", "turnId": tid})
         self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "state.sync" and
                                                m["state"]["phase"] == "recording" and m["state"]["turnId"] == tid))
+
+    def test_mid_task_voice_input_is_delivered_before_completion(self):
+        self.peer.native = False
+        self.peer.finish_on_update = True
+        self.ws.send_json(PHONE_DEVICE_STATE)
+        self.ws.send_json(_upload("parent"))
+        self.assertTrue(self.peer.started.wait(2))
+        self.ws.send_json(_upload("update"))
+        summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+        self.assertIsNotNone(summary)
+        self.assertEqual((summary["turnId"], summary["answer"]), ("update", "已补查。"))
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+        steer, = self.peer.calls_for("turn/steer")
+        self.assertEqual((steer["threadId"], steer["expectedTurnId"]), ("master", "active"))
+        self.assertEqual(steer["input"][1]["type"], "localAudio")
+        self.assertEqual(Path(steer["input"][1]["path"]).read_bytes(), base64.b64decode(_wav_b64()))
+        self.assertNotEqual(steer["input"][1]["path"], self.peer.calls_for("turn/start")[0]["input"][1]["path"])
+        self.ws.send_json({"type": "tts.done", "turnId": "update", "complete": True})
+        self.assertIsNotNone(_idle_sync(self.log, "update"))
+
+    def test_mid_task_steer_rejection_is_not_replayed(self):
+        self.peer.native = False
+        self.peer.fail_steer = True
+        self.ws.send_json(PHONE_DEVICE_STATE)
+        self.ws.send_json(_upload("parent"))
+        self.assertTrue(self.peer.started.wait(2))
+        self.ws.send_json(_upload("later"))
+        summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+        self.assertIn("未确认", summary["answer"])
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+        self.assertEqual(len(self.peer.calls_for("turn/steer")), 1)
 
     def test_raw_answer_goes_to_expected_turn_once_without_selecting_an_option(self):
         tid = self.question()
@@ -626,7 +661,9 @@ class VoiceQuestionTests(unittest.TestCase):
         from voice_questions import question_text
 
         q = {"id": "a", "question": "是否继续？", "options": [{"label": "继续"}, {"label": "取消"}]}
-        self.assertEqual(question_text({"questions": [q]}), "是否继续？\n可选项有继续、取消。")
+        self.assertEqual(question_text({"questions": [q]}), "是否继续？\n1. 继续\n2. 取消")
+        q["options"][1]["description"] = "保留原始文件"
+        self.assertIn("2. 取消。保留原始文件", question_text({"questions": [q]}))
         for params in ({"questions": [q, q]}, {"questions": [{**q, "isSecret": True}]},
                        {"questions": [q], "isBlocking": False}):
             self.assertEqual(question_text(params), "")
