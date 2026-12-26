@@ -192,6 +192,7 @@ class VoiceCaptureCodex(FakeCodexHub):
         local_image_path=None,
         local_image_paths=None,
         local_audio_path=None,
+        on_accepted=None,
         on_delta=None,
         on_activity=None,
     ) -> str:
@@ -406,7 +407,9 @@ class VoiceQuestionTests(unittest.TestCase):
         return summary["replyTurnId"]
 
     def start_reply(self, tid):
-        self.ws.send_json({"type": "tts.done", "turnId": "parent", "complete": True, "playedMs": 1200})
+        self.ws.send_json({"type": "tts.done", "turnId": "parent", "complete": True, "playedMs": 1200,
+                           "timing": {"uploadAckMs": 87, "clauseToPcmMs": 320, "clauseToPlaybackMs": 451,
+                                      "uploadToPlaybackMs": -1, "unexpected": "ignored"}})
         self.ws.send_json({"type": "mic.local_start", "turnId": tid, "followUp": True})
         self.ws.send_json({"type": "mic.started", "turnId": tid})
         self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "state.sync" and
@@ -601,7 +604,13 @@ class VoiceQuestionTests(unittest.TestCase):
                 self.assertTrue(status["awaitingVoiceAnswer"])
                 self.assertIs(status["device"]["fullDuplexBargeIn"], False)
                 self.assertEqual(status["device"]["ttsBackend"], "xiaomi")
+                timing = status["lastPlayback"].pop("timing")
                 self.assertEqual(status["lastPlayback"], {"turnId": "parent", "playedMs": 1200, "complete": True})
+                self.assertEqual(timing["phone"], {"uploadAckMs": 87, "clauseToPcmMs": 320, "clauseToPlaybackMs": 451})
+                marks = timing["mac"]
+                self.assertNotIn("firstTextMs", marks)  # The question is not an agent text delta.
+                offsets = [marks[k] for k in ("dispatchMs", "codexAcceptedMs", "questionMs", "firstClauseMs")]
+                self.assertEqual(offsets, sorted(offsets))
                 self.ws.send_json(_upload(tid, followUp=True))
                 self.assertEqual(result.result(timeout=2), {"ok": True, "audioSubmitted": True})
                 self.assertEqual(ask("parent")["error"], "QUESTION_UNAVAILABLE")
@@ -771,6 +780,25 @@ class VoiceQuestionTests(unittest.TestCase):
 
 
 class JarvisHubTests(unittest.TestCase):
+    def test_voice_timing_ignores_stale_events_and_only_keeps_observed_durations(self):
+        from unittest.mock import patch
+        from jarvisd import VoiceTiming
+
+        timer = VoiceTiming("new", 100.0)
+        with patch("jarvisd.time") as clock:
+            clock.monotonic.side_effect = [100.25, 100.5]
+            timer.mark("old", "firstToolMs")
+            timer.mark("new", "firstTextMs")
+            timer.mark("new", "firstTextMs")
+            timer.mark("new", "firstClauseMs")
+        self.assertEqual(timer.receipt("old", {}), {})
+        self.assertEqual(timer.receipt("new", None), {
+            "mac": {"firstTextMs": 250, "firstClauseMs": 500}, "phone": {},
+        })
+        self.assertEqual(timer.receipt("new", {
+            "uploadToPlaybackMs": 770, "clauseToPcmMs": True, "uploadAckMs": -1,
+        })["phone"], {"uploadToPlaybackMs": 770})
+
     def setUp(self) -> None:
         # Never overwrite or leave test captures in the running daemon's history cache.
         import tempfile
@@ -2647,6 +2675,7 @@ class JarvisHubTests(unittest.TestCase):
                 local_image_path=None,
                 local_image_paths=None,
                 local_audio_path=None,
+                on_accepted=None,
                 on_delta=None,
                 on_activity=None,
             ) -> str:

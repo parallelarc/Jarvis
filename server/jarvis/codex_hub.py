@@ -270,6 +270,7 @@ class VoiceUpdate:
     delta: Callable[[str], Awaitable[None]]
     activity: Callable[[str], Awaitable[None]] | None
     question: AskWearer | None
+    accepted: Callable[[], None] | None
     result: asyncio.Future[str]
 
 
@@ -382,13 +383,14 @@ class CodexHub:
         on_delta: Callable[[str], Awaitable[None]] | None = None,
         on_activity: Callable[[str], Awaitable[None]] | None = None,
         on_question: AskWearer | None = None,
+        on_accepted: Callable[[], None] | None = None,
     ) -> str:
         """Send user utterance to the Jarvis Master Thread and stream assistant response."""
         live_voice = bool(local_audio_path and on_delta)
         pending = getattr(self, "_voice_events", None)
         if live_voice and pending is not None:
             result = asyncio.get_running_loop().create_future()
-            pending.put_nowait(VoiceUpdate(text, local_audio_path, on_delta, on_activity, on_question, result))
+            pending.put_nowait(VoiceUpdate(text, local_audio_path, on_delta, on_activity, on_question, on_accepted, result))
             return await result
 
         async with _turn_events(self, bool(local_audio_path)) as events:
@@ -434,6 +436,8 @@ class CodexHub:
                 turn = turn_res.get("turn") or turn_res
                 turn_id = turn["id"]
                 self.active_turn_id = turn_id
+                if on_accepted:
+                    on_accepted()
 
                 chunks: list[str] = []
                 completed_agent_texts: list[str] = []
@@ -470,7 +474,9 @@ class CodexHub:
                         elif not recipient.done():
                             recipient.set_result(partial)
                         recipient = msg.result
-                        on_delta, on_activity = msg.delta, msg.activity
+                        on_delta, on_activity, on_accepted = msg.delta, msg.activity, msg.accepted
+                        if on_accepted:
+                            on_accepted()
                         if msg.question and questions:
                             questions.ask = msg.question
                         elif msg.question:
@@ -486,6 +492,8 @@ class CodexHub:
                         continue
                     if isinstance(msg, Question):
                         if questions and await questions.handle(msg, turn_id, self.conn):
+                            if on_accepted:
+                                on_accepted()
                             chunks.clear()
                             completed_agent_texts.clear()
                             last_agent_item_id = ""

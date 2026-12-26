@@ -110,6 +110,13 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 手机收尾后回传 `tts.done`，包括 `turnId`、`playedMs` 和 `complete`。`playedMs` 按停止前观测到的播放帧数折算。`complete` 表示有音频、播放头到达末帧且未检测到合成或写入失败。`lastPlayback` 保存当前连接上最近匹配的手机回执。普通播报兼容缺少 `complete` 的回执，问题回话要求明确的 `true`。眼镜端听感仍需实测。
 
+匹配本轮原声的 `tts.done` 可携带 [手机计时](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceTiming.kt)。服务合并为 `lastPlayback.timing`，并按 `turnId` 输出 `[voice-timing]`。只保留已观测的毫秒数，旧端没有计时字段仍能完成播报。两端各自用单调时钟。
+
+| 分组 | 字段与起点 |
+| --- | --- |
+| `mac` | 从收到整段音频算起。`dispatchMs` 准备交给主对话，`codexAcceptedMs` 收到启动或补充输入回执，`firstTextMs` 首段助手文字，`firstToolMs` 首次工具活动，`questionMs` 进入眼镜询问，`firstClauseMs` 首次下发播报文本。直接询问可以没有助手文字。 |
+| `phone` | 从手机发起上传到确认往返为 `uploadAckMs`，到首次观测播放头前进为 `uploadToPlaybackMs`。从首段文本到合成首块音频为 `clauseToPcmMs`，到首次观测播放头前进为 `clauseToPlaybackMs`。 |
+
 **轮次状态**　`mic.local_start` 携带 `turnId`、`source`、`handsFree`、`autoEndpoint` 和可选的 `barge`、`followUp`。`barge` 表示复用已开始的收音，`followUp` 表示播报后的追问。`mic.cancelled` 带取消或无声原因。失联后的超时复位见 `_direct_turn_watchdog`。
 
 ### 3.4 重传与留存

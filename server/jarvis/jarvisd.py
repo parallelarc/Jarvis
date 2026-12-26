@@ -614,6 +614,31 @@ def split_phone_clauses(text: str) -> list[PhoneClause]:
     return stream.feed(text) + stream.flush()
 
 
+class VoiceTiming:
+    """Offsets from audio arrival on this Mac. Phone intervals have their own clock."""
+
+    def __init__(self, turn_id: str = "", received: float = 0.0):
+        self.turn_id = turn_id
+        self.received = received
+        self.marks: dict[str, int] = {}
+
+    def mark(self, turn_id: str, name: str) -> None:
+        if turn_id and turn_id == self.turn_id and name not in self.marks:
+            self.marks[name] = int((time.monotonic() - self.received) * 1000)
+
+    def receipt(self, turn_id: str, phone: object) -> dict:
+        if not turn_id or turn_id != self.turn_id:
+            return {}
+        keys = ("uploadAckMs", "uploadToPlaybackMs", "clauseToPcmMs", "clauseToPlaybackMs")
+        intervals = {}
+        if isinstance(phone, dict):
+            for key in keys:
+                value = phone.get(key)
+                if type(value) is int and 0 <= value <= 86_400_000:
+                    intervals[key] = value
+        return {"mac": self.marks.copy(), "phone": intervals}
+
+
 class JarvisHubState:
     """Single source of truth for device connection, active voice turn, HUD, and camera requests."""
 
@@ -701,6 +726,7 @@ class JarvisHubState:
         self._listen_after: str = ""
         self.question: PendingRecording | None = None
         self.last_playback: dict | None = None
+        self.voice_timing = VoiceTiming()
         self.direct_turn_watchdog: asyncio.Task | None = None
         self.direct_turn_watchdog_sec: float = DIRECT_TURN_WATCHDOG_SEC
 
@@ -1409,6 +1435,7 @@ class JarvisHubState:
         push_hud: bool = False,
     ) -> dict[str, Any]:
         """Submit original audio independently of any background transcription."""
+        received = time.monotonic()
         if turn_id and not _VOICE_TURN_ID_RE.fullmatch(turn_id):
             return {**self.snapshot(), "ok": False, "error": "INVALID_TURN"}
         tid = turn_id or secrets.token_hex(12)
@@ -1460,6 +1487,7 @@ class JarvisHubState:
             self.phase = "thinking"
             self.turn_source = "voice"
             self.last_transcript = display_label
+            self.voice_timing = VoiceTiming(tid, received)
             pending.result.set_result((str(saved), display_label, note))
             return self.snapshot()
 
@@ -1491,6 +1519,7 @@ class JarvisHubState:
         self.last_error = ""
         self.streaming_answer = ""
         self.active_activity = ""
+        self.voice_timing = VoiceTiming(tid, received)
         self._start_reply(tid, display_label, hands_free=hands_free, speak_tts=speak,
                           push_to_hud=push_hud, local_audio_path=str(saved), audio_context=context)
         res = self.snapshot()
@@ -1876,6 +1905,7 @@ class JarvisHubState:
             if cancelled.is_set() or self.turn_id != turn_id:
                 return
             self.active_tts_text += " " + piece
+            self.voice_timing.mark(turn_id, "firstClauseMs")
             await self.send_json(
                 "tts.clause",
                 turnId=turn_id,
@@ -2117,10 +2147,12 @@ class JarvisHubState:
             unpushed_delta = False
             last_hud_stream_push = 0.0
 
-            async def on_delta(delta: str) -> None:
+            async def on_delta(delta: str, *, question_text: bool = False) -> None:
                 nonlocal pending_buf, first_delta_ms, emitted_first_phrase, last_delta_push, unpushed_delta, last_hud_stream_push
                 if cancelled.is_set() or self.turn_id != turn_id:
                     return
+                if not question_text:
+                    self.voice_timing.mark(turn_id, "firstTextMs")
                 if first_delta_ms < 0:
                     first_delta_ms = int((time.monotonic() - t_codex) * 1000)
                 self.streaming_answer += delta
@@ -2168,6 +2200,7 @@ class JarvisHubState:
                 nonlocal pending_buf, emitted_first_phrase, last_delta_push, unpushed_delta
                 if cancelled.is_set() or self.turn_id != turn_id:
                     return
+                self.voice_timing.mark(turn_id, "firstToolMs")
                 self.active_activity = label
                 if unpushed_delta and self.streaming_answer:
                     last_delta_push = time.monotonic()
@@ -2195,12 +2228,13 @@ class JarvisHubState:
                         or cancelled.is_set() or not self.glasses_available()
                         or not self.device.get("continuousFollowUp") or self.question):
                     return None
+                self.voice_timing.mark(turn_id, "questionMs")
                 pending = PendingRecording(turn_id, "qa_" + secrets.token_hex(16))
                 self.question = pending
                 answered = False
                 try:
                     if not self.streaming_answer.rstrip().endswith(question):
-                        await on_delta(("\n\n" if self.streaming_answer else "") + question)
+                        await on_delta(("\n\n" if self.streaming_answer else "") + question, question_text=True)
                     for clause in phone_stream.flush():
                         await emit_phone_clause(*clause)
                     if not phone_started or cancelled.is_set() or self.turn_id != turn_id:
@@ -2254,7 +2288,11 @@ class JarvisHubState:
                         self.phase = "idle"
                         await self.send_json("state.sync", state=self.snapshot())
 
-            codex_kwargs: dict[str, Any] = {"local_audio_path": local_audio_path} if local_audio_path else {}
+            codex_kwargs: dict[str, Any] = {}
+            if local_audio_path:
+                self.voice_timing.mark(turn_id, "dispatchMs")
+                codex_kwargs["local_audio_path"] = local_audio_path
+                codex_kwargs["on_accepted"] = lambda: self.voice_timing.mark(turn_id, "codexAcceptedMs")
             if local_audio_path and self.phone_owns_voice_input():
                 hints = []
                 if self.device.get("conversationEnd") is True:
@@ -3092,6 +3130,10 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                             "playedMs": played if type(played) is int and played >= 0 else None,
                             "complete": ev.get("complete") if type(ev.get("complete")) is bool else None,
                         }
+                        timing = state.voice_timing.receipt(done_tid, ev.get("timing"))
+                        if timing:
+                            state.last_playback["timing"] = timing
+                            print(f"[voice-timing] turn={done_tid} {json.dumps(timing)}", flush=True)
                         pending = state.question
                         if pending and pending.parent == done_tid and not pending.started:
                             pending.played = ev.get("complete") is True

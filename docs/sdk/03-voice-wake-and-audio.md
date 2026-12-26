@@ -72,6 +72,7 @@ sequenceDiagram
 - 设置中的「试听」由用户主动触发，复用回答的合成和眼镜播放路径，不开启插话监听。日常问答仍按插话开关处理。试听完整不代表同时收音时也能听到全句。
 - `bindGlasses` 要求眼镜可用、匹配 A2DP 设备且首选设备设置成功，监听路由变化并在丢失目标时暂停和清空缓冲。根据播放头和文本偏移估计[镜片页码](05-display-hud-and-virtual-band.md)。流式播放由应用预缓冲，短句无需等到硬件缓冲区写满。
 - 日常与兼容路径都由 `awaitStreamingTrackDrain` 在播放中读取进度。正常播完后为蓝牙传输留出余量，再调用 `stop()` 并释放播放器。提前停止会重置播放头，随后清空缓冲可能丢弃尚未播放的音频。等待上限按剩余时长加启动余量计算。用户插话、翻页或眼镜断开时仍立即停止。
+- 分段测量提问等待时，用相同问题分别记录普通回答和工具询问的 `lastPlayback.timing`。手机以约 20 毫秒间隔取样至播放头首次前进。上传确认包含网络往返和服务端接收处理，播放头前进后还有蓝牙与眼镜侧延迟。不要把两端时间戳相减或把叠加的区间重复求和。
 - [`tts.done` 回执](07-jarvisd-bridge-and-mcp-api.md)报告手机观测到的播放进度。日常路径发生合成失败、写入失败或播放超时时，手机提示播报异常，跳过本轮自动续听。
 
 [现有测试](../../app/src/test/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridgeTest.kt)中 `clauseSpeakerSkipsFailedClauseAndStillFinishes` 覆盖了跳过失败句后仍然结束的行为。验收还须核对普通句是否漏读、[手动翻页](05-display-hud-and-virtual-band.md#手动阅读)是否立即停止播报、眼镜断开后是否发生手机外放或重连续播。优先选择 A2DP 无法单独保证输出设备。

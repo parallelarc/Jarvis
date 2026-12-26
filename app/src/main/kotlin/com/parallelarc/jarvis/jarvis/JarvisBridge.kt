@@ -304,6 +304,7 @@ class JarvisBridge @Inject constructor(
     @Volatile private var micHudTicker: Job? = null
     @Volatile private var lastVoiceDisplayLabel: String = ""
     @Volatile private var pendingVoiceUpload: PendingVoiceUpload? = null
+    @Volatile private var voiceTiming: VoiceTiming? = null
 
     // Answer text destined for the glasses HUD deck that this phone renders itself.
     @Volatile private var pendingChatPushHud: Boolean = false
@@ -1238,7 +1239,11 @@ class JarvisBridge @Inject constructor(
         when (type) {
             "conversation.end" -> endConversation(ws, msg)
             "history.updated" -> refreshHistory()
-            "mic.accepted" -> markVoiceUploadAcked(msg.optString("turnId"))
+            "mic.accepted" -> {
+                val id = msg.optString("turnId")
+                voiceTiming?.accepted(id, SystemClock.elapsedRealtime())
+                markVoiceUploadAcked(id)
+            }
             "bridge.welcome", "state.sync" -> {
                 val remote = msg.optJSONObject("state") ?: return
                 applyRemoteState(remote)
@@ -2081,11 +2086,13 @@ class JarvisBridge @Inject constructor(
             runCatching { voiceOutbox.enqueue(turnId, body.toString()) }.isSuccess
         }
         val ws = socket
+        voiceTiming = VoiceTiming(turnId, SystemClock.elapsedRealtime())
         if (ws != null) {
             pendingVoiceUpload = PendingVoiceUpload(turnId, body)
             if (ws.send(JSONObject(body.toString()).put("type", "mic.audio").toString())) return true
         }
         if (postVoiceUtteranceOverHttp(body)) {
+            voiceTiming?.accepted(turnId, SystemClock.elapsedRealtime())
             markVoiceUploadAcked(turnId)
             return true
         }
@@ -2439,8 +2446,8 @@ class JarvisBridge @Inject constructor(
             .onFailure { Log.w("JarvisTts", "could not lower streaming start threshold") }
     }
 
-    private fun speechReceipt(turnId: String, played: Long, rate: Int, complete: Boolean): String =
-        JSONObject().put("type", "tts.done").put("turnId", turnId)
+    private fun speechReceipt(turnId: String, played: Long, rate: Int, complete: Boolean, timing: VoiceTiming? = null): String =
+        JSONObject().put("type", "tts.done").put("turnId", turnId).put("timing", timing?.snapshot())
             .put("playedMs", played * 1_000L / rate).put("complete", complete)
             .also { lastPlayback = turnId to complete }.toString()
 
@@ -2606,6 +2613,8 @@ class JarvisBridge @Inject constructor(
     ) {
         private val cancelled = AtomicBoolean(false)
         private val cleaner = StreamingSpeechCleaner()
+        private val timing = voiceTiming?.takeIf { notifyServerDone && it.turnId == turnId }
+        private var firstProgress: Job? = null
 
         lateinit var speaker: PhoneClauseSpeaker
             private set
@@ -2673,6 +2682,7 @@ class JarvisBridge @Inject constructor(
          */
         fun onClause(index: Int, rawText: String, charStart: Int, charEnd: Int) {
             lastActivityMs = SystemClock.elapsedRealtime()
+            timing?.clause(lastActivityMs)
             val spoken = cleaner.clean(rawText)
             if (spoken.isNotBlank()) {
                 hadSpeakableClause = true
@@ -2701,6 +2711,7 @@ class JarvisBridge @Inject constructor(
             if (!cancelled.compareAndSet(false, true)) return
             track?.let { Log.i("JarvisTts", "cancel playedFrames=${playedFrames(it)} expectedFrames=${writtenBytes / 2L}") }
             if (::speaker.isInitialized) speaker.cancel()
+            firstProgress?.cancel()
             hudFollower?.cancel()
             drainJob?.cancel()
             idleWatchdog?.cancel()
@@ -2718,6 +2729,19 @@ class JarvisBridge @Inject constructor(
         private fun startPlayback(t: AudioTrack) {
             runCatching { t.play() }
             playing = true
+            // Sample until the first advancing head, even for a single page or a disabled HUD.
+            if (timing != null && firstProgress == null) {
+                firstProgress = scope.launch {
+                    while (isActive && !cancelled.get() && track === t) {
+                        val frames = playedFrames(t)
+                        if (frames > 0) {
+                            timing.played(frames, SystemClock.elapsedRealtime())
+                            break
+                        }
+                        delay(20L)
+                    }
+                }
+            }
             lastUnderruns = runCatching { t.underrunCount }.getOrDefault(lastUnderruns)
         }
 
@@ -2727,6 +2751,7 @@ class JarvisBridge @Inject constructor(
         private suspend fun write(pcm: ByteArray) {
             if (cancelled.get() || trackBroken) return
             lastActivityMs = SystemClock.elapsedRealtime()
+            if (pcm.isNotEmpty()) timing?.pcm(lastActivityMs)
             val t = track ?: runCatching {
                 val minBuf = AudioTrack.getMinBufferSize(SPEECH_SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
                 openSpeechTrack(maxOf(PHONE_SPEECH_TRACK_BUFFER_BYTES, minBuf * 4)).also { created ->
@@ -2807,7 +2832,7 @@ class JarvisBridge @Inject constructor(
                     _state.update { it.copy(lastError = "语音播报未完成，请查看对话记录") }
                 }
                 if (notifyServerDone) {
-                    socket?.send(speechReceipt(turnId, played, SPEECH_SAMPLE_RATE, complete))
+                    socket?.send(speechReceipt(turnId, played, SPEECH_SAMPLE_RATE, complete, timing))
                 }
                 if (syncHud) {
                     renderLocalHudDocument(turnId, finalText.ifBlank { streamedText }, LocalHudMode.IDLE, force = true)
@@ -2818,6 +2843,7 @@ class JarvisBridge @Inject constructor(
                     _config.value.continuousFollowUp &&
                     consumeVoiceConversationTurn(turnId)
             } finally {
+                firstProgress?.cancel()
                 hudFollower?.cancel()
                 idleWatchdog?.cancel()
                 releaseTrack()
