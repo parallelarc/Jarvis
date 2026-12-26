@@ -55,24 +55,26 @@ Codex 需要知道这是一轮眼镜语音交互，包括当前设备状态、�
 
 | 场景 | 已有依据 | 仍需核对或修正 |
 | --- | --- | --- |
-| 01 | [唤醒流程](sdk/03-voice-wake-and-audio.md)有自定义录入、硬件接管和首帧后提示。[手机界面](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)另提示可长按右镜腿。 | 接管期间原生音频可能被忽略，手机麦补录不能证明连说不漏字。镜腿入口另作兼容验证。 |
-| 02 | [手机收音](sdk/03-voice-wake-and-audio.md)按音量、静音和时长提交文件。 | 缺少 Codex 继续收听并合并多段表达的完整验证。 |
-| 03 | [镜片分页](sdk/05-display-hud-and-virtual-band.md)按播放进度跟页。 | 手动翻页只禁用自动跟页，原播报仍可继续。代码块会被替换，合成失败可能跳句。 |
-| 04 | [播报中插话](sdk/03-voice-wake-and-audio.md)使用手机麦。 | 手机放远时的触发、插话首字、回声和完整语音交付待验证。 |
-| 05 | [追问](sdk/03-voice-wake-and-audio.md)依赖服务端判断回答是否为问句，再尝试重开麦。 | 普通回答后的免唤醒追问尚未覆盖，反问的等待时间需要另行验证。 |
-| 06 | [历史读取](../server/jarvis/codex_hub.py)能返回主对话及已有附图。 | 纯语音常为占位文字，录音有清理上限，服务端图片存于[临时缓存](sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。需补齐持久留档、异步转写和回听，并验证脱离眼镜后仍能查阅历史。 |
-| 07 | [照片推送](sdk/04-camera-and-media-pipeline.md)有预览、高清更新和近期缓存。 | 手动拍摄可能自动上传并随无关语音提交。读取最近照片还可能选中手机截图。 |
-| 08 | [相机工具](../server/jarvis/mcp_glasses.py)可录制并提取视频关键帧。 | 工具返回图像和文字，可能只有封面。缺少把完整视频和原声交给 Codex 的路径。 |
-| 09 | [手机接口](../server/jarvis/mcp_phone.py)能请求日历、通知等信息。 | 按系统权限区分空结果和读取失败，核对原生通知与既有[通知监听](../app/src/main/kotlin/com/parallelarc/jarvis/notify/MirrorListener.kt)是否重复呈现。 |
-| 10 | [会话适配](../server/jarvis/codex_hub.py)可能自动回答询问或批准操作。 | 自动代答违反场景 10。缺少把用户原声传回对应询问的流程。设备直达路径与[工具调用](sdk/07-jarvisd-bridge-and-mcp-api.md)的确认行为也不一致。 |
-| 11 | 仍注册[项目调度工具](../server/jarvis/mcp_orchestrator.py)。 | 属于已有实现，不能据此扩展 Jarvis 的任务管理职责。 |
-| 12 | [对话页](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisChatScreen.kt)既展示历史，又提供文字、附图和按住说话。 | 仍可从手机发起交互。缺少覆盖所有入口的佩戴与连接条件检查。 |
-| 13 | [桥接服务](sdk/07-jarvisd-bridge-and-mcp-api.md)有短时重试和进程内去重。 | 长时间离线、服务重启、眼镜音频路由丢失、迟到回执及重戴不续播仍需验证。 |
-| 14 | [服务配置](../server/jarvis/README.md)支持不同网络地址和持久主对话。 | 需用同一组设备验证首次使用和换网后的会话连续性。 |
-| 15 | [显示与虚拟手环](sdk/05-display-hud-and-virtual-band.md)已有文字、部分专用卡片、网页入口和手势控制。 | 还不能证明 Codex 返回的任意目标图片可以在镜片显示。实体手环设置与软件遥控面板仍可见。 |
+| 01 | [唤醒流程](sdk/03-voice-wake-and-audio.md)支持自定义录入、硬件接管、眼镜收音和首帧后提示。 | 接管期间原生音频可能被忽略。验证锁屏连说的首字和镜腿入口。 |
+| 02 | 手机按音量、静音和时长分段。Codex 可通过[续听工具](../server/jarvis/mcp_glasses.py)请求下一段。 | 验证模型在停顿、改口和未说完时能否选择等待，结合多段输入作答。 |
+| 03 | [手机播报](sdk/03-voice-wake-and-audio.md#合成播放与翻页)按播放进度收尾。[手动翻页](sdk/05-display-hud-and-virtual-band.md#手动阅读)停止本轮呈现，保留页面，Mac 继续接收和记录回答。 | 代码块仍可能被替换。合成报错会中止后续播报，但无法仅凭文件完整判断有没有漏字。需在眼镜上核对首尾、迟到分句和页面。 |
+| 04 | 新安装默认关闭[播报中插话](sdk/03-voice-wake-and-audio.md#播报中插话与播完追问)，保留播完后的连续追问。手动开启插话时通过眼镜收音，携带起始缓冲、插话标识和可用的播报位置。 | [边收音边播放可能只听到尾音](sdk/08-pitfalls-and-troubleshooting.md)。需在同时收音和播放时核对播报完整性、插话首字、回声和旁人误触发。 |
+| 05 | 开启连续追问时，普通追问与 Codex 请求续听使用不同的等待时间。 | 核对重新开麦空窗、无回答时的续听和无人接话时的文稿保留。 |
+| 06 | [录音留档](../server/jarvis/voice_archive.py)按轮次保存原声、成功的转写和回答。[手机历史](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisChatScreen.kt)支持回听、查看近期记录和关联图片。 | 转写依赖识别环境。手机只缓存已同步的历史和已下载的录音。需验证真实工具结果与历史媒体的关联。 |
+| 07 | [媒体路径](sdk/04-camera-and-media-pipeline.md)按请求列出资产、读取照片。取消快门推图、关键词选图和按时间自动附图。 | 连拍、较早资产、导入失败和跨设备版本组合待测。旧手机仍可能发送预览。 |
+| 08 | [设备工具](../server/jarvis/mcp_glasses.py)可请求拍摄照片或短片。 | 返回的是识图用 JPEG 或视频抽帧，缺少原始视频和音轨交付。需实测原图质量与媒体关联。 |
+| 09 | [手机接口](../server/jarvis/mcp_phone.py)提供日历和通知等读取。 | 核对系统权限不足时的失败提示和[通知监听](../app/src/main/kotlin/com/parallelarc/jarvis/notify/MirrorListener.kt)与原生通知的重复呈现。 |
+| 10 | [会话适配](../server/jarvis/codex_hub.py)对无法转交的请求返回拒绝、空权限或错误。快捷回复要求唯一匹配的会话标识。 | 仍缺少将 Codex 的结构化询问与佩戴者原声关联的路径。工具注册不能证明已取得用户确认。 |
+| 11 | [注册脚本](../server/jarvis/register_mcp.py)只注册眼镜和手机工具。Jarvis 不派发或轮询其他会话。 | 升级环境需核对旧调度服务配置。验证后台任务完成时不会主动播报。 |
+| 12 | 手机对话页只供回看，已移除文字、附图和独立录音入口。[设备条件](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/GlassesInteraction.kt)检查连接、摘下及镜腿合拢。[「我的」页面](../app/src/main/kotlin/com/parallelarc/jarvis/settings/SettingsScreen.kt)单独承载舞台，[渲染器](../app/src/main/kotlin/com/parallelarc/jarvis/stage/Stage.kt)随模型视图释放。 | 佩戴状态未知时仍允许已连接的眼镜。实测状态上报、设备切换以及断开后的历史和设置。核对冷启动和离开「我的」后首页的渲染负载。 |
+| 13 | [手机待发队列](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceOutbox.kt)保留已编码的输入。Mac 按文件去重，过期轮次补交不接管新一轮。 | [文件接收与执行](sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)之间仍有异常退出窗口。实测换网、音频路由丢失及重戴不续播。 |
+| 14 | [服务配置](../server/jarvis/README.md)支持同一电脑的多个地址。已绑定主对话不可用时报告错误。 | 用同一组设备验证首次使用、换网和主会话恢复。 |
+| 15 | [显示与虚拟手环](sdk/05-display-hud-and-virtual-band.md)支持文字、部分卡片、网页和内部手势控制。[首次配置](../app/src/main/kotlin/com/parallelarc/jarvis/setup/Onboarding.kt)跳过实体手环，设置中保留虚拟手环调试。 | 尚未验证将 Codex 指定的图片直接显示在镜片。 |
 
 ## 现有传输约束
 
-日常语音路径中，手机与 Mac 之间的上行和下行均不得传输实时 PCM。上行传信令和整段语音文件，下行传文本分句，由手机合成并输出到眼镜。此约束用于减少移动网络抖动对连续播放和收音的影响，不限制眼镜与手机的本地采集与播放。
+日常语音路径中，手机与 Mac 之间的上行和下行均不得传输实时 PCM。上行传信令和整段语音文件，下行传文本分句。此约束用于减少移动网络抖动对连续播放和收音的影响，不限制眼镜与手机的本地采集与播放。
+
+回答播报与设置中的试听共用手机上的[小爱语音引擎](sdk/03-voice-wake-and-audio.md#合成播放与翻页)，经蓝牙媒体输出到眼镜。小爱自行决定是否联网。合成失败时，Jarvis 不调用其他引擎，也不请求 Mac 代为合成。取得新的回答仍需连接 Codex。
 
 输入与合成的兼容能力按方向独立判断。缺少对应能力的旧桥仍可能使用 Mac 识别或合成。网络故障不能触发切换到实时 PCM。兼容分支、已有实验模式和历史工具不构成新功能承诺。具体字段见[桥接手册](sdk/07-jarvisd-bridge-and-mcp-api.md)，运行条件见[服务手册](../server/jarvis/README.md)。

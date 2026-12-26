@@ -14,13 +14,15 @@
 
 | 命令 | 行为 |
 | --- | --- |
-| `server/jarvis/jarvis.sh status` | 查看进程和候选连接地址。脚本会输出令牌及含令牌的手表链接。使用下方过滤命令查看状态。 |
+| `server/jarvis/jarvis.sh status` | 查看进程和候选连接地址。输出凭据文件路径，不显示令牌内容。 |
 | `server/jarvis/jarvis.sh start` | 加载或创建令牌，配置本仓库钩子，更新 [Jarvis 工具注册](register_mcp.py) 并确保主会话存在，必要时启动后台任务。连接 USB 手机时尝试建立端口反向转发。 |
 | `server/jarvis/jarvis.sh stop` | 移除后台任务，尝试清理 USB 反向转发。 |
 | `server/jarvis/jarvis.sh restart` | 先停止再启动，会中断连接并重新注册工具。 |
 | `server/jarvis/jarvis.sh logs` | 跟踪本机服务日志。对外提供排查信息前先脱敏。 |
 
-启动和重启会运行 `register_mcp.py`，重新注册包括 `codex_orchestrator` 在内的工具，更新本机 Codex 的全局审批与沙箱配置，并尝试结束已有的相关工具进程。启动、重启和状态命令都可能输出凭据，避免原样展示或收集输出。注册清单用于核对运行环境。它不能证明相关操作已获用户确认，也不要求 Jarvis 管理其他 Agent。职责见[操作与确认](../../docs/SPEC.md#操作与确认)。
+启动和重启只更新 `jarvis_glasses` 和 `jarvis_phone`。从旧环境升级时核对本机是否残留指向本仓库已移除脚本的 `codex_orchestrator` 配置。注册脚本不会自动删除其他配置。工具注册与 Codex 的实际确认流程见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#5-交互缺口与验证)。
+
+原始语音、转写、回答和按需取回的图像保存在仓库外的应用支持目录。录音不按条数轮换，需要留意可用空间。后台转写需要离线识别模型，解码使用 `ffmpeg`，未安装时尝试系统 `afconvert`。转写失败时原始语音仍可用于主对话。
 
 ## 验证与重新加载
 
@@ -29,8 +31,8 @@
 3. 比对重启前后的进程号。等待启动完成，再检查健康接口的 `ok` 和 `phase`。脚本退出并不保证服务已经就绪。
 
 ```sh
-server/jarvis/jarvis.sh status | grep -E 'PID|LastExitStatus|is not running|Jarvis Hub'
+server/jarvis/jarvis.sh status
 curl --fail --silent --show-error --max-time 5 "http://127.0.0.1:${JARVIS_PORT:-18768}/api/v1/health"
 ```
 
-健康接口只说明服务可响应。排查时分别检查手机桥接是否在线、眼镜是否可用、主对话是否已绑定。验证[断网与换网](../../docs/SPEC.md#设备与连接)时，区分网络恢复补交与重戴后旧回答重播。服务重启会清空进程内去重记录，不能仅凭连接恢复认定问题只提交了一次。若仍异常，按[故障排查表](../../docs/sdk/08-pitfalls-and-troubleshooting.md)区分服务未启动、手机不可达和主会话不可用。
+健康接口只说明服务可响应。分别检查手机桥接、眼镜可用性和主对话绑定。验证[断网与换网](../../docs/SPEC.md#设备与连接)时，按[重传与留存](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)核对同一标识的文件、提交记录和回答。收到文件后若服务异常退出，不能仅凭去重回执推断 Codex 已执行。其他故障见[排查表](../../docs/sdk/08-pitfalls-and-troubleshooting.md)。
