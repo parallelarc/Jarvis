@@ -515,7 +515,7 @@
     <string name="topic_live">라이브 뷰</string>
     <string name="topic_privacy">개인정보 보호</string>
     <string name="topic_phone">휴대전화 접근 권한</string>
-    <string name="topic_band">Neural Band</string>
+    <string name="topic_band">가상 밴드 디버깅</string>
     <string name="band_battery">배터리</string>
 
     <string name="section_on_glasses">안경에서</string>

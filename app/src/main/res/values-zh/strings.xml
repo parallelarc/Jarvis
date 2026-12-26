@@ -512,7 +512,7 @@
     <string name="topic_live">实时画面</string>
     <string name="topic_privacy">隐私</string>
     <string name="topic_phone">手机访问</string>
-    <string name="topic_band">Neural Band</string>
+    <string name="topic_band">虚拟手环调试</string>
     <string name="band_battery">电量</string>
     <string name="section_on_glasses">眼镜端</string>
     <string name="section_calls">通话</string>

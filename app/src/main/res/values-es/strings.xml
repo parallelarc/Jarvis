@@ -520,7 +520,7 @@
     <string name="topic_live">Vista en directo</string>
     <string name="topic_privacy">Privacidad</string>
     <string name="topic_phone">Acceso al móvil</string>
-    <string name="topic_band">Neural Band</string>
+    <string name="topic_band">Depurar pulsera virtual</string>
     <string name="band_battery">Batería</string>
 
     <string name="section_on_glasses">En las gafas</string>

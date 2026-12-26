@@ -523,7 +523,7 @@
     <string name="topic_live">Visione live</string>
     <string name="topic_privacy">Privacy</string>
     <string name="topic_phone">Accesso al telefono</string>
-    <string name="topic_band">Neural Band</string>
+    <string name="topic_band">Debug bracciale virtuale</string>
     <string name="band_battery">Batteria</string>
 
     <string name="section_on_glasses">Sugli occhiali</string>
