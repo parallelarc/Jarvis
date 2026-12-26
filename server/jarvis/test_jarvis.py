@@ -808,6 +808,7 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertEqual(method, "config/batchWrite")
                 service, *cleanup = batch["edits"]
                 self.assertEqual(service["keyPath"], "mcp_servers.jarvis_glasses")
+                self.assertGreater(service["value"]["tool_timeout_sec"], 120 + 335)
                 self.assertEqual(cleanup, [{"keyPath": "mcp_servers.jarvis_phone.enabled",
                                             "mergeStrategy": "replace", "value": False}] if owned else [])
                 self.assertTrue(all(v["approval_mode"] == "approve" for v in service["value"]["tools"].values()))

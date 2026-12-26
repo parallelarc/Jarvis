@@ -31,6 +31,8 @@ def _server_cfg(py: str, script: Path, service: DeviceService) -> dict:
         "args": [str(script)],
         "env": {"JARVIS_MCP_REV": _revision(script)},
         "enabled": True,
+        # Allow the longest timed capture (120s) and its transfer (335s) to return a receipt.
+        "tool_timeout_sec": 480,
         "tools": service.tools,
     }
 
