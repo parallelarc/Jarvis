@@ -11,7 +11,7 @@
 | 传输、主会话、设备身份、Wi-Fi 切换 | [protocol](../../core/protocol/)、[transport](../../core/transport/)、[session](../../core/session/)、[identity](../../core/identity/) | [01 传输与 AirShield](01-transport-and-airshield.md) |
 | 服务号、消息类型、应用意图与字段 | [connection](../../core/connection/) 及相应服务实现 | [02 DataX 服务与操作码](02-service-catalog.md) |
 | 唤醒、连续采集、断句、合成和打断 | [assistant](../../core/assistant/)、[手机语音模块](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/)、[Mac 语音模块](../../server/jarvis/) | [03 唤醒与语音](03-voice-wake-and-audio.md) |
-| 快门、导入、视频抽帧和视觉输入 | [Shutter](../../core/connection/src/main/kotlin/com/parallelarc/jarvis/core/connection/Shutter.kt)、[media](../../core/media/) | [04 相机与媒体](04-camera-and-media-pipeline.md) |
+| 快门、导入、原件传送和视觉输入 | [Shutter](../../core/connection/src/main/kotlin/com/parallelarc/jarvis/core/connection/Shutter.kt)、[media](../../core/media/) | [04 相机与媒体](04-camera-and-media-pipeline.md) |
 | 镜片排版、翻页、显示工具与虚拟手环 | [Teleprompter](../../core/connection/src/main/kotlin/com/parallelarc/jarvis/core/connection/Teleprompter.kt)、[band](../../app/src/main/kotlin/com/parallelarc/jarvis/band/) | [05 镜片与虚拟手环](05-display-hud-and-virtual-band.md) |
 | 设备设置和固件参数 | [settings](../../core/settings/)、[GlassesConfig](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/GlassesConfig.kt) | [06 设置与 MobileConfig](06-settings-and-mobileconfig.md) |
 | 手机与 Mac 桥接、历史、接口与工具 | [Android 桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/)、[Mac 服务](../../server/jarvis/) | [07 桥接与 MCP](07-jarvisd-bridge-and-mcp-api.md)、[MCP 工具契约](../MCP.md) |

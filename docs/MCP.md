@@ -4,7 +4,7 @@
 
 ## 目标工具清单
 
-**目标是一个设备服务 `jarvis_glasses`，共 12 项工具。** 下表列出用户确认的范围和对应的 [SPEC 验收场景](SPEC.md)。现有源码仍导出两个服务，差异见[源码与目标的差异](#源码与目标的差异)。
+**目标是一个设备服务 `jarvis_glasses`，共 12 项工具。** 下表列出用户确认的范围和对应的 [SPEC 验收场景](SPEC.md)。[注册清单](sdk/07-jarvisd-bridge-and-mcp-api.md#4-现有-mcp-注册清单)已与表内名称一致，能力限制见[源码与目标的差异](#源码与目标的差异)。
 
 | 编号 | 工具名 | 验收场景 | Codex 何时使用 | 预期结果与边界 |
 | --- | --- | --- | --- | --- |
@@ -30,15 +30,15 @@
 
 ## 源码与目标的差异
 
-[注册脚本](../server/jarvis/register_mcp.py)目前导出 `jarvis_glasses` 27 项、`jarvis_phone` 14 项，共 **41 项**。其中 8 项与目标同名，4 项目标名称尚未导出。名称相同也可能只实现了部分行为。运行中的 Codex 可能仍加载其他配置，需[另行核对](../server/jarvis/README.md#验证与重新加载)。
+[注册脚本](../server/jarvis/register_mcp.py)只导出 `jarvis_glasses`。下表区分源码已接入的路径与仍需验证的体验，运行中的 Codex 加载结果需[另行核对](../server/jarvis/README.md#验证与重新加载)。
 
-| 范围 | 当前证据与迁移方向 |
+| 范围 | 现有路径和限制 |
 | --- | --- |
-| [状态与语音](../server/jarvis/device_mcp/glasses/voice.py) | 4 项同名。`glasses_status` 读取 Mac 快照，手机状态另走 `phone_status`，音量、亮度等另有单独入口。合并需要的只读信息，补齐语音上下文、结构化询问与回执。 |
-| [镜片](../server/jarvis/device_mcp/glasses/display.py) | 已有文字和翻页，`glasses_hud_close` 与翻页的 `close` 重复。保留后者，补齐 `glasses_show_image`。新文字误用旧页等问题见[显示手册](sdk/05-display-hud-and-virtual-band.md#文稿与翻页的已知差距)。 |
-| [照片与资产列表](../server/jarvis/device_mcp/glasses/camera.py) | 已有拍照和分页列表，尚缺时间与类型筛选。将 `glasses_get_latest_photo` 和 `glasses_get_hd_photo` 合为 `glasses_get_photo`。`glasses_band_take_photo` 与普通拍摄共用手机抓拍实现，合并前核对回执和留档。 |
-| [录像](sdk/04-camera-and-media-pipeline.md#22-短视频) | `glasses_start_video`、`glasses_stop_video` 只控制录制，`glasses_capture_video_clip` 只返回抽帧。统一到 `glasses_record_video`，补齐 `glasses_get_video`。尚未验证完整文件及音轨能否被 Codex 使用。 |
-| 退出日常工具集 | 取消独立 [`jarvis_phone`](../server/jarvis/device_mcp/phone.py) 服务。独立播报、[设备控制](../server/jarvis/device_mcp/glasses/controls.py)、[手环入口](../server/jarvis/device_mcp/glasses/band.py)等不在目标表内。保留底层协议、原生操作、手机历史与设置及内部调试，范围见 [SPEC](SPEC.md#范围边界)。 |
+| [状态与语音](../server/jarvis/device_mcp/glasses/voice.py) | 状态查询合并最近设备上报与手机按需采样，实时采样失败时保留原因。开口时的页面与时间另随原声传送。提问支持有序选项，原生权限请求仍有限制，见[询问与执行](sdk/07-jarvisd-bridge-and-mcp-api.md#codex-询问与执行)。 |
+| [镜片](../server/jarvis/device_mcp/glasses/display.py) | 关闭文稿使用 `glasses_hud_page(action="close")`。投新文稿与移动游标分开处理。[本地图片](sdk/05-display-hud-and-virtual-band.md#2-display-内置工具与图片显示)走眼镜卡片通道。收到投送回执后仍需实测镜片可见性。 |
+| [照片与列表](../server/jarvis/device_mcp/glasses/camera.py) | `glasses_get_photo` 接受 `latest` 或资产标识，列表支持类型、时间与分页。识图 JPEG 和可用的 HEIC 原件分别交付。原件不可用时检查 `originalError`。 |
+| [录像与历史视频](sdk/04-camera-and-media-pipeline.md#22-短视频) | `glasses_record_video` 支持 `timed`、`start`、`stop`。`glasses_get_video` 需要明确资产标识。完整文件交给 Mac，MCP 返回本地资源链接和路径。实际模型能否读取画面、使用音轨需独立验证。 |
+| 升级范围 | 原独立手机服务、单独朗读与关闭文稿、通用设备控制和手势工具不再导出。保留设备协议、手动设置和调试能力。旧记录仍可回看，升级检查见[桥接手册](sdk/07-jarvisd-bridge-and-mcp-api.md#4-现有-mcp-注册清单)。 |
 
 ## 如何核对
 
@@ -64,4 +64,4 @@ PY
 )
 ```
 
-迁移验收要比较服务名和工具名全集，不能只核对总数。对照[注册与加载](sdk/07-jarvisd-bridge-and-mcp-api.md#4-现有-mcp-注册清单)检查新装、已有配置和主对话实际可见的工具。[主对话提示](../server/jarvis/codex_hub.py)的 `MASTER_INSTRUCTIONS` 仍介绍 `jarvis_phone`，[契约测试](../server/jarvis/test_jarvis.py)仍校验两个注册项和部分旧工具名。迁移时同步修订提示和断言，保留旧记录的可读性。实际体验按[场景差距](ARCHITECTURE.md#当前实现与差距)核对设备回执与用户看到、听到的结果。
+[契约测试](../server/jarvis/test_jarvis.py)比对完整工具名和注册项，并用模拟请求验证旧配置的处理。修改工具时，同步检查[主对话提示](../server/jarvis/codex_hub.py)、旧记录解析、设备端回执及[场景差距](ARCHITECTURE.md#当前实现与差距)。

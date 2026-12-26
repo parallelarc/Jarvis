@@ -60,7 +60,7 @@ sequenceDiagram
 - 手机优先把整段语音编码为 AAC-LC（M4A），编码不可用时用 WAV。只提交一个 `mic.audio` 文件，桥接连接不可用时通过 `POST /api/v1/chat/audio` 补交。沿用原 `turnId`，处理拒绝、取消和超时时只结束对应轮次。
 - [Mac 服务](../../server/jarvis/jarvisd.py) 将录音作为 `localAudio` 交给 [Codex 主对话](../../server/jarvis/codex_hub.py)。[留档与异步转写](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)独立进行，历史先显示占位文字，成功后按录音名更新。
 
-**待补齐的采集信息。** `durationMs` 是录音时长。开麦、首帧、检测到人声、提交文件和服务器收件的时间不同。按[开口时的上下文](../SPEC.md#开口时的上下文)验证实际说话起止时间与时区，保留收音提示覆盖前的文稿和播放位置。插话需计入保留的起始音频，离线补交沿用原记录。传给主对话的内容见[语音上下文](07-jarvisd-bridge-and-mcp-api.md#语音上下文)。
+**采集时间与页面。** `durationMs` 是整段录音时长。`PhoneAudioTurnRecorder` 按超过静音阈值的首尾帧估算人声起止时间，以第一帧的手机时钟和样本偏移换算。插话计入起始缓冲。人声判断受噪声与采集延迟影响。页面与播报状态在唤醒、开启追问或插话切换时记录，早于收音提示。特别验证等待追问期间发生翻页、打断或延迟补交的情况。字段与验证见[语音上下文](07-jarvisd-bridge-and-mcp-api.md#语音上下文)。
 
 ### 合成、播放与翻页
 

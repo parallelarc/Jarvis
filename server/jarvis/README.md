@@ -20,9 +20,9 @@
 | `server/jarvis/jarvis.sh restart` | 先停止再启动，会中断连接并重新注册工具。 |
 | `server/jarvis/jarvis.sh logs` | 跟踪本机服务日志。对外提供排查信息前先脱敏。 |
 
-当前启动和重启会更新 `jarvis_glasses` 和 `jarvis_phone`。实际导出与[目标工具](../../docs/MCP.md#源码与目标的差异)仍有差异。注册脚本只更新列出的配置项，移除源码入口后旧配置仍可能存在。升级时核对主对话实际加载的设备服务，包括是否残留已移除的 `codex_orchestrator`。迁移检查见[注册手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#4-现有-mcp-注册清单)。
+启动和重启会更新 [`jarvis_glasses`](../../docs/MCP.md)。注册脚本检查旧 `jarvis_phone` 的启动参数，仅当路径明确指向本仓库旧入口时才将其停用。其他位置的旧注册和旧调度服务需另行核对。迁移条件见[注册手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#4-现有-mcp-注册清单)。
 
-原始语音、转写、回答和按需取回的图像保存在仓库外的应用支持目录。录音不按条数轮换，需要留意可用空间。后台转写需要离线识别模型，解码使用 `ffmpeg`，未安装时尝试系统 `afconvert`。转写失败时原始语音仍可用于主对话。
+原始语音、开口时的上下文、转写、回答和按需取回的媒体保存在仓库外的应用支持目录。`assets` 保存完整视频和可用的 HEIC 原件。若服务环境能找到 `ffprobe`，视频回执还会给出流检查结果与音轨数。详见[媒体交付](../../docs/sdk/04-camera-and-media-pipeline.md#22-短视频)。录音不按条数轮换，需要留意可用空间。后台转写需要离线识别模型，解码使用 `ffmpeg`，未安装时尝试系统 `afconvert`。转写失败时原始语音仍可用于主对话。
 
 ## 验证与重新加载
 

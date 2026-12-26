@@ -29,11 +29,11 @@
 
 ### 2.2 短视频
 
-下文工具名对应当前源码。录像、历史视频和照片读取的统一入口见[目标工具清单](../MCP.md#目标工具清单)。
+[相机工具](../../server/jarvis/device_mcp/glasses/camera.py)的 `glasses_record_video` 支持 `timed`（1 至 120 秒）、`start`、`stop`。时长是请求范围，设备仍可能提前结束。`start` 只报告录制请求结果。`stop` 限定本工具开启的录像。定时与停止路径查找录制前列表之外、拍摄时间匹配的唯一新视频，不能识别时返回 `VIDEO_NOT_IDENTIFIED`。`glasses_get_video` 按明确资产标识读取。旧抽帧接口仅供兼容。
 
-- `Shutter.video` 通过 `AGENTIC_START_RECORDING` 请求录像，`Shutter.stop` 使用 `CLOSE_APP_CAPTURE`。完整意图字符串由 `Shutter.kt` 维护。
-- [相机工具](../../server/jarvis/device_mcp/glasses/camera.py)的 `glasses_start_video` 和 `glasses_stop_video` 控制录制。`glasses_capture_video_clip` 目前请求 2 至 15 秒短片，从导入视频中抽取 1 至 6 帧，返回文字和 JPEG。拿不到高清视频时可能返回 `HD_VIDEO_UNAVAILABLE`。不得用无关照片补缺或中止已有录像。
-- [会话适配](../../server/jarvis/codex_hub.py)的 `localImage` 与 `localAudio` 分别用于图像和语音。工具返回抽帧无法证明原视频与原声已交给 Codex。按[场景 08](../SPEC.md#媒体与留存)核对原文件、音轨和关联的用户语音。持续观察另属后续能力。
+[手机传送](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/AssetTransfer.kt)优先使用[导入时](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Assembly.kt)在防抖或裁切前另存的 `original.mp4`。否则读取已导入的相册文件。`source = gallery` 表示取自相册，旧录像的处理历史可能未知。不会从通用相册中搜索其他文件。
+
+[Mac 接收端](../../server/jarvis/asset_transfer.py)校验请求关联、句柄、顺序、长度与摘要后保留完整容器。`ffprobe` 可用时核对视频流、时长与音轨数。不可用时流信息标为未知。MCP 返回本机文件路径和资源链接，供同机 Codex 使用。`delivered` 仅指文件交付。`recordingTurn` 关联发起录像的语音，`voiceTurn` 关联请求。桥接字段见[重传与留存](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。
 
 **整段视频验证。** 准备一段有明确动作先后、含画面外口令的测试素材，分别走新录制和按标识取回两条路径。核对资产、时长、音轨和发起请求的语音，再让 Codex 说明口令与动作的对应关系。分别记录完整文件到达、模型实际可用的输入和回答依据。仅回传文件路径或帧图时，不能判定交付成功。
 
@@ -51,8 +51,9 @@
 核对[目标检索范围](../MCP.md#目标工具清单)时，混合多天的照片和视频，跨页查找同一时间段内的指定类型。列表只返回元数据，读取原件时核对资产标识。以下为现有路径。
 
 - [Android 桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)保留本地导入。新预览、导入完成和语音提交都不会主动附图。[Mac 服务](../../server/jarvis/jarvisd.py)忽略旧客户端推送的预览、高清更新和排队事件。验证无上传时需同时检查发送端。
-- `glasses_list_captures` 按 `offset` 与 `limit` 分页返回资产信息。Codex 可按句柄调用 `glasses_get_hd_photo`。`latest` 比较眼镜和已导入的眼镜照片，不查通用手机相册。临时取景抓拍需明确指定句柄。
-- 导入以媒体索引出现对应句柄为准。指定照片不可读、目标为视频或回执编号不符时报告失败，不用另一张图补缺。按需取回的 JPEG 和短片抽帧按工具结果关联历史，核对方式见[重传与留存](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。
+- `glasses_list_captures` 按 `media_type` 和时间范围筛选，再按时间倒序、句柄排序和 `offset`、`limit` 分页。`from_ms` 含起点，`until_ms` 不含终点，均为 Unix 毫秒。指定时间时排除未知日期。旧端不支持筛选时报告错误。
+- `glasses_get_photo` 按句柄或 `latest` 读取照片。最新一张比较眼镜、已导入的眼镜照片和仍有原始数据的临时抓拍。`glasses_take_photo` 默认请求高清。优先随 JPEG 取回可用的 `still.heic`，两者分开报告。
+- 导入以媒体索引出现对应句柄为准。指定照片不可读、目标为视频或回执编号不符时报告失败，不用另一张图补缺。按需取回的 JPEG、视频及旧短片抽帧按工具结果关联历史，核对方式见[重传与留存](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。
 
 ## 4. `svc20` Airship 收尾
 

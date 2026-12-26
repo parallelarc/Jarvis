@@ -36,7 +36,7 @@
 | `POST /api/v1/chat/audio` | 补交一段眼镜语音，字段与 `mic.audio` 相同（不含 `type`）。重复文件返回 `duplicate: true`。无效标识、不支持的音频、超限或同标识内容冲突时返回错误。 |
 | `GET /api/v1/recordings/{name}` | 按历史记录中的 `audioName` 回听原始录音。不可用时返回 404。 |
 | `POST /api/v1/hud/page` | 镜片多页 HUD 翻页控制（`{"action": "next"\|"prev"\|"first"\|"last"\|"goto"\|"close", "page": 0}`）。手机负责分页时，Mac 发送游标，由手机显示本地页。见[手动阅读](05-display-hud-and-virtual-band.md#手动阅读) |
-| `GET /api/v1/history` | 读取主对话历史和关联图片。可回听的轮次带 `audioName`，能还原原标识时带 `bridgeTurnId`。成功转写后更新问题文字。 |
+| `GET /api/v1/history` | 读取主对话历史、关联图片和已交付的视频元数据。可回听的轮次带 `audioName`，能还原原标识时带 `bridgeTurnId`。成功转写后更新问题文字。 |
 | `GET /api/v1/photos/{name}` | 读取按需传回的历史图片或已有的兼容缓存。 |
 | `GET \| POST /api/v1/voice` | 查询或设置 Mac 兼容路径的音色与合成模式。手机使用固定的小爱音色，忽略这些设置。支持 `preview: true` 试听 |
 | `GET /api/v1/master-thread` | 查询主对话，不支持在手机端重新绑定。 |
@@ -58,13 +58,14 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 | Android → Mac | 用途 |
 | --- | --- |
-| `device.state` | 连接、电量、充电盒、音量、镜腿开合 `hinge`、佩戴状态 `mount`、虚拟手环、自定义唤醒词、固件和 `ttsEngine`、`ttsBackend`、`audioInput`、`voiceQuestions`、`conversationEnd`、`fullDuplexBargeIn`、`continuousFollowUp` 等能力。连接和佩戴要分别判断。 |
+| `device.state` | 连接、电量、充电盒、音量、镜腿开合 `hinge`、佩戴状态 `mount`、虚拟手环、自定义唤醒词、固件和 `ttsEngine`、`ttsBackend`、`audioInput`、`voiceQuestions`、`conversationEnd`、`assetTransfer`、`fullDuplexBargeIn`、`continuousFollowUp` 等能力。连接和佩戴要分别判断。 |
 | `wake.detected`、`mic.started`、`mic.rollover`、`mic.stopped`、`mic.error` | 唤醒和麦克风生命周期。见[唤醒手册](03-voice-wake-and-audio.md)。 |
 | `mic.local_start`、`mic.audio`、`mic.cancelled` | 手机启动一轮收音、提交文件或放弃。 |
 | `hud.local_page`、`tts.done`、`presentation.stop` | 同步页码，报告播放流程结束，或按 `turnId` 停止本轮呈现。停止呈现不取消主对话任务。 |
 | `barge.start`、`barge.pcm`、`barge.abort` | 旧桥的插话候选语音流。 |
 | `hud.page`、`button.toggle`、`button.start`、`button.stop`、`button.cancel`、`voice.set` | 翻页、兼容收音控制和音色设置。 |
 | 旧版自动推图事件 | 服务端忽略，不保存、不附到对话。见[按需取图](04-camera-and-media-pipeline.md#按需取图)。 |
+| `camera.chunk` | 由 `camera.asset` 请求触发，带 `requestId`、`captureId`、字节偏移 `offset` 和 Base64 编码的 `data`。 |
 | `camera.result`、`rpc.result` | 设备调用的异步响应，需匹配请求。 |
 
 | Mac → Android | 用途 |
@@ -94,6 +95,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 | `handsFree` | bool | 免手持交互。手机续听受 `continuousFollowUp` 和本地状态约束。 |
 | `speak` / `pushHud` | bool | 是否播报、是否把回答投到镜片文稿 |
 | `barge` / `followUp` | bool | 插话或免唤醒追问，作为眼镜交互上下文传给主对话。 |
+| `voiceContext` | object | 可选的[开口时记录](#语音上下文)，随原件保存和补交。 |
 | `playedChar` | int | 可选，插话时上轮大致播报位置。 |
 | `deferred` | bool | 旧轮次延迟补交，仅传递输入和留档，不切换当前收音、播放或文稿。 |
 | `audioBase64` | string | 整段语音文件的 Base64 |
@@ -116,23 +118,21 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 **重传边界**　`turnId` 允许 1 至 40 个字母、数字、下划线或连字符。省略时生成新标识，不能据此去重。[VoiceArchive](../../server/jarvis/voice_archive.py)按标识保存原件，同标识同内容的重传直接确认，内容或格式不符返回 `TURN_ID_CONFLICT`。去重依赖原文件，服务重启后仍可用。接收回执只证明文件已保存。写入后若服务在提交 Codex 前退出，仍可能缺少回答。不可据此自动重试有副作用的操作。
 
-**录音与派生文本**　应用支持目录下的 `audio_cache` 保存原声，默认在 `~/Library/Application Support/Jarvis` 下。原件按轮次命名，不按数量淘汰。同名 `.transcript.txt` 和 `.answer.txt` 分别保存成功的转写与回答。历史按 `localAudio` 文件关联，转写失败不影响原声提交或回听。手机的历史快照和按需下载的录音仅供本地查阅。
+**录音与派生文本**　应用支持目录下的 `audio_cache` 保存原声，默认在 `~/Library/Application Support/Jarvis` 下。原件按轮次命名，不按数量淘汰。同名 `.context.txt`、`.transcript.txt` 和 `.answer.txt` 分别保存有效的设备上下文、成功的转写与回答。历史按 `localAudio` 文件关联，转写失败不影响原声提交或回听。手机的历史快照和按需下载的录音仅供本地查阅。
 
-**图片**　同一应用支持目录下的 `photos` 保存按请求返回的 JPEG 和视频抽帧。读取历史时兼容旧临时缓存，按同轮眼镜工具返回的 `savedPath` 或 `savedPaths` 关联图片。[历史解析](../../server/jarvis/codex_hub.py)只从成功的眼镜工具结果中提取后缀为 `.jpg` 的路径，接入完整视频时还需单独核对原件、音轨与本轮语音的关联。照片列表、缩略图和抽帧都不能证明 Codex 已取得原始照片或完整视频。
+**媒体。** `photos` 保存识图 JPEG 与兼容抽帧，`assets` 保存按需传回的完整文件。仅当手机上报 `assetTransfer` 时使用 `camera.asset`。单块解码后最多 192 KiB。只接收当前连接、对应请求的分块。`camera.result` 给出最终 `bytes` 与 `sha256`。断线、顺序错误或校验失败时清理临时文件，不能将开启录像当作文件交付。见[媒体分册](04-camera-and-media-pipeline.md#22-短视频)。
+
+[历史解析](../../server/jarvis/codex_hub.py)按同轮原声分段。读取工具结果的 `savedPath`、`savedPaths` 和已交付的 `videoPath`，向手机历史提供图片和视频元数据。[手机历史](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisMarkdown.kt)为新旧工具保留中文名称。调用记录和文件可用标记都不能证明执行成功或模型理解了文件。
 
 ---
 
 ## 4. 现有 MCP 注册清单
 
-[注册脚本](../../server/jarvis/register_mcp.py)读取[设备工具包](../../server/jarvis/device_mcp/)中每个工具的声明。[注册器](../../server/jarvis/device_mcp/registry.py)为标明 `read` 和 `direct` 的工具设置 `approval_mode = "approve"`，包括读取、按需拍摄、续听和部分设备控制。其他工具使用 `prompt`，包括拨号、短信和通知回复。注册配置、Codex 询问、Android 系统权限和执行结果分别验证，见[场景 10](../SPEC.md#操作与确认)。
+[注册脚本](../../server/jarvis/register_mcp.py)从[眼镜工具包](../../server/jarvis/device_mcp/glasses/__init__.py)生成唯一的 [`jarvis_glasses` 入口](../../server/jarvis/mcp_glasses.py)及加载标识。逐项定义见 [MCP 工具契约](../MCP.md)。设备内部的手机、手环和设置接口不单独导出。
 
-[眼镜入口](../../server/jarvis/mcp_glasses.py)和[手机入口](../../server/jarvis/mcp_phone.py)保留原来的启动路径，共用[本机请求客户端](../../server/jarvis/device_mcp/client.py)。增加眼镜能力时，在对应模块声明工具，新模块需加入[眼镜包](../../server/jarvis/device_mcp/glasses/__init__.py)的导入清单。注册配置随工具定义生成，注册脚本根据入口和工具包内容更新加载标识。用[契约测试](../../server/jarvis/test_jarvis.py)对照实际工具、确认模式和设备回执，重启后另核对 Codex 后台列出的工具。
-
-[MCP 工具契约](../MCP.md)规定目标与现有导出的差异。迁移到单一 `jarvis_glasses` 服务时，分别核对以下环节。
-
-1. 从 `SERVICES` 枚举 `list_tools`，比对服务名、工具名、参数和回执。工具包加载成功不能证明每条设备路径可用。
-2. `config/batchWrite` 只替换列出的 `mcp_servers.<服务名>`。停止导入 `jarvis_phone` 不能自动清理已写入的旧配置。新装和升级都要核对主对话可见入口，保留无关服务。
-3. `prompt` 仅描述注册策略。核对 Codex 实际发出的请求类型、接收方、应答和执行回执，不能只凭该值断定调用必然被拒绝或已经获准。
+1. 通过 `config/read` 检查已有配置。只有 `jarvis_phone` 的 `args` 恰好指向本仓库旧手机脚本且仍启用时，才在 `config/batchWrite` 中把其 `enabled` 改为 `false`。同名但参数不同的配置保留。仅为 `jarvis_glasses` 配置 `tool_timeout_sec = 480`，覆盖定时录像与原件传送的等待时间。核对新装、升级、实际加载范围及其他服务不受影响。
+2. [注册器](../../server/jarvis/device_mcp/registry.py)把显式的 `read` 和 `direct` 映射为 `approve`，其他工具默认为 `prompt`。检查 Codex 实际请求、应答和执行结果。设备调用配置不能代替用户授权。
+3. `glasses_status` 以 `lastReported` 返回 Mac 最近收到的状态。连接可用时通过 `glasses.control` 的 `runtime_status` 获取[手机运行状态](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/RuntimeStatus.kt)与当前交互。检查采样时间、实际播放路由、设备能力及 `runtimeError`，切勿把可用蓝牙设备当作正在播放的设备。
 
 ## 5. 交互缺口与验证
 
@@ -142,7 +142,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 `mic.audio` 有 `durationMs`、`barge`、`followUp` 与可选的 `playedChar`。`hud.local_page`、`tts.done` 和 `device.state` 分别提供页码、播放和设备信息。Mac 收到这些事件不能证明这些信息都已进入模型输入。
 
-按[开口时的上下文](../SPEC.md#开口时的上下文)补齐并核对以下内容。这些是验收要求，尚未全部编码到上行协议。
+`voiceContext` 仅收录限定字段。`speechStartMs`、`speechEndMs`、`timeZone` 来自手机，`pageText` 与页码表示提示切换前的文稿。用[开口时的上下文](../SPEC.md#开口时的上下文)核对实际模型输入，区分设备上报、播放回执和佩戴者听感。
 
 - **原声与时间。** 保留实际说话起止时间、时区和原标识。让同一笔输入经历 WebSocket 中断、HTTP 重试和 `deferred` 补交，核对时间不变、主对话只收到一次，补交不覆盖当前交互。
 - **交互现场。** 在「正在听」覆盖页面前保留原文稿、当前页可见内容、页码、手动阅读状态及播报进度。关联与上次交互的间隔、插话或追问、待答问题、是否播完、中断原因和能否续听。验证「这一条」仍指向开口时看到的那一条。
@@ -150,7 +150,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ### 长任务期间的输入
 
-[会话适配](../../server/jarvis/codex_hub.py)的 `ask_master` 在 `_turn_lock` 内启动普通轮次并等待事件，正常收到 `turn/completed` 才结束本轮处理。若此时再次走普通入口，第二次提交会等待。当前 [`turn/steer` 路径](../../server/jarvis/voice_questions.py)针对待答询问，不能据此推断普通语音已能追加到执行中的轮次。
+[会话适配](../../server/jarvis/codex_hub.py)在语音轮次启动前建立事件队列。新到的前台语音进入原队列，通过 `turn/steer` 携带当前 `threadId`、`expectedTurnId` 和 `localAudio`。回执匹配后，后续输出才转给新录音。原轮次已结束、连接断开或回执不符时不自动改为新命令。延迟补交不接管当前输出。询问回话另按问题标识匹配。
 
 按[场景 11](../SPEC.md#操作与确认)用模拟主对话分别验证两种情况。
 
@@ -169,7 +169,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ### Codex 询问与执行
 
-**等待用户回答。** 手机上报 `voiceQuestions = true`，手机负责转交眼镜原声和小爱播报，且开启连续追问时，Mac 在眼镜输入中提供 `voice_turn`。当前 `glasses_ask` 只接受问题文字和语音标识，由 [Mac 桥接](../../server/jarvis/jarvisd.py) 在当前回答中呈现问题，避免重复朗读。默认模式能否发出原生结构化询问取决于 Codex 配置，Jarvis 不改全局开关。
+**等待用户回答。** 手机上报 `voiceQuestions = true`，手机负责转交眼镜原声和小爱播报，且开启连续追问时，Mac 在眼镜输入中提供 `voice_turn`。`glasses_ask` 接受问题文字、语音标识和可选的有序 `options`，由 [Mac 桥接](../../server/jarvis/jarvisd.py) 在当前回答中呈现问题，避免重复朗读。默认模式能否发出原生结构化询问取决于 Codex 配置，Jarvis 不改全局开关。
 
 1. `POST /internal/glasses/ask` 要求 `voiceTurn` 与当前语音匹配，同一时间只等待一个问题。普通 `glasses_listen_again` 只延长续听，不等待回话结果。
 2. `turn.summary` 给出 `replyTurnId`（`qa_` 加 32 个小写十六进制字符）。只有匹配的 `tts.done` 报告完整播放，才接收携带该标识的 `mic.local_start` 和 `mic.audio`。沿用手机本地追问机制，问题播报期间不额外开麦。
@@ -178,7 +178,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 | 现有入口 | 代码行为与局限 |
 | --- | --- |
-| `item/tool/requestUserInput` | 只处理当前语音轮次中单个、非保密的阻塞问题。`question_text` 将选项标签拼进问题，未保留完整选项说明。原声送达后，文字答案映射留空，不代选选项。其他问题返回错误。 |
+| `item/tool/requestUserInput` | 只处理当前语音轮次中单个、非保密的阻塞问题。`question_text` 保留选项顺序、编号、标签和说明。原声送达后，文字答案映射留空，不代选选项。其他问题返回错误。 |
 | `mcpServer/elicitation/request`、命令或文件审批、权限请求 | 仍返回拒绝或空权限。语音询问不能替代结构化授权。 |
 
 按[场景 09、10](../SPEC.md#操作与确认)用模拟操作检查只读、按需拍摄、方案选择与需确认的修改。先让两项方案的区别只出现在说明中，核对镜片是否展示完整选项、顺序与原问题，再答「第二个」或自由补充。分别验证同意、改口、拒绝、无答复、迟到和结果未知。核对原问题、原声、Codex 授权及最终回执。不得由 Jarvis 把「确认」匹配成批准，或自行增设手机审批流程。
