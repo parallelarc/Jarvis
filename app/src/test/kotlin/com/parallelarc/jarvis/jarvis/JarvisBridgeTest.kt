@@ -19,6 +19,14 @@ import org.junit.Test
 
 class JarvisBridgeTest {
     @Test
+    fun videoHistoryDoesNotImplyMissingFilesCanPlay() {
+        val labels = videoHistoryLabels(org.json.JSONArray().put(org.json.JSONObject()
+            .put("takenAt", 1700000000000L).put("durationMs", 5200).put("exists", false)))
+        assertTrue(labels.single().endsWith("5 秒 · 文件不可用"))
+        assertTrue(videoHistoryLabels(null).isEmpty())
+    }
+
+    @Test
     fun assetChunksPreserveOrderLengthAndWholeFile() = runBlocking {
         val bytes = ByteArray(ASSET_CHUNK_BYTES * 2 + 7) { (it % 251).toByte() }
         val output = java.io.ByteArrayOutputStream()

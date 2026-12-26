@@ -231,6 +231,10 @@ private fun ChatTurnRow(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (turn.question.isNotBlank() || turn.images.isNotEmpty() || turn.hasVisualContext) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                turn.videoLabels.forEach { label ->
+                    Text(label, modifier = Modifier.padding(bottom = 6.dp),
+                        style = Jarvis.type.label, color = colors.textSecondary)
+                }
                 if (turn.images.isNotEmpty()) {
                     val single = turn.images.size == 1
                     FlowRow(
@@ -247,7 +251,7 @@ private fun ChatTurnRow(
                             )
                         }
                     }
-                } else if (turn.hasVisualContext) {
+                } else if (turn.hasVisualContext && turn.videoLabels.isEmpty()) {
                     Row(
                         Modifier
                             .padding(bottom = 6.dp)

@@ -2658,6 +2658,10 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             hist = await state.codex.read_master_history(limit=limit)
             for turn in hist.get("turns", []):
                 state.archive.enrich(turn)
+                for video in turn.get("videos", []):
+                    name = video.get("filename", "")
+                    video["exists"] = bool(re.fullmatch(r"[0-9a-f]{32}\.mp4", name)
+                                           and (state.audio_cache_dir.parent / "assets" / name).is_file())
                 for image in turn.get("images", []):
                     name = image.get("filename", "")
                     image["exists"] = bool(name and Path(name).name == name and (

@@ -579,6 +579,7 @@ class CodexHub:
             user_parts: list[str] = []
             agent_parts: list[str] = []
             images: list[dict[str, Any]] = []
+            videos: list[dict[str, Any]] = []
             tools: list[str] = []
             has_visual_note = False
             has_audio = False
@@ -619,6 +620,11 @@ class CodexHub:
                                 continue
                             if not isinstance(data, dict) or not data.get("ok"):
                                 continue
+                            video = data.get("videoPath")
+                            if data.get("delivered") and isinstance(video, str) and video.endswith(".mp4"):
+                                videos.append({"filename": Path(video).name, "captureId": data.get("captureId"),
+                                               "takenAt": data.get("takenAt"), "durationMs": data.get("durationMs"),
+                                               "audioTracks": data.get("audioTracks"), "source": data.get("source")})
                             paths = data.get("savedPaths") or [data.get("savedPath")]
                             if isinstance(paths, list):
                                 for path in paths:
@@ -644,7 +650,7 @@ class CodexHub:
             if not question and has_audio:
                 # The user spoke instead of typing: the bubble names the input instead of showing an internal note.
                 question = VOICE_TURN_LABEL
-            if not question and not answer and not images:
+            if not question and not answer and not images and not videos:
                 continue
             turns.append(
                 {
@@ -653,8 +659,9 @@ class CodexHub:
                     "question": question,
                     "answer": answer,
                     "images": images,
+                    "videos": videos,
                     "tools": tools[:8],
-                    "hasVisualContext": bool(images) or has_visual_note,
+                    "hasVisualContext": bool(images or videos) or has_visual_note,
                     "hasAudio": has_audio,
                     "audioName": audio_name,
                     **({"hasVoiceReply": True} if tr.get("hasVoiceReply") else {}),

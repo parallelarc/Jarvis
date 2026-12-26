@@ -424,6 +424,24 @@ class VoiceQuestionTests(unittest.TestCase):
         saved = json.loads(Path(audio["path"]).with_suffix(".context.txt").read_text())
         self.assertEqual(saved["pageText"], snapshot["pageText"])
 
+    def test_video_is_related_to_the_voice_segment_that_requested_it(self):
+        self.peer.items = [
+            {"type": "userMessage", "content": [{"type": "localAudio", "path": "/voice/utt_1.m4a"}]},
+            {"type": "userMessage", "content": [{"type": "localAudio", "path": "/voice/utt_2.m4a"}]},
+            {"type": "mcpToolCall", "server": "jarvis_glasses", "tool": "glasses_get_video",
+             "result": {"content": [{"type": "text", "text": json.dumps({
+                 "ok": True, "delivered": True, "videoPath": "/media/clip.mp4",
+                 "captureId": "clip", "audioTracks": 1,
+             })}]}},
+        ]
+        history = self.client.get("/api/v1/history", headers=AUTH).json()["turns"]
+        self.assertEqual(history[0]["videos"], [])
+        video, = history[1]["videos"]
+        self.assertEqual(video["captureId"], "clip")
+        self.assertEqual(video["audioTracks"], 1)
+        self.assertFalse(video["exists"])
+        self.assertNotIn("/media", json.dumps(history))
+
     def test_mid_task_voice_input_is_delivered_before_completion(self):
         self.peer.native = False
         self.peer.finish_on_update = True
