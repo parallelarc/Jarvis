@@ -20,17 +20,14 @@ from codex_hub import (
 )
 from jarvisd import (
     AUDIO_CACHE_DIR,
-    MAX_CACHED_VOICE_FILES,
     PHOTO_CACHE_DIR,
     REPO_ROOT,
     JarvisHubState,
     PhoneClauseStream,
-    classify_fast_hardware_command,
+    _parse_tailscale_status_ips,
     create_app,
     image_min_side,
-    needs_hd_photo_detail,
-    needs_latest_photo_attach,
-    needs_visual_precapture,
+    is_tailscale_ip,
     next_phone_clause_end,
     resolve_audio_cache_dir,
     split_phone_clauses,
@@ -46,6 +43,11 @@ from speech_engine import (
     strip_wake_prefix,
     summarize_for_hud,
 )
+
+
+def _fake_sof0_jpeg(w: int, h: int) -> bytes:
+    sof0 = bytes([0xFF, 0xC0, 0x00, 0x0B, 0x08, (h >> 8) & 0xFF, h & 0xFF, (w >> 8) & 0xFF, w & 0xFF, 0x01, 0x01, 0x11, 0x00])
+    return b"\xff\xd8" + sof0 + b"\xff\xd9"
 
 
 class _DummyOnlineRecognizer:
@@ -296,6 +298,133 @@ def _upload(turn_id: str, **overrides) -> dict:
 
 
 class JarvisHubTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # Never overwrite or leave test captures in the running daemon's history cache.
+        import tempfile
+        from unittest.mock import patch
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        photo_cache = Path(tmp.name) / "photos"
+        archive = patch("jarvisd.AUDIO_CACHE_DIR", Path(tmp.name) / "audio_cache")
+        archive.start()
+        self.addCleanup(archive.stop)
+        for name in ("jarvisd.PHOTO_CACHE_DIR", __name__ + ".PHOTO_CACHE_DIR"):
+            override = patch(name, photo_cache)
+            override.start()
+            self.addCleanup(override.stop)
+
+    def test_interactive_requests_do_not_synthesize_consent(self) -> None:
+        import asyncio
+        from unittest.mock import AsyncMock
+        from codex_hub import CodexDaemonConnection
+
+        async def run():
+            conn = CodexDaemonConnection()
+            conn._ws = AsyncMock()
+            async def request(method, **params):
+                await conn._handle_server_request({"method": method, "id": 12, "params": params})
+                return json.loads(conn._ws.send.await_args.args[0])
+
+            for options in ([], [{"label": "删除"}]):
+                result = await request("item/tool/requestUserInput", questions=[{"id": "a", "options": options}])
+                self.assertIn("error", result)
+            for item in ("fileChange", "commandExecution"):
+                self.assertEqual((await request(f"item/{item}/requestApproval"))["result"]["decision"], "decline")
+            grants = await request("item/permissions/requestApproval", permissions={"network": {"enabled": True}})
+            self.assertEqual(grants["result"]["permissions"], {})
+            self.assertEqual((await request("mcpServer/elicitation/request"))["result"]["action"], "decline")
+
+        asyncio.run(run())
+
+    def test_registration_does_not_change_codex_defaults(self) -> None:
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        import register_mcp
+
+        with patch.object(register_mcp, "CodexHub") as constructor:
+            hub = constructor.return_value
+            hub.conn = AsyncMock()
+            hub.ensure_master_thread = AsyncMock(return_value={})
+            asyncio.run(register_mcp.setup_codex_integration())
+            method, batch = hub.conn.call.await_args_list[0].args
+            self.assertEqual(method, "config/batchWrite")
+            self.assertEqual([edit["keyPath"] for edit in batch["edits"]], [
+                "mcp_servers.jarvis_glasses", "mcp_servers.jarvis_phone",
+            ])
+            modes = {name: item["approval_mode"] for edit in batch["edits"]
+                     for name, item in edit["value"]["tools"].items()}
+            self.assertFalse(any(name.startswith(("glasses_timer", "glasses_captions", "codex_")) for name in modes))
+            self.assertEqual({k for k, v in modes.items() if v == "approve"}, register_mcp.READ_ONLY_TOOLS | register_mcp.DIRECT_DEVICE_TOOLS)
+            for name in ("glasses_status", "phone_calendar", "phone_notifications_list"):
+                self.assertEqual(modes[name], "approve")
+            for name in ("phone_place_call", "phone_send_sms",
+                         "phone_notification_reply"):
+                self.assertEqual(modes[name], "prompt")
+            tool = register_mcp._server_cfg("python", Path(__file__), ["future_tool"])["tools"]["future_tool"]
+            self.assertEqual(tool["approval_mode"], "prompt")
+
+    def test_phone_rejection_and_delayed_mic_events_do_not_reopen_turn(self) -> None:
+        from unittest.mock import Mock
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        state.speech.new_turn = Mock(side_effect=AssertionError("Direct audio must not open ASR"))
+        with TestClient(create_app(state)) as client, client.websocket_connect(BRIDGE_URL) as ws:
+            ws.receive_json()
+            ws.send_json(PHONE_DEVICE_STATE)
+            ws.send_json({"type": "mic.local_start", "turnId": "bad"})
+            self.assertEqual(ws.receive_json()["state"]["phase"], "starting")
+            ws.send_json({"type": "mic.started", "turnId": "bad"})
+            self.assertEqual(ws.receive_json()["state"]["phase"], "recording")
+            ws.send_json({"type": "mic.audio", "turnId": "bad", "format": "wav"})
+            self.assertEqual(ws.receive_json()["type"], "mic.rejected")
+            ws.send_json({"type": "mic.started", "turnId": "bad"})
+            ws.send_json({"type": "ping"})
+            self.assertEqual(ws.receive_json()["type"], "pong")
+            self.assertEqual(state.phase, "idle")
+            self.assertEqual(state.codex.asked, [])
+
+    def test_sensitive_media_and_build_output_blocked_by_hook(self) -> None:
+        import runpy
+        rules = runpy.run_path(str(REPO_ROOT / ".githooks/pre-commit"))["FORBIDDEN_PATH_PATTERNS"]
+        for name in ("录音.m4a", "photo.JPG", "video.mp4", "foo/test.token", "model.onnx", "app/build/report.txt"):
+            self.assertTrue(any(pattern.search(name) for pattern, _ in rules), name)
+        self.assertFalse(any(pattern.search("app/build.gradle.kts") for pattern, _ in rules))
+
+    def test_hud_wraps_before_closers_without_overflow(self) -> None:
+        for text in ("字" * 15 + "。下一句", "字" * 15 + "！”后续", "x" * 29 + "🚲结束"):
+            pages, _ = paginate_for_hud(text)
+            lines = pages[0].splitlines()
+            self.assertEqual("".join(lines), text)
+            for line in lines:
+                self.assertLessEqual(sum(1 if ord(ch) < 128 else 2 for ch in line), 30)
+                self.assertNotIn(line[0], "。！”")
+
+    def test_small_images_never_reach_a_turn_even_when_they_claim_hd(self) -> None:
+        import asyncio
+        from unittest.mock import AsyncMock
+        from jarvisd import _vision_result
+
+        async def check():
+            codex = FakeCodexHub()
+            state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=codex)
+            codex.active_turn_id = "active"
+            state.phase = "thinking"
+            thumb = {"captureId": "thumb", "width": 3024, "height": 4032, "ok": True,
+                     "jpegBase64": base64.b64encode(_fake_sof0_jpeg(240, 320)).decode()}
+            state.call_bridge_rpc = AsyncMock(return_value=dict(thumb))
+            blocked = await state._snap_and_cache_photo()
+            self.assertFalse(blocked["ok"])
+            self.assertNotIn("jpegBase64", blocked)
+            self.assertNotIn("savedPath", blocked)
+            clip = state._persist_multi_frame_result({"ok": True, "frames": [dict(thumb)]})
+            self.assertFalse(_vision_result(clip)["ok"])
+            state.turn_id = "check"
+            await state._run_codex_and_speak("check", "继续", speak_tts=False, push_to_hud=False)
+            self.assertEqual(codex.asked_images, [[]])
+            self.assertNotIn("高清画面", codex.asked[0])
+
+        asyncio.run(check())
+
+
     def test_phrase_boundary_and_hud_summary(self) -> None:
         self.assertEqual(phrase_boundary("已经跑通了。下一句"), 6)
         self.assertEqual(phrase_boundary("短句"), 0)
@@ -390,6 +519,46 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertEqual(len(codex.asked), 1)
                 self.assertGreaterEqual(len(speech.synthesized), 1)
 
+    def test_explicit_photo_never_accepts_another_capture(self) -> None:
+        from unittest.mock import AsyncMock, Mock
+
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        state.call_bridge_rpc = AsyncMock(return_value={"ok": True, "captureId": "other"})
+        state._persist_photo_result = Mock()
+        with TestClient(create_app(state)) as client:
+            response = client.post("/internal/glasses/camera", headers=AUTH,
+                                   json={"action": "fetch_hd", "captureId": "wanted"})
+        self.assertEqual(response.json(), {"ok": False, "error": "CAPTURE_ID_MISMATCH"})
+        state._persist_photo_result.assert_not_called()
+
+    def test_deferred_upload_preserves_live_recording_and_output(self) -> None:
+        import asyncio
+        import tempfile
+        from unittest.mock import AsyncMock
+
+        async def exercise(cache: Path):
+            codex = VoiceCaptureCodex()
+            state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=codex, audio_cache_dir=cache)
+            state.turn_id = "new"
+            state.send_json = AsyncMock()
+            for phase in ("recording", "speaking"):
+                state.phase = phase
+                result = await state.submit_audio_utterance(
+                    _wav_b64(), fmt="wav", turn_id="old-" + phase, deferred=phase == "speaking", push_hud=True,
+                )
+                self.assertTrue(result["deferred"])
+                await asyncio.gather(*state._background)
+                self.assertEqual((state.phase, state.turn_id), (phase, "new"))
+                self.assertFalse(state.tts_cancel.is_set())
+                self.assertEqual([c.args[0] for c in state.send_json.await_args_list], ["history.updated"])
+                state.send_json.reset_mock()
+            self.assertEqual(len(codex.asked_audio), 2)
+            for path in codex.asked_audio:
+                self.assertEqual(Path(path).with_suffix(".answer.txt").read_text(), codex.reply)
+
+        with tempfile.TemporaryDirectory() as td:
+            asyncio.run(exercise(Path(td)))
+
     def test_camera_hd_photo_rpc(self) -> None:
         state = JarvisHubState(
             token="test-secret-token-1234567890",
@@ -398,7 +567,7 @@ class JarvisHubTests(unittest.TestCase):
         )
         app = create_app(state)
         headers = {"Authorization": "Bearer test-secret-token-1234567890"}
-        fake_jpeg = b"\xff\xd8\xff\xe0FAKEJPEG\xff\xd9"
+        fake_jpeg = _fake_sof0_jpeg(3024, 4032)
 
         import threading
 
@@ -442,7 +611,7 @@ class JarvisHubTests(unittest.TestCase):
         import httpx
         import mcp_glasses
 
-        fake_jpeg = b"\xff\xd8\xff\xe0FAKEJPEG\xff\xd9"
+        fake_jpeg = _fake_sof0_jpeg(3024, 4032)
         fake_b64 = base64.b64encode(fake_jpeg).decode("ascii")
 
         def handler(request: httpx.Request) -> httpx.Response:
@@ -490,80 +659,37 @@ class JarvisHubTests(unittest.TestCase):
 
         asyncio.run(run_calls())
 
-    def test_fast_hardware_command_and_visual_precapture_routing(self) -> None:
-        self.assertEqual(classify_fast_hardware_command("帮我拍张照吧！"), "photo")
-        self.assertEqual(classify_fast_hardware_command("贾维斯，拍一张照片"), "photo")
-        self.assertEqual(classify_fast_hardware_command("开始录视频"), "video_start")
-        self.assertEqual(classify_fast_hardware_command("停止录像吧"), "video_stop")
-        self.assertEqual(classify_fast_hardware_command("看看眼镜电量"), "battery")
-        self.assertEqual(classify_fast_hardware_command("帮我声音大一点"), "volume_up")
-        self.assertEqual(classify_fast_hardware_command("调小音量"), "volume_down")
-        self.assertEqual(classify_fast_hardware_command("开启勿扰模式"), "dnd_on")
-        self.assertEqual(classify_fast_hardware_command("暂停音乐"), "media_pause")
-        self.assertEqual(classify_fast_hardware_command("下一首"), "media_next")
-        self.assertEqual(classify_fast_hardware_command("关闭提词器"), "hud_close")
-        self.assertTrue(needs_hd_photo_detail("看看刚才拍的照片上面写的小字是什么"))
-        self.assertTrue(needs_hd_photo_detail("读一下屏幕上的报错代码"))
-        self.assertFalse(needs_hd_photo_detail("看看刚才拍的照片里有什么物体"))
-        # Must NOT misclassify complex or visual-question utterances as pure shutter
-        self.assertIsNone(classify_fast_hardware_command("帮我拍张照看看前面有什么"))
-        self.assertIsNone(classify_fast_hardware_command("看看前端会话测试跑完没有"))
+    def test_unsolicited_media_never_saved_or_attached(self) -> None:
+        from unittest.mock import AsyncMock
 
-        # Visual pre-capture triggers on live camera questions, NOT on past photos or coding sessions
-        self.assertTrue(needs_visual_precapture("帮我拍张照看看前面有什么"))
-        self.assertTrue(needs_visual_precapture("看看我面前有什么东西"))
-        self.assertTrue(needs_visual_precapture("帮我读一下屏幕上的报错"))
-        self.assertFalse(needs_visual_precapture("帮我拍张照吧"))
-        self.assertFalse(needs_visual_precapture("看看前端会话测试跑完没有"))
-        self.assertFalse(needs_visual_precapture("我刚才已经拍了一张你去看看那张照片里有什么"))
-
-        # Latest-photo 0ms attach triggers on button/gallery references
-        self.assertTrue(needs_latest_photo_attach("我刚才已经拍了一张你去看看那张照片里有什么"))
-        self.assertTrue(needs_latest_photo_attach("看看我刚拍的照片"))
-        self.assertTrue(needs_latest_photo_attach("读一下手机里最近那张图"))
-        self.assertFalse(needs_latest_photo_attach("帮我拍张照吧"))
-        self.assertFalse(needs_latest_photo_attach("看看前端会话测试跑完没有"))
-
-    def test_bluetooth_preview_push_and_zero_wait_latest_photo(self) -> None:
-        state = JarvisHubState(
-            token="test-secret-token-1234567890",
-            speech=FakeSpeechEngine(),
-            codex=FakeCodexHub(),
-        )
-        app = create_app(state)
-        headers = {"Authorization": "Bearer test-secret-token-1234567890"}
-        fake_jpeg = b"\xff\xd8\xff\xe0BUTTON_PREVIEW\xff\xd9"
-
-        with TestClient(app) as client:
-            with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
-                ws.receive_json()
-                ws.send_json(
-                    {
-                        "type": "camera.preview_pushed",
-                        "captureId": "btn-cap-99",
-                        "takenAt": 1798033999000,
-                        "width": 1080,
-                        "height": 1440,
-                        "jpegBase64": base64.b64encode(fake_jpeg).decode("ascii"),
-                    }
-                )
-                # Poll briefly until ws loop ingests camera.preview_pushed
-                import time
-
-                for _ in range(20):
-                    if state.latest_pushed_photo is not None:
-                        break
-                    time.sleep(0.02)
-                self.assertIsNotNone(state.latest_pushed_photo)
-
-                res = client.post(
-                    "/internal/glasses/camera",
-                    headers=headers,
-                    json={"action": "latest_phone", "highRes": False},
-                ).json()
-                self.assertTrue(res["ok"])
-                self.assertEqual(res["captureId"], "btn-cap-99")
-                self.assertEqual(res["captureMode"], "glasses_button_cached")
+        codex = FakeCodexHub()
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=codex)
+        image = base64.b64encode(_fake_sof0_jpeg(1080, 1440)).decode()
+        state.call_bridge_rpc = AsyncMock(return_value={"ok": True, "jpegBase64": image, "captureId": "requested"})
+        with TestClient(create_app(state)) as client, client.websocket_connect(BRIDGE_URL) as ws:
+            ws.receive_json()
+            codex.active_turn_id = "active"
+            for kind in ("camera.preview_pushed", "camera.hd_upgraded", "camera.context_queued"):
+                ws.send_json({"type": kind, "captureId": "unsolicited", "jpegBase64": image,
+                              "frames": [{"jpegBase64": image}], "kind": "video"})
+            ws.send_json({"type": "ping"})
+            self.assertEqual(ws.receive_json()["type"], "pong")
+            self.assertFalse(list(PHOTO_CACHE_DIR.iterdir()))
+            self.assertEqual(codex.steered_images, [])
+            async def exercise():
+                for i, question in enumerate(("今天天气", "我刚才拍了什么", "帮我拍张照", "看看屏幕上的字", "停")):
+                    state.turn_id = str(i)
+                    await state._run_codex_and_speak(str(i), question, speak_tts=False, push_to_hud=False)
+                    self.assertEqual(codex.asked[-1], question)
+                    self.assertEqual(codex.asked_images[-1], [])
+            client.portal.call(exercise)
+            state.call_bridge_rpc.assert_not_called()
+            res = client.post("/internal/glasses/camera", headers=AUTH, json={"action": "latest_phone"}).json()
+            self.assertEqual(res["captureId"], "requested")
+            state.call_bridge_rpc.assert_awaited_once()
+            self.assertEqual(state.call_bridge_rpc.await_args.args[0], "camera.fetch_hd")
+            self.assertEqual(state.call_bridge_rpc.await_args.kwargs["captureId"], "latest")
+            self.assertEqual(len(list(PHOTO_CACHE_DIR.glob("*.jpg"))), 1)
 
     def test_glasses_band_and_phone_control_rpc_and_mcp_tools(self) -> None:
         import asyncio
@@ -580,6 +706,7 @@ class JarvisHubTests(unittest.TestCase):
         phone_registered = {t.name for t in asyncio.run(mcp_phone.mcp.list_tools())}
         self.assertEqual(set(register_mcp.GLASSES_TOOLS), glasses_registered)
         self.assertEqual(set(register_mcp.PHONE_TOOLS), phone_registered)
+        self.assertFalse(any(t.startswith("codex_") for t in glasses_registered | phone_registered))
 
         state = JarvisHubState(
             token="test-secret-token-1234567890",
@@ -606,7 +733,7 @@ class JarvisHubTests(unittest.TestCase):
                         if req["type"] == "band.control" and req.get("action") == "take_photo":
                             payload["captureId"] = "band-native-01"
                             payload["captureMode"] = "band_keycode_capture_photo"
-                            payload["jpegBase64"] = base64.b64encode(b"\xff\xd8\xff\xd9").decode("ascii")
+                            payload["jpegBase64"] = base64.b64encode(_fake_sof0_jpeg(1080, 1440)).decode("ascii")
                         ws.send_json(payload)
 
                 t = threading.Thread(target=responder, daemon=True)
@@ -646,7 +773,7 @@ class JarvisHubTests(unittest.TestCase):
 
         asyncio.run(call_phone_tool())
 
-    def test_async_visual_context_queue_and_video_clip_mcp(self) -> None:
+    def test_video_clip_mcp(self) -> None:
         import asyncio
         import time
         from unittest.mock import patch
@@ -654,104 +781,9 @@ class JarvisHubTests(unittest.TestCase):
         import httpx
         import mcp_glasses
 
-        speech = FakeSpeechEngine()
-        speech.final_text = "对比一下这几帧画面里有什么变化。"
-        codex = FakeCodexHub()
-        state = JarvisHubState(token="test-secret-token-1234567890", speech=speech, codex=codex)
-        app = create_app(state)
-        headers = {"Authorization": "Bearer test-secret-token-1234567890"}
-        fake_b64_1 = base64.b64encode(b"\xff\xd8\xff\xe0ASYNC_PHOTO_1\xff\xd9").decode("ascii")
-        fake_b64_2 = base64.b64encode(b"\xff\xd8\xff\xe0ASYNC_VID_F0\xff\xd9").decode("ascii")
-        fake_b64_3 = base64.b64encode(b"\xff\xd8\xff\xe0ASYNC_VID_F1\xff\xd9").decode("ascii")
+        fake_b64_2 = base64.b64encode(_fake_sof0_jpeg(1200, 1600)).decode("ascii")
+        fake_b64_3 = base64.b64encode(_fake_sof0_jpeg(1201, 1600)).decode("ascii")
 
-        with TestClient(app) as client:
-            with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
-                ws.receive_json()  # welcome
-                ws.send_json({"type": "device.state", "glassesConnected": True, "battery": 90})
-
-                # 1. Queue 1 async photo + 1 async 2-frame video clip before/during speech
-                ws.send_json(
-                    {
-                        "type": "camera.context_queued",
-                        "kind": "photo",
-                        "captureId": "async-p1",
-                        "captureMode": "agentic_isp_burst_photo",
-                        "frames": [{"index": 0, "timeMs": 0, "width": 1080, "height": 1440, "jpegBase64": fake_b64_1}],
-                    }
-                )
-                ws.send_json(
-                    {
-                        "type": "camera.context_queued",
-                        "kind": "video",
-                        "captureId": "async-v1",
-                        "captureMode": "agentic_video_keyframes",
-                        "frames": [
-                            {"index": 0, "timeMs": 300, "width": 1200, "height": 1600, "jpegBase64": fake_b64_2},
-                            {"index": 1, "timeMs": 2800, "width": 1200, "height": 1600, "jpegBase64": fake_b64_3},
-                        ],
-                    }
-                )
-                for _ in range(30):
-                    if state.queued_visual_frame_count() == 3:
-                        break
-                    time.sleep(0.02)
-                # Duplicate push with the same captureId must be deduplicated
-                ws.send_json(
-                    {
-                        "type": "camera.context_queued",
-                        "kind": "photo",
-                        "captureId": "async-p1",
-                        "frames": [{"index": 0, "timeMs": 0, "width": 1080, "height": 1440, "jpegBase64": fake_b64_1}],
-                    }
-                )
-                time.sleep(0.05)
-                st = client.get("/api/v1/status", headers=headers).json()
-                self.assertEqual(st["queuedVisualCount"], 3)
-
-                # Start & finish a voice turn: all 3 queued frames must attach automatically to Codex!
-                ws.send_json({"type": "button.toggle", "source": "glasses"})
-                while True:
-                    m = ws.receive_json()
-                    if m["type"] == "mic.start":
-                        turn_id = m["turnId"]
-                        break
-                ws.send_json({"type": "mic.started", "turnId": turn_id, "source": "glasses"})
-                ws.send_bytes((np.ones(1600, dtype="<i2") * 600).tobytes())
-                client.post("/api/v1/talk/toggle", headers=headers)
-
-                for _ in range(25):
-                    raw = ws.receive()
-                    if raw.get("bytes"):
-                        continue
-                    msg = json.loads(raw["text"])
-                    if msg["type"] == "state.sync" and msg["state"]["phase"] == "idle":
-                        break
-
-                self.assertEqual(len(codex.asked_images), 1)
-                self.assertEqual(len(codex.asked_images[0]), 3)
-                self.assertIn("短视频(2帧时间线关键帧)", codex.asked[0])
-                self.assertEqual(state.queued_visual_frame_count(), 0)
-
-                # 2. Hot-steer while Codex is actively thinking
-                state.phase = "thinking"
-                codex.active_turn_id = "turn-live-99"
-                ws.send_json(
-                    {
-                        "type": "camera.context_queued",
-                        "kind": "photo",
-                        "captureId": "steer-p2",
-                        "frames": [{"index": 0, "timeMs": 0, "width": 1080, "height": 1440, "jpegBase64": fake_b64_1}],
-                    }
-                )
-                for _ in range(30):
-                    if len(codex.steered_images) == 1:
-                        break
-                    time.sleep(0.02)
-                self.assertEqual(len(codex.steered_images), 1)
-                self.assertEqual(len(codex.steered_images[0][1]), 1)
-                self.assertEqual(state.queued_visual_frame_count(), 0)
-
-        # 3. Test glasses_capture_video_clip MCP multi-image serialization
         def mock_clip_handler(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content.decode("utf-8"))
             self.assertEqual(body["action"], "video_clip")
@@ -943,7 +975,7 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertTrue(got_auto_submit)
                 self.assertEqual(codex.asked[-1], "好的，重启吧。")
 
-    def test_hd_photo_upgrade_and_anti_echo_full_duplex_barge_in(self) -> None:
+    def test_anti_echo_full_duplex_barge_in(self) -> None:
         # 1. Anti-echo full-duplex text verifier: rejects speaker self-echo, accepts genuine user interruption
         tts_ref = "先生你好，照片非常清晰，桌面上有一台笔记本电脑和一杯咖啡。"
         self.assertFalse(is_genuine_barge_in("照片非常清晰", tts_ref))
@@ -956,41 +988,10 @@ class JarvisHubTests(unittest.TestCase):
         codex = FakeCodexHub()
         state = JarvisHubState(token="test-secret-token-1234567890", speech=speech, codex=codex)
         app = create_app(state)
-        headers = {"Authorization": "Bearer test-secret-token-1234567890"}
-        thumb_b64 = base64.b64encode(b"\xff\xd8\xff\xe0THUMB240\xff\xd9").decode("ascii")
-        hd_b64 = base64.b64encode(b"\xff\xd8\xff\xe0FULLHD2560\xff\xd9").decode("ascii")
-
         with TestClient(app) as client:
             with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
                 ws.receive_json()  # welcome
                 ws.send_json({"type": "device.state", "glassesConnected": True})
-
-                # 2. Push 240x320 button thumbnail -> push 2560x1920 camera.hd_upgraded -> verify latest_phone serves HD!
-                ws.send_json(
-                    {
-                        "type": "camera.preview_pushed",
-                        "captureId": "btn-hd-01",
-                        "takenAt": 1798000100,
-                        "width": 240,
-                        "height": 320,
-                        "jpegBase64": thumb_b64,
-                    }
-                )
-                ws.send_json(
-                    {
-                        "type": "camera.hd_upgraded",
-                        "captureId": "btn-hd-01",
-                        "takenAt": 1798000100,
-                        "width": 1920,
-                        "height": 2560,
-                        "jpegBase64": hd_b64,
-                    }
-                )
-                r_photo = client.post("/internal/glasses/camera", headers=headers, json={"action": "latest_phone"}).json()
-                self.assertTrue(r_photo["ok"])
-                self.assertEqual(r_photo["width"], 1920)
-                self.assertEqual(r_photo["height"], 2560)
-                self.assertEqual(r_photo["jpegBase64"], hd_b64)
 
                 # 3. Full-duplex barge-in while speaking: speaker echo ignored -> genuine speech interrupts & promotes turn!
                 state.phase = "speaking"
@@ -1020,22 +1021,9 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertEqual(state.turn_id, promoted_tid)
 
     def test_wake_detected_zero_dead_mic_and_polite_photo_hd_guard(self) -> None:
-        # 1. Polite natural Chinese photo commands hit fast:photo instead of sending 240x320 to Codex
-        self.assertEqual(classify_fast_hardware_command("能帮我拍张照吗"), "photo")
-        self.assertEqual(classify_fast_hardware_command("Jarvis，帮我拍张照"), "photo")
-        self.assertEqual(classify_fast_hardware_command("可以帮我拍一张照片吗？"), "photo")
-        self.assertEqual(classify_fast_hardware_command("贾维斯拍一下照"), "photo")
-        # Visual understanding questions still route to Codex with HD precapture
-        self.assertIsNone(classify_fast_hardware_command("帮我拍张照看看屏幕上的字"))
-        self.assertTrue(needs_visual_precapture("帮我拍张照看看屏幕上的字"))
-
         # 2. Pure-Python SOF0 JPEG header parser accurately distinguishes 240x320 thumbnails from 1920x2560 HD images
         import tempfile
         from pathlib import Path
-
-        def _fake_sof0_jpeg(w: int, h: int) -> bytes:
-            sof0 = bytes([0xFF, 0xC0, 0x00, 0x0B, 0x08, (h >> 8) & 0xFF, h & 0xFF, (w >> 8) & 0xFF, w & 0xFF, 0x01, 0x01, 0x11, 0x00])
-            return b"\xff\xd8" + sof0 + b"\xff\xd9"
 
         with tempfile.TemporaryDirectory() as td:
             p_thumb = Path(td) / "thumb.jpg"
@@ -1094,7 +1082,7 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertTrue(got_stop)
                 self.assertEqual(codex.asked[-1], "现在几点了")
 
-    def test_history_photo_serving_and_manual_text_trigger(self) -> None:
+    def test_history_and_photo_serving(self) -> None:
         cleaned, had_note = strip_system_context_notes(
             "看看桌面上是什么\n\n[系统自动抓拍已完成：当前视角高清照片已直接附在本消息中（captureId=c1）。]\n\n[用户个人偏好：称呼我为阿杰]"
         )
@@ -1115,41 +1103,7 @@ class JarvisHubTests(unittest.TestCase):
                 with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
                     ws.receive_json()  # bridge.welcome
 
-                    # 1. Manual silent text trigger (speak=False) -> triggers Codex WITHOUT playing TTS audio
-                    send_res = client.post(
-                        "/api/v1/chat/send",
-                        headers=headers,
-                        json={
-                            "text": "帮我检查一下后端服务状态",
-                            "speak": False,
-                            "pushHud": False,
-                            "profileNote": "称呼用户为先生",
-                        },
-                    ).json()
-                    self.assertTrue(send_res["ok"])
-
-                    saw_started = False
-                    saw_summary = False
-                    saw_tts = False
-                    for _ in range(20):
-                        raw = ws.receive()
-                        if raw.get("bytes"):
-                            saw_tts = True
-                            continue
-                        msg = json.loads(raw["text"])
-                        if msg["type"] == "chat.turn_started":
-                            saw_started = True
-                            self.assertEqual(msg["transcript"], "帮我检查一下后端服务状态")
-                        elif msg["type"] == "turn.summary":
-                            saw_summary = True
-                            self.assertIn("前端会话的单测已经全部通过", msg["answer"])
-                        elif msg["type"] == "state.sync" and msg["state"]["phase"] == "idle" and saw_summary:
-                            break
-                    self.assertTrue(saw_started)
-                    self.assertTrue(saw_summary)
-                    self.assertFalse(saw_tts)
-                    self.assertEqual(len(speech.synthesized), 0)
-                    self.assertIn("[用户个人偏好：称呼用户为先生]", codex.asked[-1])
+                    codex.recorded_turns.append({"text": "帮我检查一下后端服务状态", "answer": "已检查", "images": []})
 
                     # 2. History endpoint strips trailing system/profile brackets cleanly
                     hist = client.get("/api/v1/history", headers=headers).json()
@@ -1191,12 +1145,6 @@ class JarvisHubTests(unittest.TestCase):
         self.assertIn("说下一页", p1_idle)
 
         # Fast voice commands for HUD pagination
-        self.assertEqual(classify_fast_hardware_command("下一页"), "hud_next")
-        self.assertEqual(classify_fast_hardware_command("贾维斯，帮我翻到下一页吧"), "hud_next")
-        self.assertEqual(classify_fast_hardware_command("上一页"), "hud_prev")
-        self.assertEqual(classify_fast_hardware_command("回到第一页"), "hud_first")
-        self.assertEqual(classify_fast_hardware_command("最后一页"), "hud_last")
-        self.assertEqual(classify_fast_hardware_command("关屏"), "hud_close")
 
         class LongStreamingCodex(FakeCodexHub):
             async def ask_master(self, text: str, *, local_image_path=None, local_image_paths=None, on_delta=None, on_activity=None) -> str:
@@ -1224,12 +1172,8 @@ class JarvisHubTests(unittest.TestCase):
             with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
                 ws.receive_json()  # welcome
 
-                send_res = client.post(
-                    "/api/v1/chat/send",
-                    headers=headers,
-                    json={"text": "详细描述一下桌面", "speak": True, "pushHud": True},
-                ).json()
-                self.assertTrue(send_res["ok"])
+                state.turn_id = "deck"
+                client.portal.call(state._dispatch_finalized_transcript, "deck", "详细描述一下桌面", time.monotonic(), 0)
 
                 hud_shows: list[str] = []
                 for _ in range(60):
@@ -1255,8 +1199,7 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertTrue(r_first["ok"])
                 self.assertEqual(r_first["pageIndex"], 0)
 
-                # Simulate transient "正在听" HUD banner followed by voice command "下一页" -> deck survives & flips to page 2!
-                ws.send_json({"type": "chat.send", "text": "下一页", "speak": False, "pushHud": True})
+                ws.send_json({"type": "hud.page", "action": "next"})
                 flipped_to_p2 = False
                 for _ in range(20):
                     raw = ws.receive()
@@ -1270,58 +1213,21 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertTrue(flipped_to_p2)
                 self.assertEqual(state.hud_page_index, 1)
 
-    def test_phone_image_upload_in_chat_send(self) -> None:
-        import base64
-        from codex_hub import strip_system_context_notes
-
-        captured_images: list[list[str]] = []
-
-        class ImageCaptureCodex(FakeCodexHub):
-            async def ask_master(self, text: str, *, local_image_path=None, local_image_paths=None, on_delta=None, on_activity=None) -> str:
-                self.asked.append(text)
-                captured_images.append(list(local_image_paths or []))
-                return "已收到手机截图并完成分析。"
-
-        speech = FakeSpeechEngine()
-        codex = ImageCaptureCodex()
-        state = JarvisHubState(token="test-secret-token-1234567890", speech=speech, codex=codex)
-        app = create_app(state)
-        headers = {"Authorization": "Bearer test-secret-token-1234567890"}
-        fake_jpeg_b64 = base64.b64encode(b"\xff\xd8\xff\xe0" + (b"\x00" * 128) + b"\xff\xd9").decode("ascii")
-
-        with TestClient(app) as client:
-            with client.websocket_connect("/ws/bridge?token=test-secret-token-1234567890") as ws:
-                ws.receive_json()  # welcome
-                res = client.post(
-                    "/api/v1/chat/send",
-                    headers=headers,
-                    json={
-                        "text": "",
-                        "speak": False,
-                        "pushHud": False,
-                        "images": [{"jpegBase64": fake_jpeg_b64}],
-                    },
-                ).json()
-                self.assertTrue(res["ok"])
-
-                summary_msg = None
-                for _ in range(30):
-                    msg = ws.receive_json()
-                    if msg["type"] == "turn.summary":
-                        summary_msg = msg
-                        break
-                self.assertIsNotNone(summary_msg)
-                assert summary_msg is not None
-                self.assertEqual(len(summary_msg["images"]), 1)
-                self.assertTrue(summary_msg["images"][0]["filename"].endswith("_upload.jpg"))
-                self.assertEqual(len(captured_images), 1)
-                self.assertEqual(len(captured_images[0]), 1)
-                cleaned_q, had_note = strip_system_context_notes(codex.asked[0])
-                self.assertTrue(had_note)
-                self.assertEqual(cleaned_q, "请结合附图帮我分析。")
-
-                photo_resp = client.get(f"/api/v1/photos/{summary_msg['images'][0]['filename']}", headers=headers)
-                self.assertEqual(photo_resp.status_code, 200)
+    def test_phone_composer_and_rebinding_disabled(self) -> None:
+        codex = FakeCodexHub()
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=codex)
+        with TestClient(create_app(state)) as client, client.websocket_connect(BRIDGE_URL) as ws:
+            ws.receive_json()
+            for action in ("send", "hud", "speak"):
+                body = {"type": f"chat.{action}", "text": "拍照", "snapPhoto": True,
+                        "images": [{"jpegBase64": "YQ=="}]}
+                self.assertIn(client.post(f"/api/v1/chat/{action}", headers=AUTH, json=body).status_code, (404, 405))
+                ws.send_json(body)
+            self.assertEqual(client.post("/api/v1/master-thread", headers=AUTH, json={"threadId": "other"}).status_code, 405)
+            ws.send_json({"type": "ping"})
+            self.assertEqual(ws.receive_json()["type"], "pong")
+            self.assertEqual(codex.asked, [])
+            self.assertFalse(list(PHOTO_CACHE_DIR.iterdir()))
 
     def test_pipelined_tts_batch_splitting_and_jadp_adpcm_codec(self) -> None:
         from jarvisd import encode_ima_adpcm_frame, split_batches_for_pipelined_tts
@@ -1368,6 +1274,8 @@ class JarvisHubTests(unittest.TestCase):
         mod = module_from_spec(spec)
         loader.exec_module(mod)
 
+        self.assertTrue(mod.validate_message("fix(hub):\t描述不能使用制表符"))
+        self.assertTrue(mod.validate_message("fix(hub):  两个空格"))
         # Valid Chinese, English, and breaking-change messages
         self.assertEqual(mod.validate_message("feat(hud): 支持光波导多页排版与音频同步翻页"), [])
         self.assertEqual(mod.validate_message("fix(wake): keep master wakeword DSP gate enabled"), [])
@@ -1404,13 +1312,13 @@ class JarvisHubTests(unittest.TestCase):
 
                     # The phone opens the microphone at 0 ms and only tells jarvisd that the turn exists.
                     ws.send_json(
-                        {"type": "mic.local_start", "turnId": "va1b2c3d", "source": "phone", "handsFree": True, "autoEndpoint": True}
+                        {"type": "mic.local_start", "turnId": "va1b2c3d", "source": "glasses", "handsFree": True, "autoEndpoint": True}
                     )
                     sync = log.wait_for(
                         lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "starting" and m["state"]["turnId"] == "va1b2c3d"
                     )
                     self.assertIsNotNone(sync)
-                    ws.send_json({"type": "mic.started", "turnId": "va1b2c3d", "source": "phone"})
+                    ws.send_json({"type": "mic.started", "turnId": "va1b2c3d", "source": "glasses"})
                     self.assertIsNotNone(
                         log.wait_for(lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "recording" and m["state"]["turnId"] == "va1b2c3d")
                     )
@@ -1446,7 +1354,7 @@ class JarvisHubTests(unittest.TestCase):
                     # No transcript exists, so Codex gets the utterance itself plus the direct-audio note.
                     self.assertEqual(len(codex.asked), 1)
                     self.assertTrue(codex.asked[0].startswith(VOICE_DIRECT_NOTE))
-                    self.assertIn("[用户个人偏好：称呼我为阿杰]", codex.asked[0])
+                    self.assertNotIn("阿杰", codex.asked[0])
                     self.assertEqual(len(codex.asked_audio), 1)
                     saved = Path(codex.asked_audio[0])
                     self.assertEqual(saved.parent.resolve(), cache.resolve())
@@ -1461,7 +1369,7 @@ class JarvisHubTests(unittest.TestCase):
                     ws.send_json(upload)
                     time.sleep(0.15)
                     self.assertEqual(len(codex.asked), 1)
-                    self.assertEqual(sorted(p.name for p in cache.iterdir()), [saved.name])
+                    self.assertEqual(list(cache.glob("*.wav")), [saved])
 
     def test_phone_voice_followup_opens_mic_only_after_playback_ends(self) -> None:
         import tempfile
@@ -1515,7 +1423,7 @@ class JarvisHubTests(unittest.TestCase):
                     self.assertEqual(speech.synthesized, [])
                     self.assertEqual(log.binary_frames, 0)
 
-    def test_chat_audio_http_fallback_and_voice_cache_rotation(self) -> None:
+    def test_audio_http_retry_retention_and_replay(self) -> None:
         import os
         import tempfile
 
@@ -1540,8 +1448,7 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertEqual(codex.asked, [])
                 self.assertEqual(sorted(p.name for p in cache.iterdir()), [])
 
-                # Thirty-five older utterances are on disk; the newest upload survives the rotation down to 30 files.
-                for i in range(MAX_CACHED_VOICE_FILES + 5):
+                for i in range(35):
                     stale = cache / f"utt_stale_{i:02d}.wav"
                     stale.write_bytes(b"RIFF....WAVE")
                     os.utime(stale, (1_600_000_000 + i, 1_600_000_000 + i))
@@ -1550,7 +1457,8 @@ class JarvisHubTests(unittest.TestCase):
                     "format": "m4a",
                     "durationMs": 4200,
                     "handsFree": False,
-                    "speak": False,
+                    "speak": True,
+                    "pushHud": True,
                     "audioBase64": _m4a_b64(),
                 }
                 res = client.post(url, headers=AUTH, json=body).json()
@@ -1564,23 +1472,30 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertEqual(len(codex.asked), 1)
                 self.assertTrue(codex.asked[0].startswith(VOICE_DIRECT_NOTE))
                 saved = Path(codex.asked_audio[0])
+                # A missing bridge must not trigger the old streaming synthesizer.
+                self.assertEqual(speech.synthesized, [])
+                self.assertFalse(state.hud_active)
                 self.assertEqual(saved.parent.resolve(), cache.resolve())
                 self.assertTrue(saved.is_file())
                 self.assertEqual(cache.stat().st_mode & 0o777, 0o700)
                 self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
-                kept = sorted(p.name for p in cache.iterdir())
-                self.assertEqual(len(kept), MAX_CACHED_VOICE_FILES)
-                self.assertIn(saved.name, kept)
-                # The six oldest files are gone (30 kept out of 36), the newer ones remain.
-                self.assertEqual(
-                    [n for n in kept if n.startswith("utt_stale_")],
-                    [f"utt_stale_{i:02d}.wav" for i in range(6, MAX_CACHED_VOICE_FILES + 5)],
-                )
+                self.assertEqual(len(list(cache.glob("utt_stale_*.wav"))), 35)
+                self.assertTrue(saved.with_suffix(".answer.txt").is_file())
+                url_saved = "/api/v1/recordings/" + saved.name
+                self.assertEqual(client.get(url_saved).status_code, 401)
+                self.assertEqual(client.get(url_saved, headers=AUTH).content, saved.read_bytes())
+                self.assertEqual(client.get(url_saved + ".txt", headers=AUTH).status_code, 404)
 
                 # The HTTP fallback may retry the same upload: it is acknowledged and not answered twice.
                 again = client.post(url, headers=AUTH, json=body).json()
                 self.assertEqual((again["ok"], again.get("duplicate")), (True, True))
                 self.assertEqual(len(codex.asked), 1)
+                fresh = JarvisHubState(token=TEST_TOKEN, speech=speech, codex=codex, audio_cache_dir=cache)
+                with TestClient(create_app(fresh)) as restarted:
+                    self.assertTrue(restarted.post(url, headers=AUTH, json=body).json()["duplicate"])
+                    conflict = restarted.post(url, headers=AUTH, json=_upload("vhttp001")).json()
+                    self.assertEqual(conflict["error"], "TURN_ID_CONFLICT")
+                    self.assertEqual(len(codex.asked), 1)
 
     def test_phone_owned_turn_control_watchdog_and_hud_cursor_sync(self) -> None:
         import tempfile
@@ -1596,11 +1511,11 @@ class JarvisHubTests(unittest.TestCase):
                     ws.send_json(PHONE_DEVICE_STATE)
 
                     # 1. Watch double-pinch on a phone-owned turn: the phone holds the audio, so it is asked to finish it.
-                    ws.send_json({"type": "mic.local_start", "turnId": "vctl0001", "source": "phone", "handsFree": False, "autoEndpoint": False})
+                    ws.send_json({"type": "mic.local_start", "turnId": "vctl0001", "source": "glasses", "handsFree": False, "autoEndpoint": False})
                     self.assertIsNotNone(
                         log.wait_for(lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "starting" and m["state"]["turnId"] == "vctl0001")
                     )
-                    ws.send_json({"type": "mic.started", "turnId": "vctl0001", "source": "phone"})
+                    ws.send_json({"type": "mic.started", "turnId": "vctl0001", "source": "glasses"})
                     self.assertIsNotNone(
                         log.wait_for(lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "recording" and m["state"]["turnId"] == "vctl0001")
                     )
@@ -1611,13 +1526,13 @@ class JarvisHubTests(unittest.TestCase):
                     self.assertIsNotNone(_idle_sync(log, "vctl0001"))
 
                     # 2. A turn jarvisd starts hands the endpointing parameters to the phone and paints no listening prompt.
-                    ws.send_json({"type": "button.start", "source": "phone", "autoEndpoint": False})
+                    ws.send_json({"type": "button.start", "source": "glasses", "autoEndpoint": False})
                     mic_start = log.wait_for(lambda m: m["type"] == "mic.start")
                     self.assertIsNotNone(mic_start)
-                    self.assertEqual(mic_start["source"], "phone")
+                    self.assertEqual(mic_start["source"], "glasses")
                     self.assertFalse(mic_start["autoEndpoint"])
                     self.assertFalse(mic_start["handsFree"])
-                    ws.send_json({"type": "mic.started", "turnId": mic_start["turnId"], "source": "phone"})
+                    ws.send_json({"type": "mic.started", "turnId": mic_start["turnId"], "source": "glasses"})
                     self.assertIsNotNone(
                         log.wait_for(lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "recording" and m["state"]["turnId"] == mic_start["turnId"])
                     )
@@ -1629,7 +1544,7 @@ class JarvisHubTests(unittest.TestCase):
 
                     # 3. No PCM flows for a phone-owned turn, so a phone that stops reporting is timed out.
                     state.direct_turn_watchdog_sec = 0.2
-                    ws.send_json({"type": "mic.local_start", "turnId": "vwatch001", "source": "phone"})
+                    ws.send_json({"type": "mic.local_start", "turnId": "vwatch001", "source": "glasses"})
                     self.assertIsNotNone(
                         log.wait_for(lambda m: m["type"] == "state.sync" and m["state"]["phase"] == "starting" and m["state"]["turnId"] == "vwatch001")
                     )
@@ -1640,7 +1555,9 @@ class JarvisHubTests(unittest.TestCase):
                     # 4. The phone paginates the deck itself: its cursor is mirrored, page commands address that cursor.
                     deck_text = "\n".join(f"第{i}条：光波导镜片多页自动排版与语音同步翻页的验证文本。" for i in range(1, 10))
                     pages, _ = paginate_for_hud(deck_text)
-                    ws.send_json({"type": "chat.hud", "text": deck_text})
+                    async def present():
+                        await state.present_hud_document(deck_text, render=False)
+                    client.portal.call(present)
                     for _ in range(200):
                         if len(state.hud_pages) == len(pages):
                             break
@@ -1670,7 +1587,7 @@ class JarvisHubTests(unittest.TestCase):
                         {
                             "type": "mic.local_start",
                             "turnId": "vbarge001",
-                            "source": "phone",
+                            "source": "glasses",
                             "handsFree": True,
                             "autoEndpoint": True,
                             "barge": True,
@@ -1695,7 +1612,7 @@ class JarvisHubTests(unittest.TestCase):
                     self.assertFalse(state.phone_owns_tts())
                     self.assertFalse(state.phone_owns_voice_input())
 
-    def test_phone_edge_replays_bubbles_and_fast_replies_as_text_clauses(self) -> None:
+    def test_phone_edge_mcp_playback_and_timeout(self) -> None:
         import tempfile
 
         speech = FakeSpeechEngine()
@@ -1707,54 +1624,6 @@ class JarvisHubTests(unittest.TestCase):
                 with client.websocket_connect(BRIDGE_URL) as ws:
                     log = BridgeLog(ws)
                     ws.send_json(PHONE_DEVICE_STATE)
-
-                    # 1. Tapping a chat bubble: the phone synthesizes the whole sentence locally.
-                    replay = "已经保存到相册了，随时可以查看。"
-                    ws.send_json({"type": "chat.speak", "text": replay})
-                    tts_start = log.wait_for(lambda m: m["type"] == "tts.start")
-                    self.assertIsNotNone(tts_start)
-                    self.assertEqual((tts_start["mode"], tts_start["pushHud"]), ("phone", False))
-                    tts_end = log.wait_for(lambda m: m["type"] == "tts.end")
-                    self.assertIsNotNone(tts_end)
-                    _assert_clauses_cover_answer(self, log.of_type("tts.clause"), replay)
-                    self.assertEqual(state.phase, "speaking")
-                    ws.send_json({"type": "tts.done", "turnId": tts_start["turnId"], "playedMs": 2100})
-                    self.assertIsNotNone(_idle_sync(log, tts_start["turnId"]))
-
-                    # 2. A zero-LLM hardware answer takes the same text-only path.
-                    mark = log.mark()
-                    ws.send_json({"type": "chat.send", "text": "眼镜电量", "speak": True, "pushHud": False})
-                    summary = log.wait_for(lambda m: m["type"] == "turn.summary", after=mark, timeout=8)
-                    self.assertIsNotNone(summary)
-                    self.assertIn("百分之88", summary["answer"])
-                    fast_end = log.wait_for(lambda m: m["type"] == "tts.end", after=mark)
-                    self.assertIsNotNone(fast_end)
-                    _assert_clauses_cover_answer(self, log.of_type("tts.clause", after=mark), summary["answer"])
-                    self.assertEqual([m["mode"] for m in log.of_type("tts.start", after=mark)], ["phone"])
-                    ws.send_json({"type": "tts.done", "turnId": fast_end["turnId"], "playedMs": 1800})
-                    self.assertIsNotNone(_idle_sync(log, fast_end["turnId"], after=mark))
-
-                    # 3. HTTP POST /api/v1/chat/speak enters `speaking`, waits for `tts.done`, and resets to `idle` + sync.
-                    mark = log.mark()
-                    http_replay = "通过 HTTP 接口触发的气泡重播。"
-                    r_speak = client.post("/api/v1/chat/speak", headers=AUTH, json={"text": http_replay}).json()
-                    self.assertTrue(r_speak["ok"])
-                    http_start = log.wait_for(lambda m: m["type"] == "tts.start", after=mark)
-                    self.assertIsNotNone(http_start)
-                    self.assertTrue(http_start["turnId"].startswith("replay-"))
-                    self.assertIsNotNone(
-                        log.wait_for(
-                            lambda m: m["type"] == "state.sync"
-                            and m["state"]["phase"] == "speaking"
-                            and m["state"]["turnId"] == http_start["turnId"],
-                            after=mark,
-                        )
-                    )
-                    http_end = log.wait_for(lambda m: m["type"] == "tts.end" and m["turnId"] == http_start["turnId"], after=mark)
-                    self.assertIsNotNone(http_end)
-                    _assert_clauses_cover_answer(self, log.of_type("tts.clause", after=mark), http_replay)
-                    ws.send_json({"type": "tts.done", "turnId": http_start["turnId"], "playedMs": 900})
-                    self.assertIsNotNone(_idle_sync(log, http_start["turnId"], after=mark))
 
                     # 4. MCP `/internal/glasses/speak` enters `speaking`, streams phone clauses, and cleanly returns `idle` on `tts.done`.
                     mark = log.mark()
@@ -1794,7 +1663,9 @@ class JarvisHubTests(unittest.TestCase):
                     state.phone_tts_done_base_timeout_sec = 0.05
                     try:
                         mark = log.mark()
-                        ws.send_json({"type": "chat.speak", "text": "短句"})
+                        async def speak():
+                            state._track(state.speak_standalone("短句", turn_prefix="mcp"))
+                        client.portal.call(speak)
                         to_start = log.wait_for(lambda m: m["type"] == "tts.start", after=mark)
                         self.assertIsNotNone(to_start)
                         # No `tts.done` sent: bounded timeout (~0.05 + 2*0.30 = 0.65s) restores `idle` and syncs state.
@@ -2072,7 +1943,7 @@ class JarvisHubTests(unittest.TestCase):
             self.assertNotIn(repo, resolved.parents)
             self.assertEqual(resolved.name, "audio_cache")
         self.assertEqual(resolve_audio_cache_dir(Path(tempfile.gettempdir())), Path(tempfile.gettempdir()) / "audio_cache")
-        # An Application Support override that points into the checkout falls back to the system temp directory.
+        # An Application Support override that points into the checkout falls back to the private user cache.
         inside = resolve_audio_cache_dir(repo / "tmp_app_support")
         self.assertNotIn(repo, Path(inside).resolve().parents)
         self.assertNotEqual(Path(inside).resolve(), repo)
@@ -2174,7 +2045,8 @@ class JarvisHubTests(unittest.TestCase):
                             break
                         time.sleep(0.01)
                     mark = log.mark()
-                    client.post("/api/v1/chat/send", headers=AUTH, json={"text": "查查北京今晚活动", "speak": True, "pushHud": False})
+                    state.turn_id = "legacy"
+                    client.portal.call(state._dispatch_finalized_transcript, "legacy", "查查北京今晚活动", time.monotonic(), 0)
                     deadline = time.time() + 0.22
                     while time.time() < deadline and not speech.synthesized:
                         time.sleep(0.01)
@@ -2229,6 +2101,445 @@ class JarvisHubTests(unittest.TestCase):
         self.assertEqual(ans, "我查查今晚北京还有哪些活动\n\n今晚有三场演出。")
         self.assertEqual("".join(seen_deltas), ans)
         self.assertEqual(seen_activities, ["正在检索网页"])
+
+
+    def test_continuous_full_duplex_followup_coordination_phone_and_legacy(self) -> None:
+        import tempfile
+
+        # 1. Phone bridge reporting `continuousFollowUp = True`: jarvisd emits ZERO competing `mic.start` on `tts.done`
+        # (even when the answer ends with `？`), and seamlessly accepts `mic.local_start(followUp=True)` -> `mic.audio`
+        # as well as `mic.cancelled(reason="no_speech")` returning to `idle`.
+        speech = FakeSpeechEngine()
+        codex = VoiceCaptureCodex(reply="已经查好了，今晚三里屯有一场爵士演出，要去看看吗？", split_at="，")
+        with tempfile.TemporaryDirectory() as td:
+            state = JarvisHubState(token=TEST_TOKEN, speech=speech, codex=codex, audio_cache_dir=Path(td))
+            app = create_app(state)
+            with TestClient(app) as client:
+                with client.websocket_connect(BRIDGE_URL) as ws:
+                    log = BridgeLog(ws)
+                    ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": True})
+                    st = client.get("/api/v1/status", headers=AUTH).json()
+                    self.assertIs(st["device"]["continuousFollowUp"], True)
+
+                    ws.send_json(_upload("vcfu0001", format="m4a", durationMs=2200, handsFree=True, pushHud=True, audioBase64=_m4a_b64()))
+                    tts_end_1 = log.wait_for(lambda m: m["type"] == "tts.end" and m["turnId"] == "vcfu0001")
+                    self.assertIsNotNone(tts_end_1)
+                    self.assertEqual(state.awaiting_followup_for_turn, "")
+
+                    # Phone finishes playback and immediately opens its own 0ms local 8s follow-up window back-to-back.
+                    ws.send_json({"type": "tts.done", "turnId": "vcfu0001", "playedMs": 3100})
+                    ws.send_json(
+                        {
+                            "type": "mic.local_start",
+                            "turnId": "vcfu0002",
+                            "source": "glasses",
+                            "handsFree": True,
+                            "autoEndpoint": True,
+                            "followUp": True,
+                        }
+                    )
+                    self.assertIsNotNone(
+                        log.wait_for(
+                            lambda m: m["type"] == "state.sync"
+                            and m["state"]["phase"] == "starting"
+                            and m["state"]["turnId"] == "vcfu0002"
+                        )
+                    )
+                    self.assertEqual(state.turn_no_speech_timeout, 8.0)
+                    self.assertTrue(state.turn_follow_up)
+                    # jarvisd must NOT have emitted any server `mic.start` or spurious `tts.interrupt`.
+                    self.assertEqual(log.of_type("mic.start"), [])
+                    self.assertEqual(log.of_type("tts.interrupt"), [])
+
+                    ws.send_json({"type": "mic.started", "turnId": "vcfu0002", "source": "glasses"})
+                    self.assertIsNotNone(
+                        log.wait_for(
+                            lambda m: m["type"] == "state.sync"
+                            and m["state"]["phase"] == "recording"
+                            and m["state"]["turnId"] == "vcfu0002"
+                        )
+                    )
+                    codex.reply = "好的，门票信息已经发到你手机上了。"
+                    codex.split_at = "，"
+                    ws.send_json(_upload("vcfu0002", format="m4a", durationMs=1800, handsFree=True, pushHud=True, audioBase64=_m4a_b64()))
+                    tts_end_2 = log.wait_for(lambda m: m["type"] == "tts.end" and m["turnId"] == "vcfu0002")
+                    self.assertIsNotNone(tts_end_2)
+                    ws.send_json({"type": "tts.done", "turnId": "vcfu0002", "playedMs": 2400})
+                    self.assertIsNotNone(_idle_sync(log, "vcfu0002"))
+                    self.assertEqual(log.of_type("mic.start"), [])
+
+                    # Next 8s follow-up window hears no speech -> phone sends `mic.cancelled(reason="no_speech")` -> clean `idle`.
+                    mark = log.mark()
+                    ws.send_json(
+                        {
+                            "type": "mic.local_start",
+                            "turnId": "vcfu0003",
+                            "source": "glasses",
+                            "handsFree": True,
+                            "autoEndpoint": True,
+                            "followUp": True,
+                        }
+                    )
+                    ws.send_json({"type": "mic.started", "turnId": "vcfu0003", "source": "glasses"})
+                    self.assertIsNotNone(
+                        log.wait_for(
+                            lambda m: m["type"] == "state.sync"
+                            and m["state"]["phase"] == "recording"
+                            and m["state"]["turnId"] == "vcfu0003",
+                            after=mark,
+                        )
+                    )
+                    ws.send_json({"type": "mic.cancelled", "turnId": "vcfu0003", "reason": "no_speech"})
+                    self.assertIsNotNone(_idle_sync(log, "vcfu0003", after=mark))
+                    self.assertEqual(log.of_type("mic.start"), [])
+                    self.assertEqual(log.of_type("hud.show"), [])
+                    self.assertEqual(log.binary_frames, 0)
+                    self.assertEqual(len(codex.asked_audio), 2)
+
+        # 2. Legacy bridge (`speaker_task` binary TTS path, `continuousFollowUp` unset / not False): even when the
+        # hands-free answer ends with a declarative period `。`, `tts.done` opens an 8.0s follow-up `mic.start`.
+        legacy_speech = FakeSpeechEngine()
+        legacy_codex = FakeCodexHub()  # returns "前端会话的单测已经全部通过。没有发现报错。" (ends with `。`)
+        legacy_state = JarvisHubState(token=TEST_TOKEN, speech=legacy_speech, codex=legacy_codex)
+        legacy_app = create_app(legacy_state)
+        with TestClient(legacy_app) as client:
+            with client.websocket_connect(BRIDGE_URL) as ws:
+                legacy_speech.final_text = "嘿贾维斯，检查一下单测状态"
+                ws.receive_json()  # bridge.welcome
+                ws.send_json({"type": "device.state", "glassesConnected": True, "customWakePhrase": "Hey Jarvis"})
+                ws.send_json({"type": "wake.start", "interactionId": "wake-decl-01", "customWakePhrase": "Hey Jarvis"})
+                ws.send_bytes((np.ones(4800, dtype="<i2") * 1200).tobytes())
+                ws.send_json(
+                    {"type": "wake.stream_end", "interactionId": "wake-decl-01", "wakeWord": "Hey Jarvis", "wakeWordOnly": False}
+                )
+                tts_tid = ""
+                for _ in range(35):
+                    raw = ws.receive()
+                    if raw.get("bytes"):
+                        continue
+                    msg = json.loads(raw["text"])
+                    if msg["type"] == "tts.start":
+                        tts_tid = msg["turnId"]
+                    if msg["type"] == "state.sync" and msg["state"]["phase"] == "idle" and tts_tid:
+                        break
+                self.assertTrue(bool(tts_tid))
+                self.assertEqual(legacy_state.awaiting_followup_for_turn, tts_tid)
+
+                ws.send_json({"type": "tts.done", "turnId": tts_tid, "playedMs": 1900})
+                followup_cmd = None
+                for _ in range(15):
+                    raw = ws.receive()
+                    if raw.get("bytes"):
+                        continue
+                    msg = json.loads(raw["text"])
+                    if msg["type"] == "mic.start":
+                        followup_cmd = msg
+                        break
+                self.assertIsNotNone(followup_cmd)
+                assert followup_cmd is not None
+                self.assertEqual(followup_cmd.get("earcon"), "followup")
+                self.assertEqual(followup_cmd.get("noSpeechTimeoutSec"), 8.0)
+                self.assertEqual(legacy_state.turn_no_speech_timeout, 8.0)
+                ws.send_json({"type": "mic.started", "turnId": followup_cmd["turnId"], "source": "glasses"})
+
+
+    def test_tailscale_intranet_token_free_auth_and_csrf_origin_guard(self) -> None:
+        from starlette.websockets import WebSocketDisconnect
+        from unittest.mock import patch
+
+        # 1. Tailscale IPv4 CGNAT (100.64.0.0/10), IPv4-mapped IPv6, and Tailscale ULA IPv6 (fd7a:115c:a1e0::/48) checks
+        self.assertTrue(is_tailscale_ip("100.64.0.0"))
+        self.assertTrue(is_tailscale_ip("100.106.230.36"))
+        self.assertTrue(is_tailscale_ip("100.127.255.255"))
+        self.assertTrue(is_tailscale_ip("::ffff:100.106.230.36"))
+        self.assertTrue(is_tailscale_ip("fd7a:115c:a1e0::1234%utun4"))
+        self.assertFalse(is_tailscale_ip("100.63.255.255"))
+        self.assertFalse(is_tailscale_ip("100.128.0.0"))
+        self.assertFalse(is_tailscale_ip("192.168.32.88"))
+        self.assertFalse(is_tailscale_ip("127.0.0.1"))
+        self.assertFalse(is_tailscale_ip("fe80::1"))
+        self.assertFalse(is_tailscale_ip(""))
+
+        parsed_peers = _parse_tailscale_status_ips(
+            json.dumps(
+                {
+                    "BackendState": "Running",
+                    "Self": {"TailscaleIPs": ["100.108.131.12", "fd7a:115c:a1e0::12"]},
+                    "Peer": {"nodekey:phone": {"TailscaleIPs": ["100.106.230.36", "fd7a:115c:a1e0::36"]}},
+                }
+            )
+        )
+        self.assertEqual(parsed_peers, frozenset({"100.108.131.12", "100.106.230.36", "fd7a:115c:a1e0::12", "fd7a:115c:a1e0::36"}))
+        self.assertEqual(_parse_tailscale_status_ips(json.dumps({"BackendState": "Stopped"})), frozenset())
+
+        state = JarvisHubState(
+            token=TEST_TOKEN,
+            speech=FakeSpeechEngine(),
+            codex=FakeCodexHub(),
+            trusted_tailnet_ips={"100.106.230.36", "fd7a:115c:a1e0::36"},
+        )
+        app = create_app(state)
+
+        # 2. Verified Tailnet peer (`100.106.230.36`) succeeds with NO token and even with a stale/wrong token
+        # when no browser `Origin` header is present (both check_request_auth, HTTP, and /ws/bridge).
+        self.assertTrue(state.check_request_auth(client_host="100.106.230.36"))
+        self.assertTrue(state.check_request_auth(client_host="::ffff:100.106.230.36", auth_header="Bearer stale-other-mac-token"))
+        self.assertTrue(state.check_request_auth(client_host="fd7a:115c:a1e0::36%utun2", query_token="wrong-query-token"))
+
+        with TestClient(app, client=("100.106.230.36", 51234)) as ts_client:
+            self.assertEqual(ts_client.get("/api/v1/status").status_code, 200)
+            self.assertEqual(
+                ts_client.get("/api/v1/status", headers={"Authorization": "Bearer stale-token-from-laptop"}).status_code,
+                200,
+            )
+            with ts_client.websocket_connect("/ws/bridge") as ws:
+                self.assertEqual(ws.receive_json()["type"], "bridge.welcome")
+            with ts_client.websocket_connect("/ws/bridge?token=stale-token-from-laptop") as ws:
+                self.assertEqual(ws.receive_json()["type"], "bridge.welcome")
+
+            # 3. Browser CSRF / CSWSH guard: any non-empty `Origin` header from a Tailnet IP without valid token is rejected!
+            self.assertFalse(state.check_request_auth(client_host="100.106.230.36", origin_header="https://evil.example"))
+            self.assertFalse(
+                state.check_request_auth(
+                    client_host="100.106.230.36",
+                    auth_header="Bearer stale-token",
+                    origin_header="null",
+                )
+            )
+            self.assertEqual(
+                ts_client.get("/api/v1/status", headers={"Origin": "https://evil.example"}).status_code,
+                401,
+            )
+            self.assertEqual(
+                ts_client.get(
+                    "/api/v1/status",
+                    headers={"Authorization": "Bearer wrong", "Origin": "https://evil.example"},
+                ).status_code,
+                401,
+            )
+            with self.assertRaises(WebSocketDisconnect) as ws_csrf:
+                with ts_client.websocket_connect("/ws/bridge", headers={"Origin": "https://evil.example"}):
+                    pass
+            self.assertEqual(ws_csrf.exception.code, 4401)
+
+            # Internal MCP endpoints remain strictly bound to 127.0.0.1 / ::1 + valid Bearer token
+            self.assertEqual(ts_client.post("/internal/glasses/hud", json={"close": True}).status_code, 403)
+
+        # 4. Non-Tailnet LAN IP (`192.168.32.88`) and unlisted CGNAT IP (`100.99.88.77`) without valid token are rejected!
+        self.assertFalse(state.check_request_auth(client_host="192.168.32.88"))
+        self.assertFalse(state.check_request_auth(client_host="100.99.88.77"))
+        with TestClient(app, client=("192.168.32.88", 52345)) as lan_client:
+            self.assertEqual(lan_client.get("/api/v1/status").status_code, 401)
+            self.assertEqual(
+                lan_client.get("/api/v1/status", headers={"Authorization": "Bearer wrong-token"}).status_code,
+                401,
+            )
+            with self.assertRaises(WebSocketDisconnect) as ws_lan:
+                with lan_client.websocket_connect("/ws/bridge"):
+                    pass
+            self.assertEqual(ws_lan.exception.code, 4401)
+
+            # 5. Valid Bearer token always succeeds regardless of client IP or browser Origin header.
+            self.assertEqual(
+                lan_client.get(
+                    "/api/v1/status",
+                    headers={**AUTH, "Origin": "https://local-dashboard.example"},
+                ).status_code,
+                200,
+            )
+
+        # A local tunnel is insufficient when peer verification fails. Token-based access still works.
+        auto_state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        with patch("jarvisd._TAILNET_PEER_CACHE", None), patch("jarvisd._find_tailscale_cli", return_value=""), patch(
+            "jarvisd.detect_mac_endpoints", return_value={"macTailscaleIp": "100.108.131.12"}
+        ):
+            self.assertFalse(auto_state.check_request_auth(client_host="100.106.230.36"))
+            self.assertTrue(auto_state.check_request_auth(client_host="100.106.230.36", auth_header=AUTH["Authorization"]))
+            self.assertFalse(auto_state.check_request_auth(client_host="100.106.230.36", origin_header="https://evil.example"))
+            self.assertFalse(auto_state.check_request_auth(client_host="192.168.32.88"))
+
+
+    def test_stopping_output_during_generation_preserves_work_and_archive(self) -> None:
+        import asyncio
+        import tempfile
+        from unittest.mock import AsyncMock
+
+        async def exercise(reason: str, cache: Path):
+            entered, release = asyncio.Event(), asyncio.Event()
+            codex = VoiceCaptureCodex()
+            codex.interrupt_master = AsyncMock()
+            state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=codex, audio_cache_dir=cache)
+            state.device.update(PHONE_DEVICE_STATE)
+            state.bridge_ws = AsyncMock()
+            sent = []
+
+            async def send(kind, **kwargs):
+                sent.append((kind, kwargs))
+                return True
+
+            async def ask(text, *, on_delta, **kwargs):
+                await on_delta("这是第一句，已经开始播放了。" * 4)
+                entered.set()
+                await release.wait()
+                await on_delta("不应该朗读这一句。")
+                return "完整回答留在历史中。"
+
+            state.send_json = send
+            codex.ask_master = ask
+            await state.submit_audio_utterance(_wav_b64(), fmt="wav", turn_id=reason, push_hud=True)
+            task = state.active_turn_task
+            await asyncio.wait_for(entered.wait(), 2)
+            self.assertTrue(any(name == "tts.start" for name, _ in sent))
+            if reason == "barge":
+                await state.register_local_voice_turn("next", barge=True)
+                self.assertEqual(state.phase, "recording")
+                state._release_direct_turn_watchdog()
+            else:
+                await state.stop_presentation(reason, notify=False)
+            boundary = len(sent)
+            release.set()
+            await asyncio.wait_for(task, 2)
+            codex.interrupt_master.assert_not_awaited()
+            self.assertEqual([name for name, _ in sent[boundary:]], ["history.updated"])
+            self.assertEqual(next(cache.glob("*.answer.txt")).read_text(), "完整回答留在历史中。")
+            if reason == "barge":
+                self.assertEqual((state.turn_id, state.phase), ("next", "recording"))
+            state.tts_executor.shutdown(wait=False)
+
+        for reason in ("manual", "barge"):
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as td:
+                asyncio.run(exercise(reason, Path(td)))
+
+    def test_off_head_closes_recorder_and_blocks_late_mic_and_speech(self) -> None:
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=VoiceCaptureCodex())
+        with TestClient(create_app(state)) as client, client.websocket_connect(BRIDGE_URL) as ws:
+            ws.receive_json()
+            ws.send_json(PHONE_DEVICE_STATE)
+            ws.send_json({"type": "mic.local_start", "turnId": "wearing"})
+            self.assertEqual(ws.receive_json()["state"]["phase"], "starting")
+            ws.send_json({"type": "device.state", "hinge": "CLOSED"})
+            ws.send_json({"type": "mic.started", "turnId": "wearing"})
+            ws.send_json({"type": "mic.local_start", "turnId": "late"})
+            self.assertEqual(ws.receive_json()["type"], "mic.rejected")
+            self.assertEqual(state.phase, "idle")
+            self.assertIsNone(state.direct_turn_watchdog)
+            res = client.post("/internal/glasses/speak", headers=AUTH, json={"text": "test"})
+            self.assertEqual(res.status_code, 503)
+
+    def test_doff_then_redon_and_late_stop_do_not_reopen_or_cancel_other_turns(self) -> None:
+        from unittest.mock import AsyncMock
+        codex = VoiceCaptureCodex()
+        codex.interrupt_master = AsyncMock()
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=codex)
+        with TestClient(create_app(state)) as client, client.websocket_connect(BRIDGE_URL) as ws:
+            ws.receive_json()
+            ws.send_json(PHONE_DEVICE_STATE)
+            ws.send_json({"type": "ping"})
+            self.assertEqual(ws.receive_json()["type"], "pong")
+            state.phase, state.turn_id = "speaking", "original"
+            ws.send_json({"type": "device.state", "mount": "DOFF"})
+            msg = ws.receive_json()
+            self.assertEqual((msg["type"], msg["turnId"]), ("tts.interrupt", "original"))
+            ws.send_json({"type": "device.state", "mount": "DON"})
+            ws.send_json({"type": "ping"})
+            self.assertEqual(ws.receive_json()["type"], "pong")
+            self.assertEqual(state.phase, "idle")
+            state.phase, state.turn_id = "thinking", "other"
+            ws.send_json({"type": "presentation.stop", "turnId": "original"})
+            ws.send_json({"type": "ping"})
+            self.assertEqual(ws.receive_json()["type"], "pong")
+            self.assertEqual((state.phase, state.turn_id), ("thinking", "other"))
+        codex.interrupt_master.assert_not_awaited()
+
+    def test_listening_is_requested_by_codex_and_scoped_to_the_voice_turn(self) -> None:
+        import asyncio
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            codex = VoiceCaptureCodex()
+            state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=codex, audio_cache_dir=Path(td))
+            done = threading.Event()
+
+            async def ask(text, **kwargs):
+                codex.asked.append(text)
+                for _ in range(200):
+                    if done.is_set():
+                        return ""
+                    await asyncio.sleep(0.01)
+                raise TimeoutError()
+
+            codex.ask_master = ask
+            with TestClient(create_app(state)) as client, client.websocket_connect(BRIDGE_URL) as ws:
+                log = BridgeLog(ws)
+                ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": True})
+                path = "/internal/glasses/listen"
+                self.assertFalse(client.post(path, headers=AUTH, json={}).json()["ok"])
+                ws.send_json(_upload("wait", barge=True, playedChar=42))
+                self.assertIsNotNone(log.wait_for(lambda m: m["type"] == "chat.turn_started"))
+                self.assertTrue(client.post(path, headers=AUTH, json={}).json()["scheduled"])
+                done.set()
+                summary = log.wait_for(lambda m: m["type"] == "turn.summary")
+                self.assertTrue(summary["listenAfter"])
+                self.assertEqual(summary["answer"], "")
+                self.assertIn("插话", codex.asked[0])
+                self.assertIn("42", codex.asked[0])
+                self.assertEqual(strip_system_context_notes(codex.asked[0]), ("", True))
+                self.assertFalse(log.of_type("tts.start"))
+                self.assertIsNotNone(_idle_sync(log, "wait"))
+                self.assertFalse(client.post(path, headers=AUTH, json={}).json()["ok"])
+
+    def test_transcript_is_nonblocking_and_resolves_only_the_original_recording(self) -> None:
+        import asyncio
+        import tempfile
+        from unittest.mock import patch
+
+        async def check(cache):
+            codex = VoiceCaptureCodex()
+            speech = FakeSpeechEngine()
+            speech.offline = object()
+            state = JarvisHubState(token=TEST_TOKEN, speech=speech, codex=codex, audio_cache_dir=cache)
+            gate = threading.Event()
+
+            def delayed(path, recognize):
+                gate.wait(2)
+                state.archive.write_text(path, "transcript", "原话")
+                return "原话"
+
+            with patch.object(state.archive, "transcribe", side_effect=delayed):
+                await state.submit_audio_utterance(_wav_b64(), fmt="wav", turn_id="first", speak=False)
+                await asyncio.wait_for(state.active_turn_task, 1)
+                path = Path(codex.asked_audio[0])
+                self.assertEqual(path.read_bytes(), base64.b64decode(_wav_b64()))
+                row = {"audioName": path.name, "question": VOICE_TURN_LABEL}
+                state.archive.enrich(row)
+                self.assertEqual(row["question"], VOICE_TURN_LABEL)
+                self.assertEqual(row["bridgeTurnId"], "first")
+                gate.set()
+                await asyncio.gather(*state._background)
+                state.archive.enrich(row)
+                self.assertEqual(row["question"], "原话")
+                missing = {"audioName": "utt_other.wav", "question": VOICE_TURN_LABEL}
+                state.archive.enrich(missing)
+                self.assertEqual(missing, {"question": VOICE_TURN_LABEL})
+            state.tts_executor.shutdown(wait=False)
+
+        with tempfile.TemporaryDirectory() as td:
+            asyncio.run(check(Path(td)))
+
+    def test_unavailable_bound_conversation_does_not_fork(self) -> None:
+        import asyncio
+        import tempfile
+        from unittest.mock import AsyncMock
+        from codex_hub import CodexHub, CodexRpcError
+
+        with tempfile.TemporaryDirectory() as td:
+            hub = CodexHub(state_file=Path(td) / "master.json")
+            hub.master_thread_id = "bound"
+            hub.conn = AsyncMock()
+            hub.conn.call.side_effect = CodexRpcError(-1, "unavailable")
+            with self.assertRaises(CodexRpcError):
+                asyncio.run(hub.ensure_master_thread())
+            hub.conn.call.assert_awaited_once_with("thread/read", {"threadId": "bound", "includeTurns": False})
+            self.assertEqual(hub.master_thread_id, "bound")
 
 
 if __name__ == "__main__":

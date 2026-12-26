@@ -21,11 +21,11 @@
 
 - 手机自绘的回答使用 `JarvisBridge.kt` 的 `paginateLocalHudWithOffsets`。Mac 生成文稿使用 `speech_engine.paginate_for_hud`。两者都需遵守每行最多 30 半角视觉列、单页至多 7 行的约束。每行约 15 个汉字。多页时留一行页眉与六行正文。长回答按朗读进度自动跟页，手动翻页后停止跟随，不能截成固定几行。避免标点落到行首时仍须遵守行宽。
 - 手机按原文偏移和播放头位置估计当前页，并以 `hud.local_page` 同步页码。行内格式会清理，围栏代码可替换为「代码详见电脑」，因此不应把当前输出称作逐字全文显示。验证时对照完整回答检查中英文、标点、跨页数字和末页。
-- 现有翻页入口包括手机翻页条、虚拟手势及 `glasses_hud_page`。旧桥按发送的音频字节估算时间轴，有转写文本时才可走关键词翻页。直通语音交给 Codex 处理。
+- 现有翻页入口包括手机翻页条、虚拟手势及 `glasses_hud_page`。旧桥按发送的音频字节估算时间轴。直通语音交给 Codex 处理。
 
 ### 手动阅读
 
-[JarvisBridge.requestHudPage](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 在本地翻页时设置 `localHudManualOverride`，使 `startHudFollower` 跳过自动跟页。它没有同时停止正在播放的音频。翻页后还要检查 `renderLocalHudDocument` 和 `drainAndFinish` 的后续刷新。
+[JarvisBridge.requestHudPage](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 通过 `beginManualReading` 停止本轮播报和自动跟页，取消待开始的追问，保留所选文稿。`presentation.stop` 按轮次通知 Mac 停止输出，主对话仍可完成并留档。迟到的分句和刷新不得恢复已停止的呈现。
 
 按场景 03，在回答仍有分句到达时手动翻回前页。核对声音立即停止、所选页面保持、后续分句与追问提示不抢占页面、完整回答仍留档。翻页不应触发继续播报按钮或代替用户取消任务。区别于[说话打断](03-voice-wake-and-audio.md)，翻页本身没有新的语音输入。
 
@@ -43,7 +43,7 @@
 
 ## 3. 虚拟手环（`VirtualBand` · `svc52822`）
 
-[VirtualBand.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/VirtualBand.kt) 在手机上实现手环通信与手势注入，手环租约由 [DeviceLease.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/DeviceLease.kt) 应答。虚拟手环复用设备手环接口，用于 Codex 控制眼镜及手机调试。[现有设置页](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/BandPart.kt)仍有手环入口。产品不依赖实体 Neural Band。
+[VirtualBand.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/VirtualBand.kt) 在手机上实现手环通信与手势注入，手环租约由 [DeviceLease.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/DeviceLease.kt) 应答。虚拟手环复用设备手环接口，供 Codex 控制眼镜和[手机调试](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/BandPart.kt)。日常使用不依赖实体手环。
 
 ### 3.1 子流 1 的建立顺序与约束
 

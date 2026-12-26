@@ -61,6 +61,10 @@ private val PROTECTED = setOf("sg_disable_thermal_shutdown")
 /** Jarvis will not write [key]. */
 fun isProtected(key: String): Boolean = key in PROTECTED
 
+/** Disabling the shared hardware gate would also disable custom wake phrases. */
+internal fun canWriteSetting(key: String, value: String): Boolean =
+    key !in PROTECTED && (key != "wakeword_enabled" || value == "true")
+
 data class SettingsState(
     // Key to raw text, for every setting someone has set. Anything else is at its default.
     val stored: Map<String, String> = emptyMap(),
@@ -198,7 +202,7 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
     /** Write [value] as text: "true"/"false", a number, or a string. False when it cannot be sent. */
     fun write(key: String, value: String): Boolean {
         val info = catalogue[key] ?: return false
-        if (!info.writable) return false
+        if (!info.writable || !canWriteSetting(key, value)) return false
         if (info.viaDrive) return writeDrive(key, value)
         val payload = encodeWrite(info, value) ?: return false
         if (connection.state.value.link != LinkState.READY) return false
@@ -229,14 +233,14 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
      * namespace is not known.
      */
     fun writeDrive(key: String, value: String, namespaceName: String? = null): Boolean {
-        if (key in PROTECTED) return false
+        if (!canWriteSetting(key, value)) return false
         val base = namespaceName ?: catalogue[key]?.driveNamespace ?: return false
         val uuid = connection.state.value.info?.deviceUuid.orEmpty()
         if (connection.state.value.link != LinkState.READY || _state.value.unserved) return false
         val namespace = if (base in SCOPED_NAMESPACES && uuid.isNotEmpty()) "$uuid@$base" else base
         writtenAt[key] = System.currentTimeMillis()
         _state.update { it.copy(pending = it.pending + (key to value), kept = it.kept - key, quiet = it.quiet - key) }
-        say("Writing $key = ${shown(key, value)} into $namespace")
+        say("Writing $key = ${shown(key, value)} into $base")
         scope.launch {
             reads.withLock { readNow(full = false, push = mapOf(namespace to listOf(PushObject(key, TYPE_KV, value.toByteArray())))) }
             delay(1_000)
@@ -255,7 +259,7 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
         namespaceName: String? = null,
         timeoutMs: Long = 3_500L,
     ): Boolean {
-        if (key in PROTECTED) return false
+        if (!canWriteSetting(key, value)) return false
         val base = namespaceName ?: catalogue[key]?.driveNamespace ?: return false
         val uuid = connection.state.value.info?.deviceUuid.orEmpty()
         if (connection.state.value.link != LinkState.READY || _state.value.unserved) return false
@@ -290,6 +294,7 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
      * another replica would; for namespaces beyond the settings ones (contacts). Null when the glasses do not answer.
      */
     suspend fun readNamespace(namespace: String, objects: List<PushObject> = emptyList()): List<DriveObject>? = reads.withLock {
+        if (objects.any { it.uri in PROTECTED || it.uri == "wakeword_enabled" }) return null
         if (connection.state.value.link != LinkState.READY || _state.value.unserved) return null
         val id = UUID.randomUUID().toString()
         val s = Sync(ConcurrentHashMap(mapOf(id to namespace)), push = mapOf(namespace to objects))

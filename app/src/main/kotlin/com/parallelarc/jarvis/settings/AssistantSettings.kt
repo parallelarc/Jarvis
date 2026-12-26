@@ -568,10 +568,9 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
         }
         }
         item(key = "glasses") {
-            val hiddenKeys = if (jarvisCfg.enabled && jarvisCfg.disableNativeHeyMeta) {
-                setOf("wakeword_enabled", "wakeword_sound_enabled")
-            } else {
-                emptySet()
+            val hiddenKeys = buildSet {
+                add("wakeword_enabled")
+                if (jarvisCfg.enabled && jarvisCfg.disableNativeHeyMeta) add("wakeword_sound_enabled")
             }
             Column {
                 SectionLabel(stringResource(R.string.section_on_glasses))

@@ -18,11 +18,12 @@ import sys
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 FORBIDDEN_PATH_PATTERNS = [
-    (re.compile(r"^secrets/"), "严禁提交 secrets/ 目录下的任何本机鉴权文件"),
+    (re.compile(r"(^|/)build/|\.(onnx|safetensors|gguf)$", re.I), "严禁提交构建产物或模型权重"),
+    (re.compile(r"(^|/)secrets/"), "严禁提交 secrets/ 目录下的任何本机鉴权文件"),
     (re.compile(r"(^|/)local\.properties$"), "严禁提交 local.properties 本机配置文件"),
-    (re.compile(r"\.(p12|pfx|jks|keystore|pass|pem|key)$", re.I), "严禁提交签名证书、私钥或密码文件"),
+    (re.compile(r"\.(p12|pfx|jks|keystore|pass|pem|key|token)$", re.I), "严禁提交签名证书、私钥或密码文件"),
     (re.compile(r"\.(apk|aab)$", re.I), "严禁提交编译产物 APK / AAB"),
-    (re.compile(r"\.(wav|pcm|heic)$", re.I), "严禁提交原始录音或实拍原图文件"),
+    (re.compile(r"\.(wav|pcm|m4a|heic|heif|jpe?g|mov|mp4)$", re.I), "严禁提交原始录音或实拍原图文件"),
     (re.compile(r"(^|/)\.DS_Store$"), "严禁提交 macOS .DS_Store 文件"),
     (re.compile(r"(^|/)__pycache__/|\.pyc$"), "严禁提交 Python 字节码缓存"),
 ]
@@ -66,12 +67,12 @@ def main() -> int:
 
     # 2. Check staged file paths
     proc = subprocess.run(
-        ["git", "-C", str(REPO_ROOT), "diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+        ["git", "-C", str(REPO_ROOT), "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"],
         capture_output=True,
         text=True,
         check=False,
     )
-    staged_files = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    staged_files = [name for name in proc.stdout.split("\0") if name]
     for rel in staged_files:
         for pat, reason in FORBIDDEN_PATH_PATTERNS:
             if pat.search(rel):

@@ -543,7 +543,7 @@
     <string name="topic_live">Вид с камеры</string>
     <string name="topic_privacy">Конфиденциальность</string>
     <string name="topic_phone">Доступ к телефону</string>
-    <string name="topic_band">Neural Band</string>
+    <string name="topic_band">Отладка виртуального браслета</string>
     <string name="band_battery">Заряд</string>
 
     <string name="section_on_glasses">На очках</string>

@@ -138,6 +138,7 @@ internal class PhoneAudioTurnRecorder(
 }
 
 internal const val DEFAULT_NO_SPEECH_TIMEOUT_SEC = 7.5
+internal const val FOLLOW_UP_NO_SPEECH_TIMEOUT_SEC = 8.0
 
 internal data class EncodedVoiceAudio(
     val bytes: ByteArray,

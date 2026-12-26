@@ -26,10 +26,12 @@ Android 使用 JDK 21、Android SDK 和仓库的 Gradle Wrapper。以下为本�
 
 ```sh
 export JAVA_HOME="$HOME/Library/Caches/jarvis-build/jdk21/Contents/Home"
-./gradlew :core:assistant:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+./gradlew :core:assistant:testDebugUnitTest :core:settings:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
 ```
 
-[语音合成测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/PhoneNeuralTtsTest.kt)包含在线服务连通性检查，使用内存回调，不向设备外放。报告时区分网络依赖、模拟验证与佩戴实测。
+Android 构建无需下载或打包语音模型。真机播报依赖手机已安装的小爱语音引擎及离线中文音色，服务与音色要求见[合成、播放与翻页](docs/sdk/03-voice-wake-and-audio.md#合成播放与翻页)。
+
+[小爱合成测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/XiaoAiTtsTest.kt)覆盖服务和音色筛选、音频完整性。真机验证时，先用固定合成文本静默核对分句首尾，再由佩戴者主动试听和验证插话。旧的[语音合成测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/PhoneNeuralTtsTest.kt)包含在线服务连通性检查，不能证明小爱或眼镜的实测表现。
 
 Mac 服务测试在独立进程中运行。常驻服务加载新代码的方法见[服务手册](server/jarvis/README.md)。
 

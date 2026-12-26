@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -93,24 +94,15 @@ import com.parallelarc.jarvis.EventLogKey
 import com.parallelarc.jarvis.FlagsKey
 import com.parallelarc.jarvis.AccountsKey
 import com.parallelarc.jarvis.GlassesKey
-import com.parallelarc.jarvis.IntegrationsKey
 import com.parallelarc.jarvis.WifiNetworksKey
 import com.parallelarc.jarvis.LanguageKey
 import com.parallelarc.jarvis.LiveSettingsKey
-import com.parallelarc.jarvis.MediaKey
 import com.parallelarc.jarvis.OnboardingKey
-import com.parallelarc.jarvis.MemoriesKey
 import com.parallelarc.jarvis.NotifyAppsKey
 import com.parallelarc.jarvis.PhoneAccessKey
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.SettingsGroupKey
 import com.parallelarc.jarvis.TopicKey
-import com.parallelarc.jarvis.WakeWordKey
-import com.parallelarc.jarvis.band.BandLink
-import com.parallelarc.jarvis.band.BandPair
-import com.parallelarc.jarvis.band.BandPeers
-import com.parallelarc.jarvis.band.BandSetup
-import com.parallelarc.jarvis.band.Bands
 import com.parallelarc.jarvis.connection.GLASSES_CAMERA_KEYS
 import com.parallelarc.jarvis.connection.WebApps
 import com.parallelarc.jarvis.core.assistant.AssistantConfig
@@ -123,7 +115,6 @@ import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.core.media.Albums
 import com.parallelarc.jarvis.core.media.LiveSettingsStore
 import com.parallelarc.jarvis.core.media.MediaImport
-import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.core.settings.Control
 import com.parallelarc.jarvis.core.settings.GlassesSettings
 import com.parallelarc.jarvis.core.settings.SettingsState
@@ -138,10 +129,8 @@ import com.parallelarc.jarvis.gallery.placesAllowed
 import com.parallelarc.jarvis.gallery.title
 import com.parallelarc.jarvis.home.LastSeen
 import com.parallelarc.jarvis.home.StatusPill
-import com.parallelarc.jarvis.home.ownerFirstName
 import com.parallelarc.jarvis.jarvis.JARVIS_BOTTOM_BAR_HEIGHT
 import com.parallelarc.jarvis.jarvis.JarvisBridge
-import com.parallelarc.jarvis.jarvis.JarvisMyProfileSection
 import com.parallelarc.jarvis.language.VOICE_KEY
 import com.parallelarc.jarvis.language.languageOfVoice
 import com.parallelarc.jarvis.language.voiceLanguageName
@@ -152,17 +141,18 @@ import com.parallelarc.jarvis.outside.DeveloperMode
 import com.parallelarc.jarvis.outside.KitGrants
 import com.parallelarc.jarvis.outside.KitNetwork
 import com.parallelarc.jarvis.outside.NetworkClients
+import com.parallelarc.jarvis.pairs.Looks
 import com.parallelarc.jarvis.stage.Choreography
-import com.parallelarc.jarvis.stage.HOME_STRIP_SCALE
 import com.parallelarc.jarvis.stage.LocalStage
+import com.parallelarc.jarvis.stage.ProfileStage
 import com.parallelarc.jarvis.stage.SHEET_RADIUS
 import com.parallelarc.jarvis.stage.STAGE_ASPECT
+import com.parallelarc.jarvis.stage.StageDebug
 import com.parallelarc.jarvis.stage.closedOf
-import com.parallelarc.jarvis.stage.liveliness
+import com.parallelarc.jarvis.stage.modelled
 import com.parallelarc.jarvis.stage.moodAway
 import com.parallelarc.jarvis.stage.sheetShape
-import com.parallelarc.jarvis.stage.stageSpot
-import com.parallelarc.jarvis.stage.turnsThePair
+import com.parallelarc.jarvis.stage.variantsOf
 import com.parallelarc.jarvis.ui.JarvisIcons
 import com.parallelarc.jarvis.ui.rememberTrailingFold
 import com.parallelarc.jarvis.ui.lineLimit
@@ -191,12 +181,8 @@ class SettingsViewModel @Inject constructor(
     val updates: Updates,
     val features: Features,
     val lastSeen: LastSeen,
+    val looks: Looks,
     val hearing: Hearing,
-    val band: BandLink,
-    val bands: Bands,
-    val bandPeers: BandPeers,
-    val bandPair: BandPair,
-    val bandSetup: BandSetup,
     val developer: DeveloperMode,
     val kitGrants: KitGrants,
     val networkClients: NetworkClients,
@@ -211,10 +197,7 @@ class SettingsViewModel @Inject constructor(
 fun SettingsScreen(
     open: (NavKey) -> Unit,
     model: SettingsViewModel = hiltViewModel(),
-) = SettingsHost(seeThrough = true) {
-    val context = LocalContext.current
-    var fallbackOwner by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(context) { fallbackOwner = ownerFirstName(context) }
+) = SettingsHost(stage = LocalStage.current) {
     val glasses by model.connection.state.collectAsStateWithLifecycle()
     val state by model.settings.state.collectAsStateWithLifecycle()
     // So the pair's pages stay while it is away.
@@ -226,7 +209,16 @@ fun SettingsScreen(
     val stage = LocalStage.current
     val host = LocalHost.current
     val colors = Jarvis.colors
-    val mood = moodAway(glasses, live = false, last = stage.mood)
+    val forced by StageDebug.mood.collectAsStateWithLifecycle()
+    val mood = forced ?: moodAway(glasses, live = false, last = stage.mood)
+    val posture by model.lastSeen.posture.collectAsStateWithLifecycle()
+    val look by model.looks.look.collectAsStateWithLifecycle()
+    val variant by StageDebug.variant.collectAsStateWithLifecycle()
+    val pictures by model.looks.pictures.collectAsStateWithLifecycle()
+    val current by model.connection.pair.collectAsStateWithLifecycle()
+    val serial = glasses.target?.serial ?: glasses.info?.serial ?: current
+    val picture = serial?.takeIf { !modelled(look) }?.let(pictures::get)
+    SideEffect { stage.pose.variants = variant?.let(::listOf) ?: variantsOf(look) }
     Choreography(glasses, mood, stage.light, stage.pose, onConnected = host.haptics::connected, onShutter = host.haptics::shutter)
 
     val density = LocalDensity.current
@@ -239,15 +231,10 @@ fun SettingsScreen(
         val stripPx = with(density) { strip.toPx() }
         val barPx = with(density) { (top + BAR).toPx() }
         val pairPx = with(density) { STRIP.toPx() }
-        val screenPx = with(density) { maxHeight.toPx() }
         val scrollFold by rememberTrailingFold(fullPx - stripPx) {
             if (list.firstVisibleItemIndex == 0) list.firstVisibleItemScrollOffset.toFloat() else fullPx
         }
         fun restHeight() = fullPx - scrollFold * (fullPx - stripPx)
-        // Folded, the pair sits in the strip under the bar.
-        val spot = stageSpot(closedOf(glasses, mood, stage.lastFolded), liveliness(mood)) {
-            folding(fullPx, stripPx, scrollFold, HOME_STRIP_SCALE, barPx + pairPx / 2)
-        }
         val sheetTop = remember {
             derivedStateOf {
                 list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "stage" }?.let { (it.offset + it.size).toFloat() } ?: Float.NEGATIVE_INFINITY
@@ -260,8 +247,6 @@ fun SettingsScreen(
                 .fillMaxSize()
                 .graphicsLayer {
                     val restTop = maxOf(sheetTop.value, restHeight())
-                    // Rises from below the screen as the pair arrives, and sinks again as it leaves.
-                    translationY = (1f - stage.shown(spot)) * (screenPx - restTop)
                     clip = true
                     shape = sheetShape(restTop, SHEET_RADIUS.toPx())
                 }
@@ -269,13 +254,6 @@ fun SettingsScreen(
             contentPadding = PaddingValues(bottom = bottom + JARVIS_BOTTOM_BAR_HEIGHT + 40.dp),
         ) {
             item(key = "stage") { Spacer(Modifier.fillMaxWidth().height(stageHeight)) }
-            item(key = "my_profile") {
-                JarvisMyProfileSection(
-                    bridge = model.jarvis,
-                    fallbackOwnerName = fallbackOwner,
-                    onOpenAccounts = { open(AccountsKey) },
-                )
-            }
             item(key = "search") {
                 SearchField(query, { query = it }, stringResource(R.string.settings_search), Modifier.padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 18.dp))
             }
@@ -334,28 +312,36 @@ fun SettingsScreen(
         }
 
         // Where the stage is: a drag scrolls the sheet or turns the pair, a tap opens the Glasses page.
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .layout { measurable, constraints ->
-                    val h = restHeight().toInt()
-                    val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
-                    layout(placeable.width, h) { placeable.place(0, 0) }
-                }
-                .scrollable(list, Orientation.Vertical, reverseDirection = true)
-                .turnsThePair { host.haptics.tick(0.35f) }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() }, indication = null,
-                    onClickLabel = stringResource(R.string.glasses_title), role = Role.Button,
-                ) { open(GlassesKey) },
-        ) {
+        val stageArea = Modifier
+            .fillMaxWidth()
+            .layout { measurable, constraints ->
+                val h = restHeight().toInt()
+                val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
+                layout(placeable.width, h) { placeable.place(0, 0) }
+            }
+            .scrollable(list, Orientation.Vertical, reverseDirection = true)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() }, indication = null,
+                onClickLabel = stringResource(R.string.glasses_title), role = Role.Button,
+            ) { open(GlassesKey) }
+        Box(stageArea) {
+            ProfileStage(
+                mood = mood,
+                closed = closedOf(glasses, mood, posture.folded),
+                picture = picture,
+                height = stageHeight,
+                foldedShift = barPx + pairPx / 2 - fullPx / 2,
+                fold = { scrollFold },
+                onDetent = { host.haptics.tick(0.35f) },
+                modifier = Modifier.fillMaxSize(),
+            )
             val remembered by model.lastSeen.battery.collectAsStateWithLifecycle()
             StatusPill(
                 glasses, mood, remembered, onChangeOwner = { open(OnboardingKey(login = true, address = it)) },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp).graphicsLayer { alpha = (1f - (scrollFold * 2.5f).coerceIn(0f, 1f)) * stage.shown(spot) },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp).graphicsLayer { alpha = 1f - (scrollFold * 2.5f).coerceIn(0f, 1f) },
             )
         }
-        TopBar("我的与设置", showBack = false, modifier = Modifier.graphicsLayer { alpha = stage.shown(spot) })
+        TopBar("我的与设置", showBack = false)
     }
 }
 
@@ -516,7 +502,7 @@ private fun Tile(id: String, model: SettingsViewModel, open: (NavKey) -> Unit, o
             val value = host.state.valueOf(key, info)
             title = spec.label
             // Without RLDrive, a key with no svc31 field has nowhere to be written.
-            val nowhere = info?.writable != true || (info?.viaDrive == true && host.state.unserved)
+            val nowhere = info?.writable != true || (info.viaDrive && host.state.unserved)
             // A switch not read yet has no side to flip to.
             locked = !host.ready || nowhere || restriction != null || (spec.control == Control.Toggle && value == null)
             lockedWords = when {
@@ -661,14 +647,12 @@ private fun summary(topic: Topic, model: SettingsViewModel, state: SettingsState
             shown("tap_and_hold_mapping")?.let { stringResource(R.string.sum_controls_hold, it) },
         ).joinToString(" · ")
         Topic.BAND -> {
-            // The Display reports the band it holds.
-            val glasses by model.connection.state.collectAsStateWithLifecycle()
-            val paired by model.bandPeers.bands.collectAsStateWithLifecycle()
-            val ready = glasses.link == LinkState.READY
-            LaunchedEffect(ready) { if (ready) model.bandPeers.refresh() }
-            val device = glasses.device
-            device?.bandBattery?.let { batteryWords(it, device.bandCharging) }
-                ?: if (paired?.isEmpty() == true) stringResource(R.string.band_not_paired) else ""
+            val vb by model.jarvis.virtualBandState.collectAsStateWithLifecycle()
+            when {
+                vb.ready -> "虚拟手环在线"
+                vb.enabled -> "虚拟手环待机"
+                else -> "虚拟手环调试"
+            }
         }
         Topic.SOUND -> listOfNotNull(
             shown("notification_volume")?.let { stringResource(R.string.sum_sound_volume, it) },
@@ -745,9 +729,10 @@ private class SearchHits(val pages: List<Triple<Int, Int?, NavKey>>, val toggles
 private fun searchHits(query: String, model: SettingsViewModel, state: SettingsState, product: Int?): SearchHits {
     val needle = query.trim().lowercase()
     // A word may be a stem, which then also catches the whole word typed out.
-    val pages = pageHits(product).filter { (title, words, _) ->
+    val pages = pageHits(product).filter { (title, words, key) ->
         needle in stringResource(title).lowercase() ||
-            words?.let { stringResource(it).split(',') }.orEmpty().any { needle in it || (it.length >= 4 && it in needle) }
+            words?.let { stringResource(it).split(',') }.orEmpty().any { needle in it || (it.length >= 4 && it in needle) } ||
+            (key == TopicKey(Topic.BAND.name) && listOf("虚拟手环", "手环", "neuroband", "virtual band").any { needle in it || it in needle })
     }
     val unoffered by model.toggles.unoffered.collectAsStateWithLifecycle()
     val toggles = model.toggles.all.filter { t ->
@@ -818,7 +803,7 @@ private fun pageHits(product: Int?): List<Triple<Int, Int?, NavKey>> =
 private const val MAX_RESULTS = 60
 private const val COLUMNS = 3
 private const val STILL_PX = 24f
-/** The strip the stage folds into under the bar, and the pair in it, never smaller than on the home. */
+/** The strip the profile stage folds into under the bar. */
 private val STRIP = 148.dp
 /** Under the folded pair, before the sheet. */
 private val STRIP_GAP = 20.dp

@@ -1,11 +1,4 @@
-"""Resident jarvis_glasses MCP Server.
-
-Connects to local jarvisd over 127.0.0.1:18768 so ANY Codex session on this Mac
-(including the Jarvis Master Thread or desktop keyboard sessions) can inspect glasses battery,
-display text on the 28sp Teleprompter HUD, speak notifications, snap/read photos, control native
-glasses hardware (volume, brightness, DND, countdown timers, live captions/translation, Display
-turn-by-turn navigation & browser), and inject Virtual Neural Band HUD gestures.
-"""
+"""Device tools for the glasses microphone, display, camera, settings and virtual band."""
 from __future__ import annotations
 
 import base64
@@ -54,6 +47,12 @@ async def glasses_status() -> str:
 
 
 @mcp.tool()
+async def glasses_listen_again() -> str:
+    """用户似乎还没说完或你需要等用户答复时请求续听。当前回答结束后打开较长的眼镜收音窗口，可不作答。返回值仅表示已安排。"""
+    return json.dumps(await _post_json("/internal/glasses/listen", {}, timeout=5.0), ensure_ascii=False)
+
+
+@mcp.tool()
 async def glasses_hud_show(text: str, size_sp: int = 28, page: int = 0) -> str:
     """在 Meta Ray-Ban Display 眼镜镜片（原生提词器 HUD）上投送中文提示或长文内容。超长文本会自动按镜片可视宽度分页并显示页码（如 1/3），不会截断末尾内容。"""
     data = await _post_json(
@@ -87,7 +86,7 @@ async def glasses_hud_close() -> str:
 
 @mcp.tool()
 async def glasses_speak(text: str, voice_id: str = "") -> str:
-    """通过当前高拟真贾维斯音色向眼镜耳机主动播报一句中文语音通知。可选传 voice_id ('xiaoxiao'|'xiaoyi'|'yunxi'|'yunjian') 临时指定男女音色。"""
+    """按佩戴者要求通过眼镜朗读中文。可选传 voice_id ('xiaoxiao'|'xiaoyi'|'yunxi'|'yunjian') 临时指定男女音色。"""
     payload: dict[str, Any] = {"text": text}
     if voice_id.strip():
         payload["voiceId"] = voice_id.strip()
@@ -97,7 +96,7 @@ async def glasses_speak(text: str, voice_id: str = "") -> str:
 
 @mcp.tool()
 async def glasses_take_photo(high_res: bool = False) -> list[TextContent | ImageContent]:
-    """纯后台无感触发眼镜异步实拍（不切出镜片当前 HUD 界面、不回退应用菜单、不打断蓝牙语音对话，~2s 经蓝牙回传 1080×1440 硬件 ISP 实拍图），返回当前第一视角图像与 captureId。若需 3024×4032 原图辨认极小文字可设 high_res=True。"""
+    """按需拍摄眼镜当前视角，返回清晰图像与 captureId。辨认小字可设 high_res=True。可能需要 Wi-Fi 导图，未取得清晰图时返回失败。"""
     data = await _post_json(
         "/internal/glasses/camera",
         {"action": "snap", "highRes": high_res},
@@ -115,7 +114,7 @@ async def glasses_take_photo(high_res: bool = False) -> list[TextContent | Image
 
 @mcp.tool()
 async def glasses_capture_video_clip(duration_sec: int = 4, extract_frames: int = 4) -> list[TextContent | ImageContent]:
-    """纯后台无感录制一段眼镜短视频（2~15 秒，不跳转镜片菜单、不打断当前 HUD 界面），自动抽取 1~6 张均匀分布的时间线高清关键帧返回给 AI，用于观察连续动作、环顾四周环境或多角度展示物体。"""
+    """请求眼镜录制短视频并返回关键帧。仅收到抽帧时无法确认完整视频和声音。"""
     dur = max(2, min(int(duration_sec), 15))
     n_frames = max(1, min(int(extract_frames), 6))
     data = await _post_json(
@@ -142,11 +141,11 @@ async def glasses_capture_video_clip(duration_sec: int = 4, extract_frames: int 
 
 @mcp.tool()
 async def glasses_get_latest_photo(high_res: bool = False) -> list[TextContent | ImageContent]:
-    """零快门等待读取最近一张照片（自动取刚按眼镜实体快门经蓝牙秒传过来的最新照片、或手机相册最新照片/截屏）。若需阅读极小字设 high_res=True 拉取 12MP 原图。"""
+    """读取眼镜最新拍摄的照片，包括已导入手机的眼镜照片。不会选择其他手机相册内容。"""
     data = await _post_json(
         "/internal/glasses/camera",
         {"action": "latest_phone", "highRes": high_res},
-        timeout=95.0 if high_res else 20.0,
+        timeout=95.0,
     )
     b64 = data.pop("jpegBase64", None)
     summary = json.dumps(data, ensure_ascii=False)
@@ -160,7 +159,7 @@ async def glasses_get_latest_photo(high_res: bool = False) -> list[TextContent |
 
 @mcp.tool()
 async def glasses_get_hd_photo(capture_id: str = "latest") -> list[TextContent | ImageContent]:
-    """按 capture_id（或传 'latest' 获取最新一张）拉取 3024×4032 (1220 万像素) 全分辨率原图，适合阅读屏幕报错、代码或细小文字。"""
+    """按 capture_id 取回眼镜高清照片的 JPEG，传 latest 表示最新一张。实际分辨率以返回图像为准。"""
     data = await _post_json(
         "/internal/glasses/camera",
         {"action": "fetch_hd", "captureId": capture_id},
@@ -177,11 +176,11 @@ async def glasses_get_hd_photo(capture_id: str = "latest") -> list[TextContent |
 
 
 @mcp.tool()
-async def glasses_list_captures(limit: int = 5) -> str:
-    """列出眼镜存储中最近的拍照/录像记录及其 captureId、时间戳和是否已缓存高清原图。"""
+async def glasses_list_captures(limit: int = 5, offset: int = 0) -> str:
+    """按时间倒序列出眼镜拍摄记录，含已导入手机的记录。用 offset 分页查找更早的 captureId。"""
     data = await _post_json(
         "/internal/glasses/camera",
-        {"action": "list", "limit": max(1, min(limit, 20))},
+        {"action": "list", "limit": max(1, min(limit, 20)), "offset": max(0, offset)},
         timeout=15.0,
     )
     return json.dumps(data, ensure_ascii=False, indent=2)
@@ -247,56 +246,6 @@ async def glasses_set_dnd(enabled: bool) -> str:
     """开启或关闭眼镜原生勿扰模式（Do Not Disturb）。"""
     data = await _post_json("/internal/glasses/control", {"action": "dnd_set", "enabled": bool(enabled)}, timeout=12.0)
     return json.dumps(data, ensure_ascii=False)
-
-
-@mcp.tool()
-async def glasses_timer_list() -> str:
-    """查看眼镜当前正在运行的原生倒计时与闹钟列表。"""
-    data = await _post_json("/internal/glasses/control", {"action": "timer_list"}, timeout=10.0)
-    return json.dumps(data, ensure_ascii=False, indent=2)
-
-
-@mcp.tool()
-async def glasses_timer_set(duration_sec: int, title: str = "") -> str:
-    """在眼镜上创建并同步原生倒计时（到期由眼镜本机直接响铃提醒），duration_sec 为秒数，title 为可选标签。"""
-    data = await _post_json(
-        "/internal/glasses/control",
-        {"action": "timer_create", "durationSec": max(1, int(duration_sec)), "title": title},
-        timeout=10.0,
-    )
-    return json.dumps(data, ensure_ascii=False)
-
-
-@mcp.tool()
-async def glasses_timer_cancel(query: str = "all") -> str:
-    """取消眼镜上的原生倒计时（传标题关键字、timer id，或默认 'all' 取消全部倒计时）。"""
-    data = await _post_json("/internal/glasses/control", {"action": "timer_cancel", "query": query}, timeout=10.0)
-    return json.dumps(data, ensure_ascii=False)
-
-
-@mcp.tool()
-async def glasses_captions_start(mode: str = "captions", self_lang: str = "zh", other_lang: str = "en") -> str:
-    """启动 Display 眼镜原生实时字幕（mode='captions'）或双向同声传译镜片显示（mode='translation'，如 self_lang='zh', other_lang='en'）。"""
-    data = await _post_json(
-        "/internal/glasses/control",
-        {"action": "captions_start", "mode": mode, "selfLang": self_lang, "otherLang": other_lang},
-        timeout=12.0,
-    )
-    return json.dumps(data, ensure_ascii=False)
-
-
-@mcp.tool()
-async def glasses_captions_stop() -> str:
-    """停止眼镜上的实时字幕或同声传译会话。"""
-    data = await _post_json("/internal/glasses/control", {"action": "captions_stop"}, timeout=10.0)
-    return json.dumps(data, ensure_ascii=False)
-
-
-@mcp.tool()
-async def glasses_captions_read() -> str:
-    """读取眼镜实时字幕 / 同声传译当前状态及最近识别到的对话文本记录。"""
-    data = await _post_json("/internal/glasses/control", {"action": "captions_status"}, timeout=10.0)
-    return json.dumps(data, ensure_ascii=False, indent=2)
 
 
 @mcp.tool()
@@ -366,7 +315,7 @@ async def glasses_band_open_camera() -> str:
 
 @mcp.tool()
 async def glasses_band_take_photo(high_res: bool = False) -> list[TextContent | ImageContent]:
-    """通过虚拟手环与后台 ISP 通道无感异步拍一张第一视角照片（零菜单跳转、不打断镜片当前提词器/导航界面，经纯蓝牙秒级回传 1080×1440 高锐度硬件 ISP 图像）。若需 3024×4032 原图辨认极小文字可设 high_res=True。"""
+    """通过手环控制接口请求拍摄第一视角照片。取图可能需要 Wi-Fi，辨认小字可设 high_res=True。"""
     timeout_s = 95.0 if high_res else 35.0
     data = await _post_json(
         "/internal/glasses/band",

@@ -351,6 +351,43 @@ class PhoneNeuralTtsTest {
         assertEquals(listOf("offline-c1", "offline-c2", "offline-c3", "edge-c4"), emitted)
     }
 
+    @Test
+    fun partialEdgeAudioIsReportedAsFailureWithoutRepeatingTheStart() = runBlocking {
+        var emitted = 0
+        val failure = runCatching {
+            executePhoneTtsRouting(
+                preferLocalOffline = false, cancelled = AtomicBoolean(false),
+                nowMs = { 0L }, getCooldownUntilMs = { 0L }, setCooldownUntilMs = {},
+                hasSystemProxy = { true },
+                directClient = "direct", fallbackSystemClient = "proxy",
+                streamEdgeOnce = { _, _, onChunk ->
+                    onChunk(byteArrayOf(1, 2))
+                    throw SocketException("interrupted stream")
+                },
+                synthesizeOffline = { error("unexpected replay") },
+                emitPcm24k = { emitted++ },
+            )
+        }.exceptionOrNull()
+        assertTrue(failure is SocketException)
+        assertEquals(1, emitted)
+    }
+
+    @Test
+    fun localVoiceFailureDoesNotSendTextToEdge() = runBlocking {
+        val failure = runCatching {
+            executePhoneTtsRouting(
+                preferLocalOffline = true, cancelled = AtomicBoolean(false),
+                nowMs = { 0L }, getCooldownUntilMs = { 0L }, setCooldownUntilMs = {},
+                hasSystemProxy = { error("unexpected proxy probe") },
+                directClient = "direct", fallbackSystemClient = "proxy",
+                streamEdgeOnce = { _, _, _ -> error("unexpected network synthesis") },
+                synthesizeOffline = { false }, emitPcm24k = {},
+            )
+        }.exceptionOrNull()
+        assertEquals("TTS_LOCAL_UNAVAILABLE", failure?.message)
+        assertTrue(summarizePhoneTtsError(failure).contains("中文离线语音包"))
+    }
+
     /**
      * Pure in-memory live integration verification against `speech.platform.bing.com`:
      * proves OkHttp 5.5.0 with `Protocol.HTTP_1_1` + `EdgeReadAloudDrm` completes HTTP 101 WebSocket upgrade,

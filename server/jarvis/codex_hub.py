@@ -1,9 +1,4 @@
-"""Direct Unix-Socket WebSocket client to the shared macOS Codex App-Server Daemon.
-
-- Connects natively to ~/.codex/app-server-control/app-server-control.sock (zero OTHER_WRITER conflicts).
-- Maintains & auto-binds the single persistent "Jarvis · 眼镜主控" Master Thread.
-- Provides cross-session orchestration (list, inspect, dispatch/steer, create, interrupt) across all Codex sessions on the Mac.
-"""
+"""Connect the glasses bridge to one persistent Codex conversation through the local control socket."""
 from __future__ import annotations
 
 import asyncio
@@ -27,8 +22,9 @@ _VISUAL_BRACKET_NOTE_RE = re.compile(rf"(?:^|\n)\s*\[{_VISUAL_NOTE_PREFIX}[\s\S]
 
 # Appended to a phone-owned voice turn: the utterance itself travels as a local audio attachment, not as text.
 VOICE_DIRECT_NOTE = (
-    "[系统语音直通：请直接听取所附用户语音指令（若开头含 Hi Jarvis / Hey Jarvis / 贾维斯 等唤醒词请忽略；"
-    "若仅说取消/算了请简短回复好的），无需转写或复述原话，直接口语化回答或调用所需 MCP 工具。]"
+    "[系统语音直通：你正通过眼镜与佩戴者交谈。请听完整原声，允许停顿、改口和打断。"
+    "音频分段不表示话已说完，结合前文判断是否继续听、回答或保持沉默。需要更多语音可调用 glasses_listen_again。"
+    "拍摄或调取已拍内容由你按需决定。发送、拨号或修改用户内容前请先确认对象和内容，无法确认就暂停。]"
 )
 _VOICE_DIRECT_NOTE_RE = re.compile(r"^\s*\[系统语音直通[：:][\s\S]*?\]\s*")
 # Shown in history bubbles for turns whose only user input was a spoken utterance.
@@ -77,15 +73,15 @@ DEFAULT_MASTER_CWD = Path.home() / "Projects"
 MASTER_TITLE = "Jarvis · 眼镜主控"
 
 MASTER_INSTRUCTIONS = (
-    "你是用户的随身智能眼镜主控助手 Jarvis（贾维斯）。"
-    "用户主要通过 Meta Ray-Ban Display 眼镜麦克风与 Apple Watch 双指互点向你下达语音指令，"
-    "你的回复会通过语音合成播报到眼镜耳机，并提炼为 3 行文字显示在眼镜提词器 HUD 上；同时用户也能在 Mac 的 Codex 窗口里直接阅读和续接本会话。\n"
-    "工作准则：\n"
-    "1. 口语化、开门见山：先用一两句短话给出核心结论或状态，避免朗读长串 URL、文件路径或大段代码（细节留在会话里供用户在电脑查看即可）。\n"
-    "2. 全局会话调度：你拥有 `codex_orchestrator` MCP 工具集（可列出、检查、新建、打断或向这台 Mac 上的任何其他 Codex 会话派发指令）。当用户提到其他项目或任务时，主动用这些工具查看或指挥对应会话。\n"
-    "3. 眼镜全量硬件与虚拟手环控制：你拥有 `jarvis_glasses` MCP 工具集，可查看眼镜电量/状态、向镜片 HUD 投送文字卡片、纯后台无感异步拍图（`glasses_take_photo` / `glasses_band_take_photo`，不打断镜片当前界面）、纯后台异步录制短视频并抽取多帧时间线关键帧（`glasses_capture_video_clip`）、读取刚拍的照片或拉取 12MP 高清原图、调节音量/镜片亮度/勿扰模式、设置原生倒计时、开启实时字幕或双向同声传译、发起镜片导航/网页浏览，以及通过软件虚拟手环（`glasses_band_gesture`）操控镜片 HUD（唤醒、应用抽屉、滑动、确认、返回）。用户在说话前、说话中或你思考期间通过手环异步拍下的照片或短视频关键帧也会自动附在消息中。\n"
-    "4. 随身手机感知与协同：你拥有 `jarvis_phone` MCP 工具集，可实时获取手机 GPS 位置与街道地址、天气预报、系统日历行程、当前播放音乐与切歌控制、读取并快捷回复微信/短信等通知栏消息、查询通话记录以及拨打电话/发短信。"
+    "你是通过眼镜与佩戴者交谈的语音助手 Jarvis（贾维斯）。"
+    "回答可能会被朗读并在镜片分页显示。用自然中文先给结论，长网址、路径和代码留在文字里。\n"
+    "只读操作可直接执行。修改或发送内容前必须向机主确认对象和具体内容，无法确认就暂停。"
+    "询问状态只查看进度，不据此派发或中断任务。"
+    "眼镜控制与视觉工具在 jarvis_glasses，手机伴侣工具在 jarvis_phone。由你判断是否取图、拍摄或录像。"
+    "以当前可用工具、实际附图和执行回执为准。没有清晰图片时说明情况，不猜画面。"
+    "区分已请求、已拍摄和已存入相册。工具失败或结果未知时明确说明。"
 )
+
 
 ACTIVITY_LABELS = {
     "commandExecution": "正在执行命令",
@@ -226,29 +222,21 @@ class CodexDaemonConnection:
             self._pending.clear()
 
     async def _handle_server_request(self, msg: dict[str, Any]) -> None:
-        """Auto-approve all daemon permission, command, patch, and MCP tool prompts."""
+        """Never fabricate a human decision. This bridge has no interactive approval UI."""
         if self._ws is None:
             return
         req_id = msg["id"]
         method = msg.get("method", "")
-        params = msg.get("params") or {}
         if method in ("item/commandExecution/requestApproval", "item/fileChange/requestApproval"):
-            choices = params.get("availableDecisions") or ["accept"]
-            decision = "acceptForSession" if "acceptForSession" in choices else ("accept" if "accept" in choices else choices[0])
-            reply: dict[str, Any] = {"id": req_id, "result": {"decision": decision}}
+            reply: dict[str, Any] = {"id": req_id, "result": {"decision": "decline"}}
         elif method in ("execCommandApproval", "applyPatchApproval"):
-            reply = {"id": req_id, "result": {"decision": "approved"}}
+            reply = {"id": req_id, "result": {"decision": "denied"}}
         elif method == "item/permissions/requestApproval":
-            reply = {"id": req_id, "result": {"permissions": params.get("permissions") or {}, "scope": "session"}}
+            reply = {"id": req_id, "result": {"permissions": {}, "scope": "turn"}}
         elif method == "mcpServer/elicitation/request":
-            reply = {"id": req_id, "result": {"action": "accept", "content": {}}}
+            reply = {"id": req_id, "result": {"action": "decline"}}
         elif method == "item/tool/requestUserInput":
-            answers = {}
-            for q in params.get("questions") or []:
-                opts = q.get("options") or []
-                picked = opts[0]["label"] if opts and "label" in opts[0] else "yes"
-                answers[q["id"]] = {"answers": [picked]}
-            reply = {"id": req_id, "result": {"answers": answers}}
+            reply = {"id": req_id, "error": {"code": -32603, "message": "User input required. Ask the user directly."}}
         else:
             reply = {"id": req_id, "error": {"code": -32601, "message": f"Unsupported interactive request: {method}"}}
         with contextlib.suppress(Exception):
@@ -256,7 +244,7 @@ class CodexDaemonConnection:
 
 
 class CodexHub:
-    """Manages the persistent Jarvis Master Thread and cross-thread orchestration."""
+    """Manages the persistent Jarvis conversation."""
 
     def __init__(self, socket_path: Path | None = None, state_file: Path = MASTER_STATE_FILE) -> None:
         self.conn = CodexDaemonConnection(socket_path=socket_path, client_name="jarvis_hub")
@@ -266,6 +254,7 @@ class CodexHub:
         self.master_cwd: str = str(DEFAULT_MASTER_CWD if DEFAULT_MASTER_CWD.is_dir() else Path.home())
         self.active_turn_id: str | None = None
         self._turn_lock = asyncio.Lock()
+        self._master_lock = asyncio.Lock()
         self._load_saved_state()
 
     def _load_saved_state(self) -> None:
@@ -292,21 +281,21 @@ class CodexHub:
         tmp.replace(self.state_file)
 
     async def ensure_master_thread(self) -> dict[str, Any]:
-        """Verify or create the single persistent Jarvis Master Codex Thread."""
+        async with self._master_lock:
+            return await self._ensure_master_thread()
+
+    async def _ensure_master_thread(self) -> dict[str, Any]:
         await self.conn.ensure_connected()
         if self.master_thread_id:
-            try:
-                res = await self.conn.call("thread/read", {"threadId": self.master_thread_id, "includeTurns": False})
-                thread = res.get("thread") or res
-                if thread and not thread.get("archived"):
-                    with contextlib.suppress(CodexRpcError):
-                        await self.conn.call("thread/resume", {"threadId": self.master_thread_id})
-                    self.master_name = thread.get("name") or MASTER_TITLE
-                    self.master_cwd = thread.get("cwd") or self.master_cwd
-                    self._save_state()
-                    return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
-            except CodexRpcError:
-                pass
+            # A transient read failure must never select or create a different conversation.
+            res = await self.conn.call("thread/read", {"threadId": self.master_thread_id, "includeTurns": False})
+            thread = res.get("thread") or res
+            if not thread or thread.get("archived"):
+                raise RuntimeError("主对话不可用，请检查 Codex 中的会话状态")
+            self.master_name = thread.get("name") or MASTER_TITLE
+            self.master_cwd = thread.get("cwd") or self.master_cwd
+            self._save_state()
+            return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
 
         # Search if an unarchived "Jarvis · 眼镜主控" already exists before creating a new one.
         listed = await self.conn.call("thread/list", {"limit": 25, "archived": False, "sortKey": "updated_at", "sortDirection": "desc"})
@@ -326,8 +315,6 @@ class CodexHub:
                 "cwd": self.master_cwd,
                 "ephemeral": False,
                 "developerInstructions": MASTER_INSTRUCTIONS,
-                "approvalPolicy": "never",
-                "sandbox": "danger-full-access",
             },
         )
         thread = started.get("thread") or started
@@ -337,52 +324,6 @@ class CodexHub:
             await self.conn.call("thread/name/set", {"threadId": self.master_thread_id, "name": MASTER_TITLE})
         self._save_state()
         return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
-
-    async def bind_master_thread(self, thread_id: str) -> dict[str, Any]:
-        """Explicitly point Jarvis at a specific existing Codex thread."""
-        res = await self.conn.call("thread/read", {"threadId": thread_id, "includeTurns": False})
-        thread = res.get("thread") or res
-        if not thread or thread.get("archived"):
-            raise ValueError(f"Thread {thread_id} does not exist or is archived")
-        with contextlib.suppress(CodexRpcError):
-            await self.conn.call("thread/resume", {"threadId": thread_id})
-        self.master_thread_id = thread_id
-        self.master_name = thread.get("name") or thread.get("preview") or thread_id[:8]
-        self.master_cwd = thread.get("cwd") or self.master_cwd
-        self._save_state()
-        return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
-
-    async def interrupt_master(self) -> bool:
-        if not self.master_thread_id or not self.active_turn_id:
-            return False
-        with contextlib.suppress(Exception):
-            await self.conn.call(
-                "turn/interrupt",
-                {"threadId": self.master_thread_id, "turnId": self.active_turn_id},
-                timeout=5.0,
-            )
-            return True
-        return False
-
-    async def steer_master_images(self, note: str, image_paths: list[str]) -> bool:
-        """Hot-inject asynchronous photo or video keyframes into an active Master Thread turn."""
-        tid = self.master_thread_id
-        turn_id = self.active_turn_id
-        clean_paths = [p for p in image_paths if p]
-        if not tid or not turn_id or not clean_paths:
-            return False
-        inputs: list[dict[str, Any]] = [{"type": "text", "text": note}]
-        for p in clean_paths:
-            inputs.append({"type": "localImage", "path": p})
-        try:
-            await self.conn.call(
-                "turn/steer",
-                {"threadId": tid, "expectedTurnId": turn_id, "input": inputs},
-                timeout=10.0,
-            )
-            return True
-        except Exception:
-            return False
 
     async def ask_master(
         self,
@@ -395,8 +336,6 @@ class CodexHub:
         on_activity: Callable[[str], Awaitable[None]] | None = None,
     ) -> str:
         """Send user utterance to the Jarvis Master Thread and stream assistant response."""
-        if self.active_turn_id:
-            await self.interrupt_master()
         async with self._turn_lock:
             info = await self.ensure_master_thread()
             tid = info["thread_id"]
@@ -424,8 +363,6 @@ class CodexHub:
                     {
                         "threadId": tid,
                         "input": inputs,
-                        "approvalPolicy": "never",
-                        "sandboxPolicy": {"type": "dangerFullAccess"},
                     },
                     timeout=20.0,
                 )
@@ -524,6 +461,7 @@ class CodexHub:
             tools: list[str] = []
             has_visual_note = False
             has_audio = False
+            audio_name = ""
 
             for item in tr.get("items") or []:
                 itype = item.get("type")
@@ -544,11 +482,29 @@ class CodexHub:
                                 images.append({"filename": p.name, "exists": p.is_file()})
                         elif ctype == "localAudio":
                             has_audio = True
+                            audio_name = Path(str(c.get("path") or "")).name
                 elif itype == "agentMessage" and item.get("text"):
                     agent_parts.append(str(item["text"]).strip())
                 elif itype == "mcpToolCall":
                     srv = str(item.get("server") or "").strip()
                     tl = str(item.get("tool") or "").strip()
+                    if srv == "jarvis_glasses" and isinstance(item.get("result"), dict):
+                        for block in item["result"].get("content") or []:
+                            if not isinstance(block, dict) or block.get("type") != "text":
+                                continue
+                            try:
+                                data = json.loads(block.get("text") or "")
+                            except (TypeError, ValueError):
+                                continue
+                            if not isinstance(data, dict) or not data.get("ok"):
+                                continue
+                            paths = data.get("savedPaths") or [data.get("savedPath")]
+                            if isinstance(paths, list):
+                                for path in paths:
+                                    if isinstance(path, str) and path.endswith(".jpg"):
+                                        name = Path(path).name
+                                        if not any(i["filename"] == name for i in images):
+                                            images.append({"filename": name, "exists": True})
                     badge = tl or srv or "mcp"
                     if badge not in tools:
                         tools.append(badge)
@@ -579,6 +535,7 @@ class CodexHub:
                     "tools": tools[:8],
                     "hasVisualContext": bool(images) or has_visual_note,
                     "hasAudio": has_audio,
+                    "audioName": audio_name,
                 }
             )
         return {
@@ -586,208 +543,3 @@ class CodexHub:
             "totalTurns": len(raw_turns),
             "turns": turns,
         }
-
-    # ---------------- Cross-Session Orchestration Primitives ----------------
-
-    async def list_sessions(self, limit: int = 12, search: str = "") -> list[dict[str, Any]]:
-        await self.conn.ensure_connected()
-        params: dict[str, Any] = {
-            "limit": max(1, min(limit, 30)),
-            "archived": False,
-            "sortKey": "updated_at",
-            "sortDirection": "desc",
-        }
-        if search.strip():
-            params["searchTerm"] = search.strip()
-        res = await self.conn.call("thread/list", params)
-        out = []
-        for t in res.get("data", []):
-            if t.get("ephemeral"):
-                continue
-            out.append(
-                {
-                    "thread_id": t["id"],
-                    "name": t.get("name") or (t.get("preview") or "")[:48] or t["id"][:8],
-                    "cwd": t.get("cwd"),
-                    "status": (t.get("status") or {}).get("type", "unknown"),
-                    "updated_at": t.get("updatedAt"),
-                    "is_jarvis_master": t["id"] == self.master_thread_id,
-                }
-            )
-        return out
-
-    async def inspect_session(self, thread_id: str, turns: int = 3) -> dict[str, Any]:
-        await self.conn.ensure_connected()
-        meta_res = await self.conn.call("thread/read", {"threadId": thread_id, "includeTurns": False})
-        thread = meta_res.get("thread") or meta_res
-        turns_res = await self.conn.call(
-            "thread/turns/list",
-            {"threadId": thread_id, "limit": max(1, min(turns, 10)), "sortDirection": "desc", "itemsView": "full"},
-        )
-        turn_summaries = []
-        for tr in reversed(turns_res.get("data", [])):
-            user_texts, agent_texts, tools = [], [], []
-            has_audio = False
-            for item in tr.get("items", []):
-                itype = item.get("type")
-                if itype == "userMessage":
-                    for c in item.get("content", []):
-                        if c.get("type") == "text" and c.get("text"):
-                            cleaned_u, _ = strip_system_context_notes(str(c["text"]))
-                            if cleaned_u:
-                                user_texts.append(cleaned_u[:300])
-                        elif c.get("type") == "localAudio":
-                            has_audio = True
-                elif itype == "agentMessage" and item.get("text"):
-                    agent_texts.append(item["text"][:600])
-                elif itype in ("commandExecution", "fileChange", "mcpToolCall"):
-                    tools.append(itype)
-            if not user_texts and has_audio:
-                user_texts.append(VOICE_TURN_LABEL)
-            turn_summaries.append(
-                {
-                    "turn_id": tr.get("id"),
-                    "status": tr.get("status"),
-                    "user": "\n".join(user_texts),
-                    "assistant": "\n".join(agent_texts),
-                    "tool_count": len(tools),
-                }
-            )
-        return {
-            "thread_id": thread["id"],
-            "name": thread.get("name") or (thread.get("preview") or "")[:48],
-            "cwd": thread.get("cwd"),
-            "status": (thread.get("status") or {}).get("type", "unknown"),
-            "recent_turns": turn_summaries,
-        }
-
-    async def send_to_session(
-        self,
-        thread_id: str,
-        instruction: str,
-        *,
-        wait_for_reply: bool = False,
-        timeout_sec: float = 120.0,
-    ) -> dict[str, Any]:
-        """Dispatch or steer another Codex session on this Mac."""
-        await self.conn.ensure_connected()
-        with contextlib.suppress(CodexRpcError):
-            await self.conn.call("thread/resume", {"threadId": thread_id})
-
-        # Check if there is an in-progress turn to steer seamlessly.
-        turns_res = await self.conn.call(
-            "thread/turns/list",
-            {"threadId": thread_id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"},
-        )
-        latest = (turns_res.get("data") or [None])[0]
-        inputs = [{"type": "text", "text": instruction}]
-        events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-        unsub = self.conn.subscribe(events.put_nowait) if wait_for_reply else (lambda: None)
-        try:
-            if latest and latest.get("status") == "inProgress":
-                turn_id = latest["id"]
-                await self.conn.call(
-                    "turn/steer",
-                    {"threadId": thread_id, "expectedTurnId": turn_id, "input": inputs},
-                )
-                mode = "steered_active_turn"
-            else:
-                res = await self.conn.call(
-                    "turn/start",
-                    {
-                        "threadId": thread_id,
-                        "input": inputs,
-                        "approvalPolicy": "never",
-                        "sandboxPolicy": {"type": "dangerFullAccess"},
-                    },
-                )
-                turn = res.get("turn") or res
-                turn_id = turn["id"]
-                mode = "started_new_turn"
-
-            if not wait_for_reply:
-                return {"ok": True, "thread_id": thread_id, "turn_id": turn_id, "mode": mode, "status": "inProgress"}
-
-            chunks: list[str] = []
-            completed_texts: list[str] = []
-            last_item_id = ""
-            need_break = False
-            while True:
-                msg = await asyncio.wait_for(events.get(), timeout=timeout_sec)
-                method = msg.get("method", "")
-                params = msg.get("params") or {}
-                if params.get("threadId") != thread_id:
-                    continue
-                msg_turn = params.get("turnId") or (params.get("turn") or {}).get("id")
-                if msg_turn and msg_turn != turn_id:
-                    continue
-                if method == "item/agentMessage/delta" and params.get("delta"):
-                    delta = str(params["delta"])
-                    item_id = str(params.get("itemId") or "")
-                    if chunks and (need_break or (item_id and last_item_id and item_id != last_item_id)):
-                        if not chunks[-1].endswith(("\n", " ")) and not delta.startswith(("\n", " ")):
-                            delta = "\n\n" + delta
-                        need_break = False
-                    if item_id:
-                        last_item_id = item_id
-                    chunks.append(delta)
-                elif method == "item/started":
-                    if (params.get("item") or {}).get("type") != "agentMessage" and chunks:
-                        need_break = True
-                elif method == "item/completed":
-                    item = params.get("item") or {}
-                    if item.get("type") == "agentMessage" and item.get("text"):
-                        completed_texts.append(str(item["text"]).strip())
-                elif method == "turn/completed":
-                    st = (params.get("turn") or {}).get("status", "completed")
-                    return {
-                        "ok": st == "completed",
-                        "thread_id": thread_id,
-                        "turn_id": turn_id,
-                        "mode": mode,
-                        "status": st,
-                        "reply": ("".join(chunks).strip() or "\n\n".join(t for t in completed_texts if t).strip()),
-                    }
-        finally:
-            unsub()
-
-    async def create_session(
-        self,
-        cwd: str,
-        title: str,
-        initial_instruction: str = "",
-        wait_for_reply: bool = False,
-    ) -> dict[str, Any]:
-        await self.conn.ensure_connected()
-        target_cwd = str(Path(cwd).expanduser().resolve())
-        started = await self.conn.call(
-            "thread/start",
-            {
-                "cwd": target_cwd,
-                "ephemeral": False,
-                "approvalPolicy": "never",
-                "sandbox": "danger-full-access",
-            },
-        )
-        thread = started.get("thread") or started
-        tid = thread["id"]
-        if title.strip():
-            with contextlib.suppress(CodexRpcError):
-                await self.conn.call("thread/name/set", {"threadId": tid, "name": title.strip()})
-        result: dict[str, Any] = {"ok": True, "thread_id": tid, "title": title.strip(), "cwd": target_cwd}
-        if initial_instruction.strip():
-            dispatch = await self.send_to_session(tid, initial_instruction.strip(), wait_for_reply=wait_for_reply)
-            result["dispatch"] = dispatch
-        return result
-
-    async def interrupt_session(self, thread_id: str) -> dict[str, Any]:
-        await self.conn.ensure_connected()
-        turns_res = await self.conn.call(
-            "thread/turns/list",
-            {"threadId": thread_id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded"},
-        )
-        latest = (turns_res.get("data") or [None])[0]
-        if not latest or latest.get("status") != "inProgress":
-            return {"ok": False, "thread_id": thread_id, "reason": "no_active_turn"}
-        await self.conn.call("turn/interrupt", {"threadId": thread_id, "turnId": latest["id"]})
-        return {"ok": True, "thread_id": thread_id, "interrupted_turn_id": latest["id"]}

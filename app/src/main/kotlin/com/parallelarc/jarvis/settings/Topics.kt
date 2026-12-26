@@ -45,8 +45,7 @@ enum class Topic(val title: Int, val icon: ImageVector, val sections: List<Pair<
             ),
         ),
     ),
-    // The Display's: the band itself, then what the glasses do with it.
-    BAND(R.string.topic_band, JarvisIcons.Pulse, listOf(R.string.section_on_glasses to listOf("sg_emg_display_off"))),
+    BAND(R.string.topic_band, JarvisIcons.Pulse),
     // Spatial audio is the feature row: the setting does nothing while Meta's switch is off.
     SOUND(
         R.string.topic_sound, JarvisIcons.Speaker,

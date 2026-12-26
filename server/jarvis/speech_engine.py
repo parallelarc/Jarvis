@@ -211,9 +211,14 @@ def _wrap_hud_lines(cleaned: str, *, line_width_cols: int = 30) -> list[str]:
                 wrapped.append(line)
                 break
             cut = last_break if last_break > 0 else max(1, idx)
-            # Kinsoku: absorb a single trailing sentence/closing punctuation mark so the next HUD line never starts with "。"
-            if cut < len(line) and line[cut] in "，。！？,.!?、；;：:）)】」":
-                cut += 1
+            # Keep a closing mark with the preceding character, without exceeding the width.
+            closers = "。，、；：？！）》」』】”’.,!?;:)"
+            if line[cut:].lstrip().startswith(tuple(closers)):
+                back = cut - 1
+                while back > 0 and (line[back] in closers or line[back].isspace()):
+                    back -= 1
+                if back > 0:
+                    cut = back
             piece = line[:cut].rstrip()
             if piece:
                 wrapped.append(piece)

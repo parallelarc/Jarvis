@@ -153,7 +153,13 @@ fun GesturesScreen(open: (NavKey) -> Unit, model: GesturesModel = hiltViewModel(
         }
         if (!setUp) {
             item(key = "band") {
-                Rows({ ValueRow(stringResource(R.string.onboard_band_pair), null, onClick = { open(TopicKey(Topic.BAND.name)) }) })
+                Rows({
+                    ValueRow(
+                        title = stringResource(R.string.topic_band),
+                        value = "虚拟手环 / 配对",
+                        onClick = { open(TopicKey(Topic.BAND.name)) },
+                    )
+                })
                 Spacer(Modifier.height(16.dp))
             }
         }

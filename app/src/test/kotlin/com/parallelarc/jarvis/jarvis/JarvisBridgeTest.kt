@@ -19,6 +19,14 @@ import org.junit.Test
 
 class JarvisBridgeTest {
     @Test
+    fun rejectInvalidServiceAddressesBeforeConnecting() {
+        for (url in listOf("bad host", "localhost:99999", "host:0", "http://user@host", "host?token=example", "ftp://host")) {
+            assertFalse(url, JarvisConfig(serverUrl = url, token = "example").configured)
+        }
+        assertTrue(isValidJarvisServerUrl("wss://mac.example/ws/bridge"))
+    }
+
+    @Test
     fun normalizesHttpLanAndTailscaleUrls() {
         assertEquals("ws://192.168.1.16:18768/ws/bridge", normalizeBridgeWsUrl("http://192.168.1.16:18768"))
         assertEquals("ws://127.0.0.1:18768/ws/bridge", normalizeBridgeWsUrl("127.0.0.1:18768/"))
@@ -26,6 +34,56 @@ class JarvisBridgeTest {
         assertEquals("wss://mac.tailnet.ts.net/ws/bridge", normalizeBridgeWsUrl("https://mac.tailnet.ts.net/"))
         assertEquals("http://192.168.1.16:18768", normalizeHttpBaseUrl("ws://192.168.1.16:18768/ws/bridge"))
         assertEquals("https://mac.tailnet.ts.net", normalizeHttpBaseUrl("wss://mac.tailnet.ts.net/ws/bridge"))
+    }
+
+    @Test
+    fun detectsTailscaleEndpointsAndAllowsTokenFreeTailscaleConfiguration() {
+        val tailscaleUrls = listOf(
+            "100.108.131.12:18768",
+            "http://100.64.0.1:18768",
+            "ws://100.127.255.254:18768/ws/bridge",
+            "http://mac-mini.tail1234.ts.net:18768",
+            "https://MAC-MINI.TAIL1234.TS.NET./",
+            "http://[fd7a:115c:a1e0::1]:18768",
+            "[FD7A:115C:A1E0:ab12::9]:18768",
+        )
+        for (url in tailscaleUrls) {
+            assertTrue("Expected Tailscale URL: $url", isTailscaleServerUrl(url))
+            val cfg = JarvisConfig(serverUrl = url, token = "")
+            assertTrue("Expected token-free Tailscale config to be configured: $url", cfg.isTailscaleTarget)
+            assertTrue("Expected configured=true without token for: $url", cfg.configured)
+        }
+
+        val nonTailscaleUrls = listOf(
+            "",
+            "   ",
+            "http://100.63.255.1:18768",
+            "http://100.128.0.1:18768",
+            "http://192.168.32.12:18768",
+            "http://127.0.0.1:18768",
+            "http://evil-ts.net:18768",
+            "http://100.108.131.12@192.168.32.12:18768",
+        )
+        for (url in nonTailscaleUrls) {
+            assertFalse("Expected non-Tailscale URL: $url", isTailscaleServerUrl(url))
+            assertFalse("Non-Tailscale URL must require non-blank token: $url", JarvisConfig(serverUrl = url, token = "").configured)
+        }
+        assertTrue(JarvisConfig(serverUrl = "http://192.168.32.12:18768", token = "valid-lan-token").configured)
+
+        // Request auth header helper: always sends X-Jarvis-Client=android, never sends empty "Bearer " when token is blank.
+        val tokenlessReq = okhttp3.Request.Builder()
+            .url("http://100.108.131.12:18768/api/v1/status")
+            .applyJarvisClientAuth("   ")
+            .build()
+        assertEquals("android", tokenlessReq.header("X-Jarvis-Client"))
+        assertNull(tokenlessReq.header("Authorization"))
+
+        val bearerReq = okhttp3.Request.Builder()
+            .url("http://192.168.32.12:18768/api/v1/status")
+            .applyJarvisClientAuth("  test-token-123  ")
+            .build()
+        assertEquals("android", bearerReq.header("X-Jarvis-Client"))
+        assertEquals("Bearer test-token-123", bearerReq.header("Authorization"))
     }
 
     @Test
@@ -271,7 +329,7 @@ class JarvisBridgeTest {
         assertEquals(raw.indexOf("今日安排"), deck.offsets[0])
         assertEquals("今日安排", deck.pages[0].lines().first())
         assertTrue(deck.pages.all { it.lines().size <= 7 })
-        assertTrue(deck.pages.all { page -> page.lines().all { visualCols(it) <= 32 } })
+        assertTrue(deck.pages.all { page -> page.lines().all { visualCols(it) <= 30 } })
         assertTrue(deck.pages.none { it.contains("**") || it.contains('`') || it.contains("# ") })
         for (i in deck.offsets.indices) {
             val offset = deck.offsets[i]
@@ -306,10 +364,11 @@ class JarvisBridgeTest {
         assertEquals(3, paginateLocalHudWithOffsets(plain).pages.size)
         assertEquals(listOf(1, 4, 7).map { plain.indexOf("第${it}条") }, paginateLocalHudWithOffsets(plain).offsets)
 
-        // Kinsoku, wrapping and page size match the line wrapper that shipped before offsets were tracked.
-        for (sample in listOf(plain, raw.replace("`Jarvis`", "发布"), "短句", "全角标点与避头规则测试，第二句。", "   ", "```\nval x = 1\n```\n后记。")) {
-            val trimmed = sample.trim()
-            assertEquals(legacyWrap(trimmed), paginateLocalHud(trimmed).flatMap { it.lines() })
+        for (sample in listOf("字".repeat(15) + "。下一句", "字".repeat(15) + "！”后续", "a".repeat(29) + "🚲结束")) {
+            val lines = paginateLocalHud(sample).flatMap { it.lines() }
+            assertEquals(sample, lines.joinToString(""))
+            assertEquals(lines, paginateLocalHudWithOffsets(sample).pages.flatMap { it.lines() })
+            assertTrue(lines.all { visualCols(it) <= 30 && it.first() !in "。！”" && !it.first().isLowSurrogate() })
         }
         assertEquals(listOf("[代码详见电脑]", "后记。"), paginateLocalHudWithOffsets("```\nval x = 1\n```\n后记。").pages[0].lines())
         assertTrue(paginateLocalHudWithOffsets("   ").pages.isEmpty())
@@ -457,44 +516,118 @@ class JarvisBridgeTest {
         assertEquals("hello", emitted.toString())
     }
 
-    private fun visualCols(line: String): Int = line.sumOf { if (it.code <= 0x024F) 1 else 2 }
+    private fun visualCols(line: String): Int = line.codePoints().map { if (it < 128) 1 else 2 }.sum()
 
-    /** Reference copy of the waveguide line wrapping that shipped before offsets were tracked. */
-    private fun legacyWrap(clean: String): List<String> {
-        val wrapped = ArrayList<String>()
-        for (rawLine in clean.split('\n')) {
-            val line = rawLine.trim()
-            if (line.isEmpty()) continue
-            val sb = StringBuilder()
-            var cols = 0
-            var i = 0
-            while (i < line.length) {
-                val ch = line[i]
-                val w = if (ch.code <= 0x024F) 1 else 2
-                if (cols + w > 30 && sb.isNotEmpty()) {
-                    if (ch in "。，、；：？！）》」』】,.!?;:)" && cols + w <= 32) {
-                        sb.append(ch)
-                        wrapped.add(sb.toString().trim())
-                        sb.clear()
-                        cols = 0
-                        i++
-                        continue
-                    }
-                    wrapped.add(sb.toString().trim())
-                    sb.clear()
-                    cols = 0
-                }
-                if (sb.isEmpty() && ch == ' ') {
-                    i++
-                    continue
-                }
-                sb.append(ch)
-                cols += w
-                i++
-            }
-            if (sb.isNotEmpty()) wrapped.add(sb.toString().trim())
+    @Test
+    fun defaultsKeepGlassesMicClosedDuringPlaybackAndAllowFollowUpAfterward() {
+        val defaultCfg = JarvisConfig()
+        assertFalse(defaultCfg.fullDuplexBargeIn)
+        assertTrue(defaultCfg.continuousFollowUp)
+        assertEquals(8.0, FOLLOW_UP_NO_SPEECH_TIMEOUT_SEC, 0.0)
+    }
+
+    @Test
+    fun followUpHudPreservesAnswerWithinSevenLinesAndThirtyVisualColumns() {
+        // 1. Single-page <= 6 lines: keeps all lines below the follow-up header (<= 7 lines, <= 30 visual cols).
+        val single6 = (1..6).joinToString("\n") { "第${it}行简明回答内容" }
+        val rendered6 = formatFollowUpHudPage(listOf(single6), 0)
+        val lines6 = rendered6.lines()
+        assertEquals(7, lines6.size)
+        assertEquals("● 续听中 · 可直接追问", lines6.first())
+        assertEquals((1..6).map { "第${it}行简明回答内容" }, lines6.drop(1))
+        assertTrue(lines6.all { visualCols(it) <= 30 })
+
+        // 2. Single-page 7 lines: caps follow-up view at 1 header + 6 body = 7 lines, while formatLocalHudPage restores all 7 lines!
+        val single7 = (1..7).joinToString("\n") { "第${it}行满页回答内容" }
+        val single7Deck = listOf(single7)
+        val rendered7 = formatFollowUpHudPage(single7Deck, 0)
+        val lines7 = rendered7.lines()
+        assertEquals(7, lines7.size)
+        assertEquals("● 续听中 · 直接追问", lines7.first())
+        assertEquals((1..6).map { "第${it}行满页回答内容" }, lines7.drop(1))
+        assertTrue(lines7.all { visualCols(it) <= 30 })
+        assertEquals(7, formatLocalHudPage(single7Deck, 0).lines().size)
+        assertEquals("第7行满页回答内容", formatLocalHudPage(single7Deck, 0).lines().last())
+
+        // 3. Multi-page deck (including two-digit page counts): 1 header + 6 body lines <= 7 lines, <= 30 visual cols.
+        val longText = (1..12).joinToString("\n") { "第${it}条：光波导镜片多页自动排版与免唤醒连续追问保留阅读测试。" }
+        val multiDeck = paginateLocalHud(longText)
+        assertTrue(multiDeck.size >= 3)
+        for (idx in multiDeck.indices) {
+            val pageText = formatFollowUpHudPage(multiDeck, idx)
+            val pageLines = pageText.lines()
+            assertTrue("page $idx must stay <= 7 lines, got ${pageLines.size}", pageLines.size <= 7)
+            assertEquals("● 续听中 ${idx + 1}/${multiDeck.size} · 直接追问", pageLines.first())
+            assertTrue("header must fit <= 30 visual cols: ${visualCols(pageLines.first())}", visualCols(pageLines.first()) <= 30)
+            assertTrue(pageLines.drop(1).all { visualCols(it) <= 30 })
         }
-        return wrapped
+
+        // Two-digit page index (e.g. 12/15) still fits strictly within 30 visual columns.
+        val twelvePages = List(15) { "正文第一行\n正文第二行" }
+        val header12 = formatFollowUpHudPage(twelvePages, 11).lines().first()
+        assertEquals("● 续听中 12/15 · 直接追问", header12)
+        assertTrue("12/15 header visualCols=${visualCols(header12)}", visualCols(header12) <= 30)
+        assertEquals("", formatFollowUpHudPage(emptyList(), 0))
+    }
+
+    @Test
+    fun shortAnswersDrainBeforeStopResetsThePlaybackHead() = runBlocking {
+        // Simulate the phone's 24 kHz tracker, including an initial Bluetooth startup delay.
+        for ((expected, initial) in listOf(23_967L to 1_800L, 58_524L to 13_056L, 2_400L to 0L)) {
+            var clock = 0L
+            var stoppedAt: Long? = null
+            fun head() = if (stoppedAt != null) 0L else minOf(expected, initial + (clock - 360L).coerceAtLeast(0) * 24)
+            val played = awaitStreamingTrackDrain(
+                expectedFrames = expected,
+                stopTrack = { stoppedAt = clock },
+                playedFrames = ::head,
+                nowMs = { clock },
+                waitMs = { clock += it },
+            )
+            assertEquals(expected, played)
+            val lastFrameMs = 360L + (expected - initial + 23L) / 24L
+            assertTrue(checkNotNull(stoppedAt) in lastFrameMs..(lastFrameMs + 250L))
+            assertEquals(0L, head())
+        }
+    }
+
+    @Test
+    fun aStalledPlaybackHeadTimesOutWithoutClaimingTheMissingSamples() = runBlocking {
+        for (stalledAt in listOf(0L, 47_040L)) {
+            var clock = 0L
+            var stops = 0
+            val played = awaitStreamingTrackDrain(
+                expectedFrames = 48_000L,
+                stopTrack = { stops++ },
+                playedFrames = { stalledAt },
+                nowMs = { clock },
+                waitMs = { clock += it },
+            )
+            assertEquals(stalledAt, played)
+            assertEquals(1, stops)
+            assertTrue(clock in ((48_000L - played) / 24L)..4_000L)
+        }
+    }
+
+    @Test
+    fun interruptionDuringDrainLeavesTheCancelledTrackAlone() = runBlocking {
+        for (initial in listOf(0L, 48_000L)) {
+            var cancelled = false
+            var touchedAfterCancellation = false
+            awaitStreamingTrackDrain(
+                expectedFrames = 48_000L,
+                stopTrack = { touchedAfterCancellation = true },
+                playedFrames = {
+                    if (cancelled) touchedAfterCancellation = true
+                    initial
+                },
+                isCancelled = { cancelled },
+                nowMs = { 0L },
+                waitMs = { cancelled = true },
+            )
+            assertTrue(cancelled)
+            assertFalse(touchedAfterCancellation)
+        }
     }
 
     private fun toneFrame(durationMs: Int, amplitude: Int): ByteArray {

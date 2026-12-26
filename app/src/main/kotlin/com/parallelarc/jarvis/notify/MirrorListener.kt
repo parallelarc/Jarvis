@@ -251,7 +251,7 @@ class MirrorListener : NotificationListenerService(), Messaging {
         @Suppress("DEPRECATION")
         val last = (extras.getParcelableArray(Notification.EXTRA_MESSAGES))?.lastOrNull() as? Bundle
         @Suppress("DEPRECATION")
-        val person = last?.getParcelable("sender_person") as? Person
+        val person = last?.getParcelable<android.os.Parcelable>("sender_person") as? Person
         val sender = last?.getCharSequence("sender")?.toString()
             ?: person?.name?.toString()
             ?: extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()

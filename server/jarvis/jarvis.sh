@@ -9,7 +9,6 @@ VENV_PY="$HOME/Library/Caches/jarvis-build/p1/venv/bin/python"
 LOG_DIR="$HOME/Library/Caches/jarvis-build/p1"
 LABEL="com.parallelarc.jarvisd"
 PORT="${JARVIS_PORT:-18768}"
-TOKEN_FILE="../../secrets/jarvis.token"
 
 ensure_ready() {
   git -C ../.. config core.hooksPath .githooks >/dev/null 2>&1 || true
@@ -25,12 +24,11 @@ setup_usb_reverse() {
 }
 
 print_endpoints() {
-  local tok lan_ip ts_ip
-  tok="$(tr -d '\r\n' < "$TOKEN_FILE" 2>/dev/null || true)"
+  local lan_ip ts_ip
   lan_ip="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || echo '127.0.0.1')"
   ts_ip=""
-  if [[ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]]; then
-    ts_ip="$(/Applications/Tailscale.app/Contents/MacOS/Tailscale ip -4 2>/dev/null | head -n1 || true)"
+  if [[ -x /Applications/Tailscale.app/Contents/MacOS/tailscale ]]; then
+    ts_ip="$(/Applications/Tailscale.app/Contents/MacOS/tailscale ip -4 2>/dev/null | head -n1 || true)"
   elif command -v tailscale >/dev/null 2>&1; then
     ts_ip="$(tailscale ip -4 2>/dev/null | head -n1 || true)"
   fi
@@ -41,8 +39,8 @@ print_endpoints() {
   if [[ -n "$ts_ip" ]]; then
     echo "  Tailscale URL (5G)   : http://${ts_ip}:${PORT}"
   fi
-  echo "  Bearer Token         : ${tok}"
-  echo "  Watch Toggle URL     : http://${lan_ip}:${PORT}/api/v1/talk/toggle?token=${tok}"
+  echo "  Token file           : secrets/jarvis.token (keep private)"
+  echo "  Watch Toggle URL     : http://${lan_ip}:${PORT}/api/v1/talk/toggle (use Authorization header)"
   echo "------------------------------------------------------------"
 }
 
@@ -52,7 +50,8 @@ case "${1:-status}" in
     "$VENV_PY" register_mcp.py
     if ! launchctl list "$LABEL" >/dev/null 2>&1; then
       launchctl submit -l "$LABEL" -o "$LOG_DIR/jarvisd.log" -e "$LOG_DIR/jarvisd-error.log" -- \
-        /usr/bin/env "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
+        /usr/bin/env "HOME=$HOME" \
+        "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" \
         "JARVIS_PORT=$PORT" \
         "$VENV_PY" -u "$PWD/jarvisd.py"
       sleep 1
@@ -78,11 +77,8 @@ case "${1:-status}" in
     "./$(basename "$0")" start
     ;;
   status)
-    ensure_ready
-    setup_usb_reverse
     launchctl list "$LABEL" 2>/dev/null | grep -E 'PID|LastExitStatus' || echo "$LABEL is not running"
     print_endpoints
-    tail -n 15 "$LOG_DIR/jarvisd.log" 2>/dev/null || true
     ;;
   logs)
     tail -n 50 -f "$LOG_DIR/jarvisd.log" "$LOG_DIR/jarvisd-error.log"

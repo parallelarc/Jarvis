@@ -525,7 +525,7 @@
     <string name="topic_live">Live view</string>
     <string name="topic_privacy">Privacy</string>
     <string name="topic_phone">Phone access</string>
-    <string name="topic_band">Neural Band</string>
+    <string name="topic_band">Virtual band diagnostics</string>
     <string name="band_battery">Battery</string>
     <string name="band_percent" translatable="false">%1$d%%</string>
 

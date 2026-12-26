@@ -11,10 +11,6 @@ const val STAGE_ASPECT = 1.02f
 /** The pool's centre, in widths from the top: where the floor under the pair projects, a touch forward. */
 const val POOL_Y = 0.575f
 
-/** The strip the home's stage folds down to under the status bar, and how small the pair is in it. */
-val HOME_STRIP = 200.dp
-const val HOME_STRIP_SCALE = 0.75f
-
 /** The rounded top corners of a sheet that slides up under a stage. */
 val SHEET_RADIUS = 28.dp
 

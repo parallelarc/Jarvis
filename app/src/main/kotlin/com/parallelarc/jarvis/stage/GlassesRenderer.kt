@@ -206,17 +206,6 @@ class GlassesRenderer(context: Context, private val light: LightFrame, private v
         }
     }
 
-    /** Nothing on screen shows the pair: no frames are drawn until it is wanted again. */
-    var paused = false
-        set(value) {
-            if (field == value) return
-            field = value
-            if (!value) {
-                lastSignature = FloatArray(0)
-                invalidate()
-            }
-        }
-
     /** Ask for a frame; cheap to call every vsync, it draws only if something changed. */
     fun invalidate() {
         if (pending || destroyed) return
@@ -230,7 +219,6 @@ class GlassesRenderer(context: Context, private val light: LightFrame, private v
     }
 
     private fun draw(frameTimeNanos: Long) {
-        if (paused) return
         val t = target ?: return
         val chain = t.chain ?: return
         val asset = asset ?: return
@@ -431,6 +419,8 @@ class GlassesRenderer(context: Context, private val light: LightFrame, private v
         choreographer.removeFrameCallback(onFrame)
         target?.release()
         target = null
+        // A quick tab switch can dispose the profile while the asset is still loading.
+        if (asset != null && !loaded) resources.asyncCancelLoad()
         asset?.let { loader.destroyAsset(it) }
         resources.destroy()
         loader.destroy()

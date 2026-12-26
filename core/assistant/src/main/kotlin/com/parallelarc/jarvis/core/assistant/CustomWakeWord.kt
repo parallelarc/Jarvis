@@ -14,13 +14,31 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+
+internal interface StreamOpusDecoder {
+    fun decode16k(packet: ByteArray): List<ShortArray>
+    fun close()
+}
+
+private class MediaCodecStreamOpusDecoder : StreamOpusDecoder {
+    private val codec: MediaCodec = opusDecoder()
+    private val info = MediaCodec.BufferInfo()
+    override fun decode16k(packet: ByteArray): List<ShortArray> = codec.decode16k(packet, 0, info)
+    override fun close() {
+        runCatching { codec.stop() }
+        runCatching { codec.release() }
+    }
+}
 
 /** What the glasses answered to an enrolment. */
 data class WakeWordResult(val success: Boolean, val error: String, val wakeword: String, val transcript: String, val enrollmentId: String)
@@ -35,6 +53,7 @@ class CustomWakeWord internal constructor(
     private val send: suspend (Int, ByteArray) -> Boolean,
     // The glasses' mic as a Bluetooth headset, for when they send no audio over the link.
     private val headset: suspend (Long, (String) -> Unit, (Int) -> Unit) -> ByteArray?,
+    private val createStreamDecoder: () -> StreamOpusDecoder = { MediaCodecStreamOpusDecoder() },
 ) {
     private val _notes = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val notes: SharedFlow<String> = _notes.asSharedFlow()
@@ -66,6 +85,76 @@ class CustomWakeWord internal constructor(
 
     @Volatile
     private var streamChannel: Channel<Pair<Int, ByteArray>>? = null
+
+    private val streamMutex = Mutex()
+    private val openStreamSessions: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Notified whenever a `streamContinuous` `EV_SESSION_BEGIN (390)` session opens (`true`) or closes (`false`). */
+    @Volatile
+    var onSessionStateChanged: ((sessionId: String, open: Boolean) -> Unit)? = null
+
+    internal fun activeOpenSessionsForTest(): Set<String> = openStreamSessions.toSet()
+
+    /** Close any `EV_SESSION_BEGIN (390)` sessions that remain tracked in memory so hardware wake-word DSP re-arms. */
+    suspend fun closeLingeringSessions() {
+        val snapshot = openStreamSessions.toList()
+        if (snapshot.isEmpty()) return
+        withContext(NonCancellable) {
+            for (sid in snapshot) {
+                endSessionSafely(sid)
+            }
+        }
+    }
+
+    private suspend fun endSessionSafely(sess: String): Boolean {
+        var closed = runCatching { withTimeoutOrNull(800L) { end(sess) } == true }.getOrDefault(false)
+        if (!closed) {
+            delay(60L)
+            closed = runCatching { withTimeoutOrNull(800L) { end(sess) } == true }.getOrDefault(false)
+        }
+        if (closed) {
+            openStreamSessions.remove(sess)
+            runCatching { onSessionStateChanged?.invoke(sess, false) }
+        }
+        return closed
+    }
+
+    /**
+     * Stop active capture (`394 false`), wait for `MT_STREAMER_END (6101)` (or 130 ms of post-stop silence, bounded to
+     * 420 ms) while [ch] is still wired to [streamChannel], and only THEN send `EV_SESSION_END (391)`.
+     * On `greatwhite` `v131`, sending `391` 0 ms after `394 false` while the streamer HAL is still `CAPTURING` can drop
+     * `391` and leave the `390` session open, muting all subsequent `"Hi Jarvis"` hardware wake-word detections.
+     */
+    private suspend fun stopCaptureAndCloseSession(
+        ch: Channel<Pair<Int, ByteArray>>,
+        req: String?,
+        sess: String?,
+    ) {
+        while (ch.tryReceive().isSuccess) {
+            // Drain stale pre-stop packets so we await the post-stop 6101 marker.
+        }
+        var sawStreamerEnd = false
+        if (req != null) {
+            runCatching { withTimeoutOrNull(600L) { capture(false, req) } }
+            val deadlineMs = System.nanoTime() / 1_000_000L + 420L
+            while (true) {
+                val remainingMs = deadlineMs - (System.nanoTime() / 1_000_000L)
+                if (remainingMs <= 0L) break
+                val ev = withTimeoutOrNull(minOf(130L, remainingMs)) { ch.receive() } ?: break
+                if (ev.first == MT_STREAMER_END) {
+                    sawStreamerEnd = true
+                    break
+                }
+            }
+        }
+        if (sess != null) {
+            val ok = endSessionSafely(sess)
+            if (!sawStreamerEnd && ok) {
+                delay(50L)
+                runCatching { withTimeoutOrNull(500L) { end(sess) } }
+            }
+        }
+    }
 
     private val _level = MutableStateFlow(0f)
 
@@ -143,11 +232,10 @@ class CustomWakeWord internal constructor(
         onStarted: () -> Unit,
         onRollover: (Int) -> Unit = {},
         onPcm16k: (ByteArray) -> Unit,
-    ) {
+    ) = streamMutex.withLock {
         check(take == null && streamChannel == null) { "AUDIO_BUSY" }
         val ch = Channel<Pair<Int, ByteArray>>(256)
-        val codec = opusDecoder()
-        val info = MediaCodec.BufferInfo()
+        val codec = createStreamDecoder()
         val frameBuf = ByteBuffer.allocate(1280).order(ByteOrder.LITTLE_ENDIAN)
         var notifiedStart = false
         var segment = 0
@@ -168,6 +256,8 @@ class CustomWakeWord internal constructor(
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val session = begin("Hey Meta") ?: error("NO_GLASSES_MIC")
+                openStreamSessions.add(session)
+                runCatching { onSessionStateChanged?.invoke(session, true) }
                 val request = UUID.randomUUID().toString()
                 activeSession = session
                 activeRequest = request
@@ -198,7 +288,7 @@ class CustomWakeWord internal constructor(
                             for (pkt in packetsOf(data)) {
                                 if (pkt.isEmpty()) continue
                                 segmentPackets++
-                                for (samples in codec.decode16k(pkt, 0, info)) {
+                                for (samples in codec.decode16k(pkt)) {
                                     if (!notifiedStart && samples.any { it.toInt() != 0 }) {
                                         notifiedStart = true
                                         onStarted()
@@ -219,12 +309,13 @@ class CustomWakeWord internal constructor(
                     }
                 }
 
-                withContext(NonCancellable) {
-                    runCatching { withTimeoutOrNull(450) { capture(false, request) } }
-                    runCatching { withTimeoutOrNull(450) { end(session) } }
-                }
-                activeSession = null
+                val reqToClose = activeRequest
+                val sessToClose = activeSession
                 activeRequest = null
+                activeSession = null
+                withContext(NonCancellable) {
+                    stopCaptureAndCloseSession(ch, reqToClose, sessToClose)
+                }
                 if (retryOpening) {
                     delay(75L)
                     continue
@@ -233,18 +324,21 @@ class CustomWakeWord internal constructor(
                 onRollover(segment)
             }
         } finally {
-            streamChannel = null
-            ch.cancel()
             _level.value = 0f
             runCatching { flushPartial(true) }
-            withContext(NonCancellable) {
-                val req = activeRequest
-                val sess = activeSession
-                if (req != null) runCatching { withTimeoutOrNull(800) { capture(false, req) } }
-                if (sess != null) runCatching { withTimeoutOrNull(800) { end(sess) } }
+            val reqToClose = activeRequest
+            val sessToClose = activeSession
+            activeRequest = null
+            activeSession = null
+            try {
+                withContext(NonCancellable) {
+                    stopCaptureAndCloseSession(ch, reqToClose, sessToClose)
+                }
+            } finally {
+                if (streamChannel === ch) streamChannel = null
+                ch.cancel()
+                runCatching { codec.close() }
             }
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
         }
     }
 

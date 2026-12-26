@@ -13,7 +13,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -29,7 +28,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -52,17 +50,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.MutableFloatState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -70,16 +62,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -88,64 +73,40 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.parallelarc.jarvis.R
-import com.parallelarc.jarvis.band.BandErrand
-import com.parallelarc.jarvis.band.BandLink
-import com.parallelarc.jarvis.band.BandPair
 import com.parallelarc.jarvis.connection.GlassesService
-import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.GlassesTarget
-import com.parallelarc.jarvis.core.connection.isDisplayBuild
 import com.parallelarc.jarvis.core.design.Jarvis
-import com.parallelarc.jarvis.core.design.JarvisColors
 import com.parallelarc.jarvis.core.identity.IdentityStore
 import com.parallelarc.jarvis.core.identity.provision.ProvisionStep
-import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.log.EventLog
 import com.parallelarc.jarvis.login.MetaLogin
 import com.parallelarc.jarvis.settings.CARD_RADIUS
 import com.parallelarc.jarvis.settings.Hairline
 import com.parallelarc.jarvis.settings.Need
-import com.parallelarc.jarvis.settings.Pills
 import com.parallelarc.jarvis.settings.ProgressBar
 import com.parallelarc.jarvis.settings.Spinner
 import com.parallelarc.jarvis.settings.WidePill
-import com.parallelarc.jarvis.settings.errandProblem
 import com.parallelarc.jarvis.settings.openAppPage
 import com.parallelarc.jarvis.settings.openListenerPage
-import com.parallelarc.jarvis.settings.pairWords
-import com.parallelarc.jarvis.stage.LightLook
 import com.parallelarc.jarvis.stage.LocalStage
-import com.parallelarc.jarvis.stage.Mood
 import com.parallelarc.jarvis.stage.SETTLE_EASE
-import com.parallelarc.jarvis.stage.STAGE_ASPECT
 import com.parallelarc.jarvis.stage.StageDebug
-import com.parallelarc.jarvis.stage.StageLight
-import com.parallelarc.jarvis.stage.lookOf
-import com.parallelarc.jarvis.stage.nod
-import com.parallelarc.jarvis.stage.shake
-import com.parallelarc.jarvis.stage.stageSpot
 import com.parallelarc.jarvis.ui.JarvisIcons
 import com.parallelarc.jarvis.ui.asHeading
 import com.parallelarc.jarvis.ui.rememberHaptics
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
-import kotlin.math.ceil
-import kotlin.math.exp
-import kotlin.math.max
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** The setup's pages, in order. */
-enum class Page { WELCOME, ACCESS, LOGIN, PAIRING, LINKING, BAND }
+enum class Page { WELCOME, ACCESS, LOGIN, PAIRING, LINKING }
 
 /** What the setup asks of the phone, in order. Nearby Wi-Fi goes with nearby devices: Android asks for both at once. */
 private val ASKED = listOf(Need.NEARBY, Need.NOTIFY, Need.LISTENER, Need.CONTACTS, Need.MIC, Need.LOCATION, Need.LOCATION_ALWAYS)
@@ -157,9 +118,6 @@ class OnboardingViewModel @Inject constructor(
     val provisioner: Provisioner,
     private val nearby: NearbyGlasses,
     private val store: IdentityStore,
-    private val connection: GlassesConnection,
-    val bandPair: BandPair,
-    val bandLink: BandLink,
     private val log: EventLog,
 ) : ViewModel() {
     var page by mutableStateOf(Page.WELCOME)
@@ -304,19 +262,7 @@ class OnboardingViewModel @Inject constructor(
         page = Page.LOGIN
     }
 
-    /** The pair just set up, connected at once so a Display can be told apart and its band paired. */
     fun connect(target: GlassesTarget) = GlassesService.start(context, target)
-
-    /** True for a Display, false for other glasses, null until the session with [serial] is up. */
-    fun display(serial: String): Flow<Boolean?> = connection.state.map { s ->
-        val build = s.info?.build
-        if (s.target?.serial == serial && s.link == LinkState.READY && build != null) isDisplayBuild(build) else null
-    }.distinctUntilChanged()
-
-    fun toBand() {
-        bandPair.reset()
-        go(Page.BAND)
-    }
 
     /** Bond the chosen pair if it is not, then make this phone its owner. */
     fun link() {
@@ -345,7 +291,7 @@ class OnboardingViewModel @Inject constructor(
     }
 }
 
-/** The setup over the shared stage: welcome, access, login, pairing, then the change of owner. */
+/** Device setup: welcome, access, login, pairing, then the change of owner. */
 @Composable
 fun OnboardingScreen(
     welcome: Boolean,
@@ -364,20 +310,16 @@ fun OnboardingScreen(
     LaunchedEffect(debugPage) { debugPage?.let { p -> Page.entries.firstOrNull { it.name == p }?.let(model::go) } }
 
     val page = model.page
-    val stage = LocalStage.current
-    val colors = Jarvis.colors
+    val intro = LocalStage.current.intro
     val haptics = rememberHaptics()
     val status by model.provisioner.status.collectAsStateWithLifecycle()
-    val band by model.bandPair.status.collectAsStateWithLifecycle()
-    val busy = page == Page.LINKING && status is Provisioner.Status.Running ||
-        page == Page.BAND && band is BandPair.Status.Running
+    val busy = page == Page.LINKING && status is Provisioner.Status.Running
     val done = status as? Provisioner.Status.Done
     // Back does nothing mid-handover, which it would cut half done; once the pair is owned it finishes, as Open does.
     BackHandler {
         when {
             busy -> Unit
-            done != null && (page == Page.LINKING || page == Page.BAND) -> {
-                model.bandPair.reset()
+            done != null && page == Page.LINKING -> {
                 model.provisioner.reset()
                 onDone(done.target)
             }
@@ -390,11 +332,8 @@ fun OnboardingScreen(
 
     // The welcome opens on the mark: at launch it is already playing, opened later it plays again from here.
     val withMark = remember { welcome && page == Page.WELCOME }
-    val replay = remember { (withMark && !stage.intro.showing).also { if (it) stage.intro.arm() } }
-    LaunchedEffect(Unit) { if (replay) stage.intro.play { haptics.tick(0.4f) } }
-
-    val demo = page == Page.PAIRING
-    val story = rememberPairingStory(demo)
+    val replay = remember { (withMark && !intro.showing).also { if (it) intro.arm() } }
+    LaunchedEffect(Unit) { if (replay) intro.play { haptics.tick(0.4f) } }
 
     val context = LocalContext.current
     var accessTick by remember { mutableIntStateOf(0) }
@@ -404,64 +343,14 @@ fun OnboardingScreen(
     }
     val granted = remember(accessTick) { ASKED.count { it.granted(context) } }
     val failed = page == Page.LINKING && (model.bondFailure != null || status is Provisioner.Status.Failed)
-    val closedDemo by remember { derivedStateOf { story.clock.floatValue in Demo.FOLD..Demo.OPEN } }
-    val closed = when (page) {
-        Page.PAIRING -> closedDemo
-        Page.LINKING -> done == null
-        else -> false
-    }
-    StageLight(pageLook(page, granted, done != null, failed, band, colors))
-    LaunchedEffect(Unit) { if (welcome && page == Page.WELCOME) stage.light.dark() }
-    LaunchedEffect(done != null) {
-        if (done != null) {
-            haptics.connected()
-            stage.light.flash()
-            delay(500)
-            stage.pose.nod()
-        }
-    }
-    LaunchedEffect(failed) {
-        if (failed) {
-            haptics.error()
-            stage.light.flicker()
-            stage.pose.shake()
-        }
-    }
+    LaunchedEffect(done != null) { if (done != null) haptics.connected() }
+    LaunchedEffect(failed) { if (failed) haptics.error() }
     LaunchedEffect(granted) {
-        if (granted > 0 && page == Page.ACCESS) {
-            haptics.tick(0.6f)
-            stage.pose.nod()
-        }
+        if (granted > 0 && page == Page.ACCESS) haptics.tick(0.6f)
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val density = LocalDensity.current
-        val widthPx = with(density) { maxWidth.toPx() }
-        val heightPx = with(density) { maxHeight.toPx() }
+    Box(Modifier.fillMaxSize()) {
         val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val topPx = with(density) { top.toPx() }
-        val stagePx = widthPx / STAGE_ASPECT
-        val placed = page.placement(heightPx, topPx, stagePx)
-        val centre by animateFloatAsState(placed.centre, spring(dampingRatio = 0.9f, stiffness = 40f), label = "centre")
-        val scale by animateFloatAsState(placed.scale, spring(dampingRatio = 0.9f, stiffness = 40f), label = "scale")
-        val liveliness = when (page) {
-            Page.PAIRING -> 0.12f
-            Page.LINKING -> if (done != null) 1f else 1.3f
-            else -> 0.6f
-        }
-        stageSpot(closed, liveliness) {
-            val s = scale * story.zoom.floatValue
-            val h = stagePx * max(s, 1f)
-            this.top = centre - h / 2
-            height = h
-            this.scale = s
-            pivotX = story.pivot.floatValue
-            pivotY = 0.5f
-            shift = (h - stagePx) / 2
-            alpha = 1f
-        }
-        if (demo) Marks(story.clock)
-
         val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         AnimatedContent(
             targetState = page,
@@ -471,110 +360,27 @@ fun OnboardingScreen(
             },
             label = "page",
         ) { shown ->
-            val contentTop = with(density) { shown.placement(heightPx, topPx, stagePx).contentTop.toDp() }
-            val frame = Modifier.fillMaxSize().padding(top = top, bottom = bottom + 20.dp).padding(horizontal = 24.dp).padding(top = contentTop)
+            val frame = Modifier.fillMaxSize().padding(top = top + 24.dp, bottom = bottom + 20.dp).padding(horizontal = 24.dp)
             when (shown) {
-                Page.WELCOME -> WelcomePage(welcome, frame, before = { if (withMark) stage.intro.awaitLetGo() }, onBegin = { model.next() }, onRestore = onRestore)
+                Page.WELCOME -> WelcomePage(welcome, frame, before = { if (withMark) intro.awaitLetGo() }, onBegin = { model.next() }, onRestore = onRestore)
                 Page.ACCESS -> AccessPage(model, accessTick, { accessTick++ }, frame)
                 Page.LOGIN -> LoginPage(model, onLogin, onEventLog, onRestore, frame)
-                Page.PAIRING -> PairingPage(model, story.clock, frame)
+                Page.PAIRING -> PairingPage(model, frame)
                 Page.LINKING -> LinkingPage(model, status, onDone, frame)
-                Page.BAND -> BandPage(model, status, onDone, frame)
             }
         }
     }
 }
 
-private class PairingStory(val clock: MutableFloatState, val zoom: MutableFloatState, val pivot: MutableFloatState)
-
-/** The pairing page's story runs on one clock; elsewhere it rests at 0 and the pair turns home. */
-@Composable
-private fun rememberPairingStory(demo: Boolean): PairingStory {
-    val stage = LocalStage.current
-    val clock = remember { mutableFloatStateOf(0f) }
-    val zoom = remember { mutableFloatStateOf(1f) }
-    val pivot = remember { mutableFloatStateOf(0.5f) }
-    val debugTime by StageDebug.demoAt.collectAsStateWithLifecycle()
-    LaunchedEffect(demo) { if (demo) clock.floatValue = 0f }
-    val demoNow by rememberUpdatedState(demo)
-    val debugNow by rememberUpdatedState(debugTime)
-    LaunchedEffect(stage) {
-        var last = 0L
-        val pose = stage.pose
-        while (true) {
-            withFrameNanos { now ->
-                val dt = if (last == 0L) 0f else ((now - last) / 1e9f).coerceAtMost(0.05f)
-                last = now
-                val on = demoNow
-                if (on) clock.floatValue = debugNow ?: ((clock.floatValue + dt) % Demo.LOOP)
-                val t = clock.floatValue
-                val k = 1f - exp(-dt / FOLLOW_SECONDS)
-                pose.viewYaw += ((if (on) Demo.yaw(t) else 0f) - pose.viewYaw) * k
-                pose.viewPitch += ((if (on) Demo.pitch(t) else 0f) - pose.viewPitch) * k
-                pose.button = if (on) Demo.button(t) else (pose.button - dt * 4f).coerceAtLeast(0f)
-                pose.innerLed = if (on) Demo.led(t) else (pose.innerLed - dt * 4f).coerceAtLeast(0f)
-                val slow = 1f - exp(-dt / CAMERA_SECONDS)
-                zoom.floatValue += ((if (on) Demo.zoom(t) else 1f) - zoom.floatValue) * slow
-                val towards = (if (on) Demo.focus(t) else null)?.let { stage.renderer.partOnScreen(it)?.first } ?: 0.5f
-                pivot.floatValue += (towards.coerceIn(0.15f, 0.85f) - pivot.floatValue) * slow
-                stage.renderer.invalidate()
-            }
-        }
-    }
-    DisposableEffect(stage) {
-        onDispose {
-            stage.pose.viewYaw = 0f
-            stage.pose.viewPitch = 0f
-            stage.pose.button = 0f
-            stage.pose.innerLed = 0f
-        }
-    }
-    return remember { PairingStory(clock, zoom, pivot) }
-}
-
-/** The stage light on each page; on the access page it warms as Jarvis gets what it asks for. */
-private fun pageLook(page: Page, granted: Int, done: Boolean, failed: Boolean, band: BandPair.Status, colors: JarvisColors): LightLook = when (page) {
-    Page.WELCOME -> lookOf(Mood.CONNECTED, colors)
-    Page.ACCESS -> {
-        val f = granted / ASKED.size.toFloat()
-        LightLook(lerp(colors.lightCold, colors.lightNeutral, f), lerp(colors.lightCold, colors.lightWarm, f), level = 0.3f + 0.65f * f, spread = 0.8f + 0.2f * f, breathSeconds = 9f, breathDepth = 0.06f)
-    }
-    Page.LOGIN -> lookOf(Mood.CONNECTED, colors).copy(level = 0.8f)
-    Page.PAIRING -> lookOf(Mood.SEARCHING, colors)
-    Page.LINKING -> when {
-        done -> lookOf(Mood.CONNECTED, colors)
-        failed -> lookOf(Mood.FAR, colors)
-        else -> lookOf(Mood.SEARCHING, colors).copy(breathSeconds = 2.2f)
-    }
-    Page.BAND -> when (band) {
-        is BandPair.Status.Running -> lookOf(Mood.SEARCHING, colors).copy(breathSeconds = 2.2f)
-        is BandPair.Status.Failed -> lookOf(Mood.FAR, colors)
-        else -> lookOf(Mood.CONNECTED, colors)
-    }
-}
-
-/** Where a page wants the pair (the height of its centre on the window, and its size) and where its content starts. */
-private class Placement(val centre: Float, val scale: Float, val contentTop: Float)
-
-private fun Page.placement(heightPx: Float, topPx: Float, stagePx: Float): Placement = when (this) {
-    Page.WELCOME -> Placement(heightPx * 0.38f, 1.05f, 0f)
-    Page.ACCESS -> Placement(topPx + stagePx * 0.2f, 0.5f, stagePx * 0.42f)
-    Page.LOGIN -> Placement(topPx + stagePx * 0.36f, 0.78f, stagePx * 0.7f)
-    Page.PAIRING -> Placement(topPx + stagePx * 0.4f, 1f, stagePx * 0.8f)
-    Page.LINKING -> Placement(heightPx * 0.36f, 1f, 0f)
-    Page.BAND -> Placement(heightPx * 0.3f, 0.8f, 0f)
-}
-
-/** The welcome: after [before], the pair comes up out of the dark and opens, then the words. */
+/** Welcome actions appear as the launch mark fades. */
 @Composable
 private fun WelcomePage(firstRun: Boolean, modifier: Modifier, before: suspend () -> Unit, onBegin: () -> Unit, onRestore: () -> Unit) {
     val rise = remember { Animatable(if (firstRun) 0f else 1f) }
     LaunchedEffect(Unit) {
         before()
-        delay(1_300)
         rise.animateTo(1f, tween(900, easing = SETTLE_EASE))
     }
-    Column(modifier, verticalArrangement = Arrangement.Bottom) {
+    Column(modifier, verticalArrangement = Arrangement.Center) {
         Column(Modifier.graphicsLayer { alpha = rise.value; translationY = (1f - rise.value) * 28.dp.toPx() }) {
             Text(stringResource(R.string.app_name), style = Jarvis.type.display, color = Jarvis.colors.textPrimary, modifier = Modifier.asHeading())
             Spacer(Modifier.height(36.dp))
@@ -585,7 +391,7 @@ private fun WelcomePage(firstRun: Boolean, modifier: Modifier, before: suspend (
     }
 }
 
-/** What the phone is asked for, one at a time, each with its reason; the light grows as Jarvis gets what it needs. */
+/** What the phone is asked for, one at a time, each with its reason. */
 @Composable
 private fun AccessPage(model: OnboardingViewModel, tick: Int, onAnswered: () -> Unit, modifier: Modifier) {
     val context = LocalContext.current
@@ -727,9 +533,9 @@ private fun LoginPage(model: OnboardingViewModel, onLogin: () -> Unit, onEventLo
     }
 }
 
-/** Pairing mode shown on the pair, then the glasses heard nearby. */
+/** Pairing instructions and nearby glasses. */
 @Composable
-private fun PairingPage(model: OnboardingViewModel, clock: MutableFloatState, modifier: Modifier) {
+private fun PairingPage(model: OnboardingViewModel, modifier: Modifier) {
     DisposableEffect(model) {
         model.watch()
         onDispose { model.stopWatching() }
@@ -747,15 +553,25 @@ private fun PairingPage(model: OnboardingViewModel, clock: MutableFloatState, mo
         waited = true
     }
     val context = LocalContext.current
-    val line by remember { derivedStateOf { Demo.line(clock.floatValue) } }
-    val seconds by remember { derivedStateOf { Demo.secondsLeft(clock.floatValue) } }
+    // Highlight the three instructions and count down the button hold without a frame callback.
+    val debugTime by StageDebug.demoAt.collectAsStateWithLifecycle()
+    var elapsed by remember { mutableIntStateOf(0) }
+    LaunchedEffect(debugTime, elapsed) {
+        if (debugTime == null) {
+            delay(1_000)
+            elapsed = (elapsed + 1) % PAIRING_LOOP_SECONDS
+        }
+    }
+    val second = debugTime?.toInt() ?: elapsed
+    val line = PAIRING_STEPS.indexOfLast { it <= second }
+    val seconds = if (line == 1) PAIRING_STEPS[2] - second else null
 
     Column(modifier) {
         Text(stringResource(R.string.onboard_pair_title), style = Jarvis.type.title, color = Jarvis.colors.textPrimary, modifier = Modifier.asHeading())
         Column(Modifier.padding(top = 16.dp)) {
             val lines = listOf(R.string.onboard_pair_fold, R.string.onboard_pair_hold, R.string.onboard_pair_blink)
             lines.forEachIndexed { i, text ->
-                StepLine(i + 1, stringResource(text), i == line, if (i == 1) seconds else null) { clock.floatValue = Demo.LINE_STARTS[i] }
+                StepLine(i + 1, stringResource(text), i == line, if (i == 1) seconds else null) { elapsed = PAIRING_STEPS[i] }
             }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 18.dp)) {
@@ -849,7 +665,7 @@ private fun SignalBars(rssi: Int) {
     }
 }
 
-/** The bond and the change of owner, then the pair opens and nods; or why it stopped. */
+/** Bonding and ownership transfer progress, result and recovery actions. */
 @Composable
 private fun LinkingPage(model: OnboardingViewModel, status: Provisioner.Status, onDone: (GlassesTarget) -> Unit, modifier: Modifier) {
     val colors = Jarvis.colors
@@ -858,7 +674,7 @@ private fun LinkingPage(model: OnboardingViewModel, status: Provisioner.Status, 
     val failure = status as? Provisioner.Status.Failed
     val reached = (status as? Provisioner.Status.Running)?.reached.orEmpty()
     val enable = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { if (it.resultCode == Activity.RESULT_OK) model.link() }
-    Column(modifier, verticalArrangement = Arrangement.Bottom) {
+    Column(modifier, verticalArrangement = Arrangement.Center) {
         when {
             done != null -> {
                 Text(stringResource(R.string.onboard_ready), style = Jarvis.type.display, color = colors.textPrimary, modifier = Modifier.asHeading())
@@ -867,30 +683,12 @@ private fun LinkingPage(model: OnboardingViewModel, status: Provisioner.Status, 
                     style = Jarvis.type.body, color = colors.textSecondary, modifier = Modifier.padding(top = 10.dp),
                 )
                 Spacer(Modifier.height(32.dp))
-                // A Display goes on to its band, which can wait; other glasses are done here.
                 LaunchedEffect(done.target) { model.connect(done.target) }
-                val display by remember(done.target.serial) { model.display(done.target.serial) }.collectAsStateWithLifecycle(null)
-                var waited by remember { mutableStateOf(false) }
-                LaunchedEffect(Unit) {
-                    delay(MODEL_WAIT_MS)
-                    waited = true
-                }
                 val open = {
                     model.provisioner.reset()
                     onDone(done.target)
                 }
-                when {
-                    display == true -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        WidePill(stringResource(R.string.onboard_band_later), open, quiet = true)
-                        Spacer(Modifier.width(12.dp))
-                        WidePill(stringResource(R.string.onboard_band_next), model::toBand, Modifier.weight(1f))
-                    }
-                    display == null && !waited -> Row(Modifier.height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Spinner()
-                        Text(stringResource(R.string.onboard_band_connecting), style = Jarvis.type.body, color = colors.textSecondary, modifier = Modifier.padding(start = 12.dp))
-                    }
-                    else -> WidePill(stringResource(R.string.onboard_open), open, Modifier.fillMaxWidth())
-                }
+                WidePill(stringResource(R.string.onboard_open), open, Modifier.fillMaxWidth())
             }
             bondFailure != null || failure != null -> {
                 Text(stringResource(R.string.onboard_failed), style = Jarvis.type.title, color = colors.textPrimary, modifier = Modifier.asHeading())
@@ -940,78 +738,6 @@ private fun LinkingPage(model: OnboardingViewModel, status: Provisioner.Status, 
     }
 }
 
-/** The Display's band: owned by this phone, paired with the glasses, then the wrist. Later leaves it for Settings. */
-@Composable
-private fun BandPage(model: OnboardingViewModel, status: Provisioner.Status, onDone: (GlassesTarget) -> Unit, modifier: Modifier) {
-    val colors = Jarvis.colors
-    val band by model.bandPair.status.collectAsStateWithLifecycle()
-    val target = (status as? Provisioner.Status.Done)?.target
-    val scope = rememberCoroutineScope()
-    var wrist by remember { mutableStateOf<Boolean?>(null) }
-    var wristBusy by remember { mutableStateOf(false) }
-    var wristProblem by remember { mutableStateOf<BandErrand?>(null) }
-    val finish: () -> Unit = {
-        model.bandPair.reset()
-        model.provisioner.reset()
-        if (target != null) onDone(target)
-    }
-    Column(modifier, verticalArrangement = Arrangement.Bottom) {
-        when (val s = band) {
-            BandPair.Status.Done -> {
-                Text(stringResource(R.string.onboard_band_done), style = Jarvis.type.title, color = colors.textPrimary, modifier = Modifier.asHeading())
-                Text(stringResource(R.string.onboard_band_wrist), style = Jarvis.type.body, color = colors.textSecondary, modifier = Modifier.padding(top = 10.dp))
-                fun pick(left: Boolean) {
-                    if (wristBusy) return
-                    wristBusy = true
-                    wristProblem = null
-                    scope.launch {
-                        val outcome = model.bandLink.setWrist(left)
-                        if (outcome == BandErrand.DONE) wrist = left else wristProblem = outcome
-                        wristBusy = false
-                    }
-                }
-                Row(Modifier.padding(top = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Pills(listOf(true to stringResource(R.string.band_left), false to stringResource(R.string.band_right)), wrist, on = Jarvis.colors.raised) { left -> pick(left) }
-                    if (wristBusy) Spinner()
-                }
-                errandProblem(wristProblem)?.let {
-                    Text(it, style = Jarvis.type.label, color = colors.textTertiary, modifier = Modifier.padding(top = 10.dp))
-                }
-                Spacer(Modifier.height(32.dp))
-                WidePill(stringResource(R.string.onboard_open), finish, Modifier.fillMaxWidth(), enabled = !wristBusy)
-            }
-            is BandPair.Status.Failed -> {
-                Text(stringResource(R.string.onboard_band_failed), style = Jarvis.type.title, color = colors.textPrimary, modifier = Modifier.asHeading())
-                Text(pairWords(s).orEmpty(), style = Jarvis.type.body, color = colors.textSecondary, modifier = Modifier.padding(top = 10.dp))
-                Spacer(Modifier.height(32.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    WidePill(stringResource(R.string.onboard_band_later), finish, quiet = true)
-                    Spacer(Modifier.width(12.dp))
-                    WidePill(stringResource(R.string.try_again), model.bandPair::start, Modifier.weight(1f))
-                }
-            }
-            is BandPair.Status.Running -> {
-                Text(stringResource(R.string.onboard_band_title), style = Jarvis.type.title, color = colors.textPrimary, modifier = Modifier.asHeading())
-                Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Spinner()
-                    Text(pairWords(s).orEmpty(), style = Jarvis.type.body, color = colors.textSecondary, modifier = Modifier.padding(start = 12.dp))
-                }
-                Text(stringResource(R.string.onboard_band_keep_close), style = Jarvis.type.label, color = colors.textTertiary, modifier = Modifier.padding(top = 14.dp))
-            }
-            BandPair.Status.Idle -> {
-                Text(stringResource(R.string.onboard_band_title), style = Jarvis.type.title, color = colors.textPrimary, modifier = Modifier.asHeading())
-                Text(stringResource(R.string.onboard_band_body), style = Jarvis.type.body, color = colors.textSecondary, modifier = Modifier.padding(top = 10.dp))
-                Spacer(Modifier.height(32.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    WidePill(stringResource(R.string.onboard_band_later), finish, quiet = true)
-                    Spacer(Modifier.width(12.dp))
-                    WidePill(stringResource(R.string.onboard_band_pair), model.bandPair::start, Modifier.weight(1f))
-                }
-            }
-        }
-    }
-}
-
 private fun ProvisionStep.label(): Int = when (this) {
     ProvisionStep.TOKEN -> R.string.onboard_step_meta
     ProvisionStep.CONNECT, ProvisionStep.SECURE_LINK, ProvisionStep.IDENTITY, ProvisionStep.SKIP_CHALLENGE -> R.string.onboard_step_connect
@@ -1019,132 +745,6 @@ private fun ProvisionStep.label(): Int = when (this) {
     ProvisionStep.PRESS_BUTTON -> R.string.onboard_step_press
 }
 
-/** The capture button's light and hold ring, and the inner LED, drawn over the pair. */
-@Composable
-private fun Marks(clock: MutableFloatState) {
-    val stage = LocalStage.current
-    val cold = Jarvis.colors.lightCold
-    Canvas(Modifier.fillMaxSize()) {
-        stage.light.tick.longValue
-        val t = clock.floatValue
-        val pose = stage.pose
-        if (pose.button > 0.01f) stage.renderer.partOnScreen("button")?.let { (fx, fy) ->
-            buttonMark(stage.onWindow(fx, fy, size.width), pose.button, t, Demo.ring(t), cold)
-        }
-        if (pose.innerLed > 0.01f) stage.renderer.partOnScreen("inner_led")?.let { (fx, fy) ->
-            val c = stage.onWindow(fx, fy, size.width)
-            val l = pose.innerLed
-            drawCircle(Brush.radialGradient(listOf(LED_BLUE.copy(alpha = 0.55f * l), LED_BLUE.copy(alpha = 0.18f * l), Color.Transparent), c, 44.dp.toPx()), 44.dp.toPx(), c)
-            drawCircle(Color.White.copy(alpha = 0.85f * l), 2.dp.toPx(), c)
-        }
-    }
-}
-
-private fun DrawScope.buttonMark(c: Offset, b: Float, t: Float, ring: Float, cold: Color) {
-    drawCircle(Brush.radialGradient(listOf(Color.White.copy(alpha = 0.3f * b), cold.copy(alpha = 0.16f * b), Color.Transparent), c, 64.dp.toPx()), 64.dp.toPx(), c)
-    val r = 24.dp.toPx()
-    rotate(t * 110f, c) {
-        drawCircle(
-            Brush.sweepGradient(listOf(Color.Transparent, cold.copy(alpha = 0.1f * b), cold.copy(alpha = 0.9f * b), Color.White.copy(alpha = b), Color.Transparent), c),
-            r, c, style = Stroke(1.5.dp.toPx()),
-        )
-    }
-    val arc = 33.dp.toPx()
-    drawCircle(Color.White.copy(alpha = 0.12f * b), arc, c, style = Stroke(2.dp.toPx()))
-    if (ring > 0f) {
-        drawArc(
-            Color.White.copy(alpha = b), -90f, 360f * ring, false,
-            topLeft = Offset(c.x - arc, c.y - arc), size = Size(arc * 2, arc * 2), style = Stroke(2.dp.toPx(), cap = StrokeCap.Round),
-        )
-    }
-}
-
-/** The pairing page's story, in seconds on one loop. */
-private object Demo {
-    const val FOLD = 0.8f
-    const val TO_BUTTON = 2.2f
-    const val HOLD_FROM = 3.6f
-    const val HOLD_SECONDS = 5f
-    const val HOLD_TO = HOLD_FROM + HOLD_SECONDS
-    const val TO_INSIDE = HOLD_TO + 0.2f
-    const val BLINK_FROM = TO_INSIDE + 1.4f
-    const val TO_FRONT = BLINK_FROM + 5f
-    const val OPEN = TO_FRONT + 1.4f
-    const val LOOP = OPEN + 1.8f
-    val LINE_STARTS = floatArrayOf(0f, TO_BUTTON, TO_INSIDE)
-
-    // From above, where the folded right arm shows its button; then from behind, where the LED sits by that hinge.
-    private const val BUTTON_YAW = 35f
-    private const val BUTTON_PITCH = 48f
-    private const val INSIDE_YAW = 190f
-    private const val INSIDE_PITCH = 56f
-    private const val CLOSE_UP = 1.4f
-    private const val TURN = 1.3f
-    private val EASE = CubicBezierEasing(0.65f, 0f, 0.35f, 1f)
-
-    private fun ramp(t: Float, from: Float, seconds: Float) = EASE.transform(((t - from) / seconds).coerceIn(0f, 1f))
-
-    private fun pose(t: Float, button: Float, inside: Float): Float = when {
-        t < TO_INSIDE -> button * ramp(t, TO_BUTTON, TURN)
-        t < TO_FRONT -> button + (inside - button) * ramp(t, TO_INSIDE, TURN)
-        else -> inside * (1f - ramp(t, TO_FRONT, TURN))
-    }
-
-    fun yaw(t: Float) = pose(t, BUTTON_YAW, INSIDE_YAW)
-    fun pitch(t: Float) = pose(t, BUTTON_PITCH, INSIDE_PITCH)
-
-    /** The camera moving in on the button and the LED, and back out for the front. */
-    fun zoom(t: Float): Float = 1f + (CLOSE_UP - 1f) * when {
-        t < TO_FRONT -> ramp(t, TO_BUTTON + 0.4f, 1.6f)
-        else -> 1f - ramp(t, TO_FRONT, TURN)
-    }
-
-    /** Which part the camera moves in on: the button, then the LED. */
-    fun focus(t: Float): String? = when {
-        t in TO_BUTTON..TO_INSIDE -> "button"
-        t in TO_INSIDE..TO_FRONT -> "inner_led"
-        else -> null
-    }
-
-    fun button(t: Float): Float = when {
-        t < HOLD_FROM - 0.4f -> 0f
-        t < HOLD_FROM -> (t - (HOLD_FROM - 0.4f)) / 0.4f
-        t < HOLD_TO -> 1f
-        t < HOLD_TO + 0.4f -> 1f - (t - HOLD_TO) / 0.4f
-        else -> 0f
-    }
-
-    fun ring(t: Float) = ((t - HOLD_FROM) / HOLD_SECONDS).coerceIn(0f, 1f)
-
-    /** Blinking blue, about once a second, with soft edges. */
-    fun led(t: Float): Float {
-        if (t < BLINK_FROM || t > TO_FRONT) return 0f
-        val phase = (t - BLINK_FROM) % BLINK_SECONDS / BLINK_SECONDS
-        val edge = 0.08f
-        return when {
-            phase < edge -> phase / edge
-            phase < 0.5f -> 1f
-            phase < 0.5f + edge -> 1f - (phase - 0.5f) / edge
-            else -> 0f
-        }
-    }
-
-    fun line(t: Float) = when {
-        t < TO_BUTTON -> 0
-        t < TO_INSIDE -> 1
-        else -> 2
-    }
-
-    fun secondsLeft(t: Float): Int? = if (t in HOLD_FROM..HOLD_TO) ceil(HOLD_TO - t).toInt().coerceAtLeast(1) else null
-
-    private const val BLINK_SECONDS = 0.9f
-}
-
-private val LED_BLUE = Color(0xFF2F6BFF)
-/** How closely the pair follows the story's turns: a camera with a little weight. */
-private const val FOLLOW_SECONDS = 0.18f
-private const val CAMERA_SECONDS = 0.5f
+private val PAIRING_STEPS = intArrayOf(0, 3, 8)
+private const val PAIRING_LOOP_SECONDS = 13
 private const val HELP_AFTER_MS = 25_000L
-
-// How long the done page waits for the new pair to say whether it is a Display.
-private const val MODEL_WAIT_MS = 20_000L

@@ -13,7 +13,7 @@
 | `capture.preview` | `240 × 320` JPEG，视频也可能有封面 | 仅作占位预览，禁止把蓝牙缩略图直接交给视觉模型。 |
 | `capture.still` | `3024 × 4032` HEIC | 原生高清照片。导入时处理 EXIF 方向，再按请求生成识图用 JPEG。 |
 
-> **清晰度检查**　`jarvisd.py` 的 `image_min_side` 检查 JPEG 帧头中的短边。眼镜图像和短视频帧未能确认达到 480 像素时不得作为视觉输入。部分路径可请求高清原图，部分仍会依赖上报尺寸或返回预览。需要单独核对各入口是否拦截不合格图像，尺寸合格也不代表对焦清晰。
+> **清晰度检查**　`jarvisd.py` 的 `image_min_side` 检查 JPEG 帧头中的短边。眼镜图像和短视频帧未能确认达到 480 像素时不得作为视觉输入。部分路径可请求高清原图。失败时跳过或报告不可用。尺寸合格不代表对焦清晰。
 
 ---
 
@@ -30,7 +30,7 @@
 ### 2.2 短视频
 
 - `Shutter.video` 通过 `AGENTIC_START_RECORDING` 请求录像，`Shutter.stop` 使用 `CLOSE_APP_CAPTURE`。完整意图字符串由 `Shutter.kt` 维护。
-- [相机工具](../../server/jarvis/mcp_glasses.py)的 `glasses_start_video` 和 `glasses_stop_video` 控制录制。`glasses_capture_video_clip` 目前请求 2 至 15 秒短片，从导入视频中抽取 1 至 6 帧，返回文字和 JPEG。`collectFinishedVideoClipPayload` 可能选择新的非视频资产，抽帧失败时还可能返回蓝牙封面。`handleVideoClip` 可能在已有录像时复用并停止它。验收时检查资产是否匹配，不能用无关照片补缺或中止已有录像。
+- [相机工具](../../server/jarvis/mcp_glasses.py)的 `glasses_start_video` 和 `glasses_stop_video` 控制录制。`glasses_capture_video_clip` 目前请求 2 至 15 秒短片，从导入视频中抽取 1 至 6 帧，返回文字和 JPEG。拿不到高清视频时可能返回 `HD_VIDEO_UNAVAILABLE`。不得用无关照片补缺或中止已有录像。
 - [会话适配](../../server/jarvis/codex_hub.py)的 `localImage` 与 `localAudio` 分别用于图像和语音。工具返回抽帧无法证明原视频与原声已交给 Codex。按[场景 08](../SPEC.md#媒体与留存)核对原文件、音轨和关联的用户语音。持续观察另属后续能力。
 
 ## 3. 媒体来源与传送条件
@@ -42,16 +42,11 @@
 | 用户按眼镜快门 | 自行拍摄和导入仅本地保存。Codex 可按问题读取任意时间的指定媒体。 | 连拍两次、问无关问题、再询问较早一张。核对请求前无预览、封面或原件上传，取回的资产与所问内容一致。 |
 | Codex 根据问题请求拍摄 | 按请求拍摄并传回所需媒体，保留原始请求与结果的关联。 | 区分快门确认、文件可读、媒体传送与 Codex 实际可用，逐项检查。 |
 
-### 现有自动推送与附图
+### 按需取图
 
-以下为 [Android 桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)和 [Mac 服务](../../server/jarvis/jarvisd.py)中仍需处理的路径。只停止自动附图仍可能上传文件。
-
-- `forAiContext=false` 的留念请求可在快门确认后返回。`scheduleIdleGallerySync` 尝试空闲导入。手机监听新预览与导入完成事件，可能分别发送 `camera.preview_pushed` 和 `camera.hd_upgraded`。
-- Mac 在 `starting`、`recording` 或 `thinking` 阶段可能把预览交给 `ingest_async_visual_context`。`camera.context_queued` 也会进入该流程。`_fresh_visual_queue` 默认保留 180 秒，可能影响后续轮次。
-- `latest_pushed_photo` 按接收时间 `receivedAt` 判断新旧，高清更新也可能刷新时间。直通语音未带其他图片时，约 45 秒内收到的合格照片可被自动附上，未判断用户是否提到照片。
-- `latest_phone` 非高清请求可能复用 60 秒内收到的缓存。手机 `handleCameraLatestPhone` 会比较眼镜资产和系统相册，最近一张可能是截图。`glasses_get_latest_photo` 不能覆盖按指定时间或多项选择媒体的需求。
-
-这些时长仅用于复现已有行为。验收时不设置固定上传窗口。旧文字入口的关键词触发和手动选图不能代替 Codex 对语音请求的选择。
+- [Android 桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)保留本地导入。新预览、导入完成和语音提交都不会主动附图。[Mac 服务](../../server/jarvis/jarvisd.py)忽略旧客户端推送的预览、高清更新和排队事件。验证无上传时需同时检查发送端。
+- `glasses_list_captures` 按 `offset` 与 `limit` 分页返回资产信息。Codex 可按句柄调用 `glasses_get_hd_photo`。`latest` 比较眼镜和已导入的眼镜照片，不查通用手机相册。临时取景抓拍需明确指定句柄。
+- 导入以媒体索引出现对应句柄为准。指定照片不可读、目标为视频或回执编号不符时报告失败，不用另一张图补缺。按需取回的 JPEG 和短片抽帧按工具结果关联历史，核对方式见[重传与留存](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。
 
 ## 4. `svc20` Airship 收尾
 
