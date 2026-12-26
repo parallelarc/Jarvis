@@ -595,6 +595,55 @@ class Assistant(
     )
 
     private val interceptedWakes = ConcurrentHashMap<String, InterceptedWakeTurn>()
+    private val recentInterceptedWakeAt = ConcurrentHashMap<String, Long>()
+
+    private fun wakeClockMs(): Long =
+        android.os.SystemClock.elapsedRealtime().let { if (it > 0L) it else System.nanoTime() / 1_000_000L }
+
+    /**
+     * Deduplicate hardware wake interception across `MT_START_INTERACTION (1023)` on `m0` and `MT_STREAM_HEADER (5002)`
+     * on `s0` so a late `5002` arriving >150ms after `1023` never fires a duplicate wake or kills the newly opened
+     * `CustomWakeWord.streamContinuous` microphone.
+     */
+    private fun interceptWakeOnce(
+        l: Link,
+        interactionId: String,
+        interceptor: JarvisWakeInterceptor,
+        fromStreamHeader: Boolean,
+    ) {
+        ears?.stop()
+        if (fromStreamHeader) l.listening = interactionId
+        l.claimed.add(interactionId)
+
+        interceptedWakes[interactionId]?.let { existing ->
+            if (fromStreamHeader) existing.headerSeen.complete(Unit)
+            return
+        }
+
+        val now = wakeClockMs()
+        recentInterceptedWakeAt.entries.removeIf { now - it.value > 15_000L }
+        val prevAt = recentInterceptedWakeAt[interactionId]
+        if (prevAt != null && now - prevAt < 3_000L) {
+            return
+        }
+        recentInterceptedWakeAt[interactionId] = now
+
+        val entry = InterceptedWakeTurn(l, interactionId).also {
+            if (fromStreamHeader) it.headerSeen.complete(Unit)
+        }
+        interceptedWakes[interactionId] = entry
+        say("Jarvis intercepted wake interaction $interactionId: dismissing Meta overlay at 0ms")
+        interceptor.onWakeDetected(interactionId, customWakePhrase)
+        scope.launch {
+            try {
+                runCatching { dismissNativeWakeOverlayNow(l, interactionId) }
+                withTimeoutOrNull(150L) { entry.settled.await() }
+            } finally {
+                interceptedWakes.remove(interactionId, entry)
+            }
+            interceptor.onWakeDismissedReady(interactionId, customWakePhrase)
+        }
+    }
 
     /**
      * Immediately and silently satisfy & close the glasses' native svc15 wake interaction (zero artificial 20ms delays)
@@ -770,6 +819,7 @@ class Assistant(
             it.settled.complete(Unit)
         }
         interceptedWakes.clear()
+        recentInterceptedWakeAt.clear()
         link?.let { k -> k.partnerSessions.values.forEach(k::end) }
         ears?.stop()
         ears = null
@@ -879,30 +929,16 @@ class Assistant(
                     l.listening = interaction
                     l.claimed.add(interaction)
                     intercepted.headerSeen.complete(Unit)
-                    if (!intercepted.settled.isCompleted) {
-                        scope.launch { runCatching { dismissNativeWakeOverlayNow(l, interaction) } }
-                    }
                 } else if (interceptor != null && interaction.isNotEmpty() && !l.typedOf.containsKey(interaction)) {
-                    ears?.stop()
-                    l.listening = interaction
-                    l.claimed.add(interaction)
-                    val entry = InterceptedWakeTurn(l, interaction).apply { headerSeen.complete(Unit) }
-                    interceptedWakes[interaction] = entry
-                    interceptor.onWakeDetected(interaction, customWakePhrase)
-                    scope.launch {
-                        try {
-                            runCatching { dismissNativeWakeOverlayNow(l, interaction) }
-                            withTimeoutOrNull(140L) { entry.settled.await() }
-                        } finally {
-                            interceptedWakes.remove(interaction)
-                        }
-                        interceptor.onWakeDismissedReady(interaction, customWakePhrase)
-                    }
+                    interceptWakeOnce(l, interaction, interceptor, fromStreamHeader = true)
                 } else if (bridgeActive.value && interaction.isNotEmpty() && !l.typedOf.containsKey(interaction)) {
                     // Jarvis owns the glasses: never fall back to Jarvis's legacy Meta AI responder.
                     ears?.stop()
                     l.claimed.add(interaction)
-                    scope.launch { runCatching { dismissNativeWakeOverlayNow(l, interaction) } }
+                    val recent = recentInterceptedWakeAt[interaction]?.let { wakeClockMs() - it < 3_000L } == true
+                    if (!recent) {
+                        scope.launch { runCatching { dismissNativeWakeOverlayNow(l, interaction) } }
+                    }
                 } else {
                     listen(l, interaction)
                 }
@@ -1066,22 +1102,7 @@ class Assistant(
         }
         val interceptor = if (fields[55] != true) jarvisWakeInterceptor?.takeIf { it.active } else null
         if (interceptor != null && id.isNotEmpty()) {
-            ears?.stop()
-            l.claimed.add(id)
-            val entry = InterceptedWakeTurn(l, id)
-            interceptedWakes[id] = entry
-            say("Jarvis intercepted wake interaction $id: dismissing Meta overlay at 0ms")
-            interceptor.onWakeDetected(id, customWakePhrase)
-            scope.launch {
-                try {
-                    // Fire 0ms immediate dismissal so SystemUI Meta overlay closes right away
-                    runCatching { dismissNativeWakeOverlayNow(l, id) }
-                    withTimeoutOrNull(150L) { entry.settled.await() }
-                } finally {
-                    interceptedWakes.remove(id)
-                }
-                interceptor.onWakeDismissedReady(id, customWakePhrase)
-            }
+            interceptWakeOnce(l, id, interceptor, fromStreamHeader = false)
             return
         }
         if (bridgeActive.value && fields[55] != true && id.isNotEmpty()) {
