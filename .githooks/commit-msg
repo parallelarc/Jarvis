@@ -46,7 +46,7 @@ ALLOWED_SCOPES = (
     "test",
 )
 
-HEADER_RE = re.compile(r"^([a-z]+)\(([a-z0-9_-]+)\)(!)?:\s(.+)$")
+HEADER_RE = re.compile(r"^([a-z]+)\(([a-z0-9_-]+)\)(!)?: (\S.*)$")
 FORBIDDEN_WATERMARK_PATTERNS = [
     (re.compile(r"(?im)^\s*co-authored-by\s*:"), "严禁附带 Co-authored-by 署名尾巴"),
     (re.compile(r"(?i)generated\s+(with|by)\s+(claude|codex|antigravity|cursor|copilot|gemini|chatgpt)"), "严禁附带 AI 生成工具水印"),

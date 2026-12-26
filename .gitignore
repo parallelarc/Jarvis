@@ -56,6 +56,7 @@ bin/
 *.key
 *.p12
 *.pfx
+*.pass
 *.crt
 *.apk
 *.aab
@@ -71,8 +72,14 @@ bin/
 *.m4a
 *.wav
 *.pcm
+# Captures and model weights
+*.heic
+*.heif
+*.jpg
+*.jpeg
+*.mov
+*.mp4
+*.onnx
+*.safetensors
+*.gguf
 server/voice-lab/models/
-server/voice-lab/*.wav
-server/voice-lab/*.pcm
-server/voice-lab/*.jpg
-server/voice-lab/*.jpeg
