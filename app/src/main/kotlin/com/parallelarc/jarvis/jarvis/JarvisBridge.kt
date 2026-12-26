@@ -244,6 +244,7 @@ class JarvisBridge @Inject constructor(
     private val assistant: Assistant,
     private val assistantStore: AssistantConfigStore,
     private val teleprompter: Teleprompter,
+    private val lensImage: LensImage,
     private val shutter: Shutter,
     private val media: MediaImport,
     private val live: LiveStream,
@@ -566,6 +567,7 @@ class JarvisBridge @Inject constructor(
             return
         }
         requestedFollowUp = null
+        lensImage.dismiss()
         stopPresentation(tid, notify = false)
         if (_state.value.turnId != tid) {
             sendRpcResult(ws, requestId, receipt.put("ok", false).put("error", "VOICE_TURN_UNAVAILABLE"))
@@ -585,6 +587,7 @@ class JarvisBridge @Inject constructor(
     }
 
     private fun beginManualReading() {
+        lensImage.dismiss()
         if (lastManualStop == null) lastManualStop = localHudTurnId to phoneSpeech?.playedCharacter()
         cancelScheduledFollowUp()
         if (activeTurnIsFollowUp && activeTurnEndpointer?.opened != true) {
@@ -902,6 +905,7 @@ class JarvisBridge @Inject constructor(
                     .distinctUntilChanged()
                     .collect {
                         if (!hasGlasses()) {
+                            lensImage.dismiss()
                             stopPresentation(_state.value.turnId)
                             stopLocalSpeaker()
                             stopLocalMic()
@@ -1342,7 +1346,7 @@ class JarvisBridge @Inject constructor(
                 if (!manual && localHudManualOverride && lastManualStop != null) return
                 if (action.isEmpty() && target.isNotEmpty() && !presentation.allows(target)) return
                 if (_config.value.hudEnabled) {
-                    if (manual) beginManualReading()
+                    if (manual) beginManualReading() else if (action != "refresh") lensImage.dismiss()
                     val text = msg.optString("text")
                     val sizeSp = msg.optInt("sizeSp", 28).coerceIn(24, 56).toDouble()
                     val paged = msg.optBoolean("paged", true)
@@ -1379,6 +1383,7 @@ class JarvisBridge @Inject constructor(
                 }
             }
             "hud.close" -> {
+                lensImage.dismiss()
                 if (msg.optBoolean("manual", true)) beginManualReading()
                 remotePage = null
                 localHudPages = emptyList()
@@ -1723,6 +1728,7 @@ class JarvisBridge @Inject constructor(
         stopLocalMic()
         stopLocalSpeaker()
         if (!isFollowUp) {
+            lensImage.dismiss()
             localHudManualOverride = false
             lastManualStop = null
         }
@@ -1810,7 +1816,7 @@ class JarvisBridge @Inject constructor(
     }
 
     private fun showHudText(text: String) {
-        if (!hasGlasses()) return
+        if (!hasGlasses() || lensImage.active) return
         runCatching { teleprompter.show(text, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false)) }
     }
 
@@ -1883,6 +1889,7 @@ class JarvisBridge @Inject constructor(
         val decision = endpointer.onPcm16(bytes, nowMs)
         if (activeTurnIsFollowUp && !followUpSpeechDetectedHudShown && endpointer.opened) {
             followUpSpeechDetectedHudShown = true
+            lensImage.dismiss()
             showListeningHud()
         }
         if (decision != null) {
@@ -2151,6 +2158,7 @@ class JarvisBridge @Inject constructor(
         if (!hasGlasses() || !_config.value.enabled || !_config.value.configured) return
         cancelScheduledFollowUp()
         wakeContext = openingContext("wake")
+        lensImage.dismiss()
         if (socket == null && loopJob?.isActive != true) restartConnection()
         stopPresentation(_state.value.turnId)
         stopLocalSpeaker()
@@ -2909,6 +2917,7 @@ class JarvisBridge @Inject constructor(
         val capture = PhoneVoiceCapture(context)
         val endpointer = PhoneAudioTurnRecorder(autoEndpoint = true)
         endpointer.openingContext = openingContext("barge")
+        lensImage.dismiss()
         endpointer.recordingEpochMs = System.currentTimeMillis() - preRollFrames.sumOf { it.size } / PCM16K_BYTES_PER_MS
         stopLocalSpeaker(keepPromotedBarge = true)
         bargePromotedTurnId = tid
@@ -3629,6 +3638,29 @@ class JarvisBridge @Inject constructor(
             connection.state.value.info?.model.equals("greatwhite", ignoreCase = true)
         try {
             when (action) {
+                "show_image" -> {
+                    val blocked = when {
+                        !isDisplay || !_config.value.hudEnabled -> "DISPLAY_UNAVAILABLE"
+                        lastManualStop != null && localHudManualOverride -> "MANUAL_READING"
+                        lensImage.active -> "IMAGE_BUSY"
+                        else -> null
+                    }
+                    if (blocked != null) {
+                        sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", blocked))
+                        return
+                    }
+                    lensImage.show(msg.getString("imageBase64"), submitted = {
+                        sendRpcResult(ws, requestId, JSONObject().put("ok", true)
+                            .put("submitted", true).put("displayed", JSONObject.NULL))
+                    }, restore = {
+                        val state = _state.value
+                        if (hasGlasses() && state.hudActive && _config.value.hudEnabled) {
+                            val pages = localHudPages
+                            if (pages.isNotEmpty()) showHudText(formatLocalHudPage(pages, state.hudPageIndex))
+                            else remotePage?.let(::showHudText)
+                        }
+                    })
+                }
                 "runtime_status" -> {
                     val recording = shutter.recording.first()
                     val observed = openingContext("status")

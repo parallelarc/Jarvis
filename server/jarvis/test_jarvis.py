@@ -990,6 +990,24 @@ class JarvisHubTests(unittest.TestCase):
             state.hud_manual_override = True
             self.assertEqual(hud(text="迟到")["error"], "MANUAL_READING")
 
+    def test_show_image_only_sends_requested_local_bytes_and_marks_unconfirmed_display(self):
+        import asyncio
+        import tempfile
+        from unittest.mock import AsyncMock, patch
+        from device_mcp.glasses import display
+        with tempfile.TemporaryDirectory() as folder, patch.object(display, "post_json", AsyncMock(
+                return_value={"ok": True, "submitted": True})) as rpc:
+            path = Path(folder, "chart.png")
+            path.write_bytes(b"not an image")
+            self.assertFalse(json.loads(asyncio.run(display.glasses_show_image(str(path))))["ok"])
+            self.assertFalse(json.loads(asyncio.run(display.glasses_show_image("https://example.invalid")))["ok"])
+            rpc.assert_not_called()
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(24))
+            res = json.loads(asyncio.run(display.glasses_show_image(str(path))))
+            self.assertTrue(res["submitted"])
+            self.assertIsNone(res["displayed"])
+            self.assertEqual(base64.b64decode(rpc.await_args.args[1]["imageBase64"]), path.read_bytes())
+
     def test_explicit_photo_never_accepts_another_capture(self) -> None:
         from unittest.mock import AsyncMock, Mock
 
