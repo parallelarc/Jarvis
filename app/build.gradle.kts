@@ -62,13 +62,14 @@ android {
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
         buildConfigField("boolean", "TAGGED", resolvedIsTagged.toString())
-        val seedToken = (
-            providers.environmentVariable("JARVIS_SEED_TOKEN").orNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: providers.fileContents(rootProject.layout.projectDirectory.file("secrets/jarvis.token")).asText.orNull?.trim().orEmpty()
-            ).replace("\"", "")
-        val seedUrl = providers.environmentVariable("JARVIS_SEED_URL").orNull
-            ?: providers.exec { commandLine("ipconfig", "getifaddr", "en0") }.standardOutput.asText.orNull?.trim()?.takeIf { it.isNotEmpty() }?.let { "http://$it:18768" }
-            ?: "http://127.0.0.1:18768"
+        val seedUrl = providers.environmentVariable("JARVIS_SEED_URL").orNull?.trim().orEmpty().replace("\"", "")
+        val envSeedToken = providers.environmentVariable("JARVIS_SEED_TOKEN").orNull
+        val seedToken = when {
+            envSeedToken != null -> envSeedToken.trim().replace("\"", "")
+            seedUrl.isNotEmpty() ->
+                providers.fileContents(rootProject.layout.projectDirectory.file("secrets/jarvis.token")).asText.orNull?.trim().orEmpty().replace("\"", "")
+            else -> ""
+        }
         buildConfigField("String", "JARVIS_SEED_URL", "\"$seedUrl\"")
         buildConfigField("String", "JARVIS_SEED_TOKEN", "\"$seedToken\"")
     }
