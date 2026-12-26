@@ -33,7 +33,7 @@
 
 [手机传送](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/AssetTransfer.kt)优先使用[导入时](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Assembly.kt)在防抖或裁切前另存的 `original.mp4`。否则读取已导入的相册文件。`source = gallery` 表示取自相册，旧录像的处理历史可能未知。不会从通用相册中搜索其他文件。
 
-[Mac 接收端](../../server/jarvis/asset_transfer.py)校验请求关联、句柄、顺序、长度与摘要后保留完整容器。`ffprobe` 可用时核对视频流、时长与音轨数。不可用时流信息标为未知。MCP 返回本机文件路径和资源链接，供同机 Codex 使用。`delivered` 仅指文件交付。`recordingTurn` 关联发起录像的语音，`voiceTurn` 关联请求。桥接字段见[重传与留存](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。
+[Mac 接收端](../../server/jarvis/asset_transfer.py)校验请求关联、句柄、顺序、长度与摘要后保留完整容器。`ffprobe` 可用时核对视频流、时长与音轨数。不可用时流信息标为未知。MCP 返回本机文件路径和资源链接，供同机 Codex 使用。可通过本机 FFmpeg 等可用工具核对原文件的画面和音轨。缺少可选分析插件时，仍应根据已取得的证据判断能够回答哪些问题。`delivered` 仅指文件交付。`recordingTurn` 关联发起录像的语音，`voiceTurn` 关联请求。桥接字段见[重传与留存](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。
 
 **整段视频验证。** 准备一段有明确动作先后、含画面外口令的测试素材，分别走新录制和按标识取回两条路径。核对资产、时长、音轨和发起请求的语音，再让 Codex 说明口令与动作的对应关系。分别记录完整文件到达、模型实际可用的输入和回答依据。仅回传文件路径或帧图时，不能判定交付成功。
 

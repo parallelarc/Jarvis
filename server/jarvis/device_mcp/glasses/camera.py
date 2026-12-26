@@ -84,7 +84,8 @@ async def glasses_record_video(
     action: Literal["timed", "start", "stop"] = "timed", duration_sec: int = 5,
 ) -> list[TextContent | ImageContent | ResourceLink]:
     """录制第一视角视频。timed 录制 1 至 120 秒。start 开始，stop 只结束本工具开启的录像。不要重复启动。
-    recording 说明录制结果，delivered 说明完整文件已到 Mac。按 videoPath 读取文件分析，核对音轨，未实际分析不得推断内容。"""
+    recording 说明录制结果，delivered 说明完整文件已到 Mac。按 videoPath 实际核对画面和音轨，可使用本机 FFmpeg。
+    分析不依赖特定插件。直接回答已核实的内容，无法判断时说明具体缺失的证据。"""
     if action == "timed" and not 1 <= duration_sec <= 120:
         return media_result({"ok": False, "error": "INVALID_DURATION"})
     seconds = duration_sec if action == "timed" else 0
@@ -95,7 +96,8 @@ async def glasses_record_video(
 
 @service.tool("read")
 async def glasses_get_video(capture_id: str) -> list[TextContent | ImageContent | ResourceLink]:
-    """按列表的 capture_id 读取历史视频完整 MP4。source 标明原件或相册副本。用 Mac 的 videoPath 核对画面和音轨，交付不代表已分析。"""
+    """按列表的 capture_id 读取历史视频完整 MP4。source 标明原件或相册副本。按 Mac 的 videoPath 实际核对画面和音轨，可使用本机 FFmpeg。
+    交付不代表已分析。按实际证据回答，缺少可选分析插件不表示取回失败。"""
     if not capture_id.strip() or capture_id == "latest":
         return media_result({"ok": False, "error": "CAPTURE_ID_REQUIRED"})
     data = await post_json("/internal/glasses/camera", {"action": "video", "captureId": capture_id}, timeout=335)
