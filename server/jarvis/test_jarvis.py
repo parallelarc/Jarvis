@@ -297,6 +297,259 @@ def _upload(turn_id: str, **overrides) -> dict:
     return payload
 
 
+class CodexQuestionSocket:
+    """Drive the real daemon reader and turn loop without an external action."""
+
+    def __init__(self):
+        import asyncio
+        self.messages = asyncio.Queue()
+        self.calls = []
+        self.replies = []
+        self.resolved = threading.Event()
+        self.params = {"threadId": "master", "turnId": "active"}
+        self.items = []
+        self.fail_steer = False
+        self.native = True
+        self.started = threading.Event()
+
+    async def __aiter__(self):
+        while True:
+            yield json.dumps(await self.messages.get())
+
+    def event(self, method, **params):
+        self.messages.put_nowait({"method": method, "params": {"threadId": "master", **params}})
+
+    async def send(self, raw):
+        msg = json.loads(raw)
+        method = msg.get("method")
+        if not method:
+            self.replies.append(msg)
+            self.resolved.set()
+            if "result" in msg:
+                self.event("item/agentMessage/delta", turnId="active", delta="我听到了。")
+                self.items.append({"type": "agentMessage", "text": "我听到了。"})
+            self.event("turn/completed", turn={"id": "active", "status": "completed"})
+            return
+        self.calls.append(msg)
+        data = {}
+        if method == "turn/start":
+            data = {"turn": {"id": "active"}}
+            self.items.append({"type": "userMessage", "content": msg["params"]["input"]})
+        elif method == "turn/steer":
+            if self.fail_steer:
+                self.messages.put_nowait({"id": msg["id"], "error": {"code": -1, "message": "Turn expired"}})
+                return
+            data = {"turnId": "active"}
+            self.items.append({"type": "userMessage", "content": msg["params"]["input"]})
+        elif method == "thread/read":
+            data = {"thread": {"turns": [{"id": "active", "items": self.items}]}}
+        self.messages.put_nowait({"id": msg["id"], "result": data})
+        if method == "turn/start":
+            self.started.set()
+        if method == "turn/start" and self.native:
+            self.messages.put_nowait({
+                "id": 70, "method": "item/tool/requestUserInput",
+                "params": {**self.params, "itemId": "ask", "isBlocking": True,
+                           "questions": [{"id": "when", "question": "你说的是周几？", "options": None}]},
+            })
+
+    async def close(self):
+        pass
+
+    def calls_for(self, method):
+        return [c["params"] for c in self.calls if c["method"] == method]
+
+
+class VoiceQuestionTests(unittest.TestCase):
+    def setUp(self):
+        import asyncio
+        import tempfile
+        from unittest.mock import AsyncMock
+        from codex_hub import CodexHub
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        hub = CodexHub(state_file=Path(tmp.name) / "master.json")
+        hub.master_thread_id = "master"
+        hub.ensure_master_thread = AsyncMock(return_value={"thread_id": "master"})
+        self.peer = CodexQuestionSocket()
+
+        async def connect():
+            if hub.conn._ws is None:
+                hub.conn._ws = self.peer
+                hub.conn._reader_task = asyncio.create_task(hub.conn._read_loop())
+
+        hub.conn.ensure_connected = connect
+        self.state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=hub,
+                                    audio_cache_dir=Path(tmp.name) / "recordings")
+        self.client = self.enterContext(TestClient(create_app(self.state)))
+        self.ws = self.enterContext(self.client.websocket_connect(BRIDGE_URL))
+        self.log = BridgeLog(self.ws)
+
+    def question(self):
+        self.ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": True, "voiceQuestions": True,
+                           "ttsBackend": "xiaomi", "fullDuplexBargeIn": False})
+        self.ws.send_json(_upload("parent"))
+        summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+        self.assertIsNotNone(summary)
+        self.assertEqual(summary["answer"], "你说的是周几？")
+        self.assertTrue(summary["listenAfter"])
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "tts.end"))
+        _assert_clauses_cover_answer(self, self.log.of_type("tts.clause"), summary["answer"])
+        return summary["replyTurnId"]
+
+    def start_reply(self, tid):
+        self.ws.send_json({"type": "tts.done", "turnId": "parent", "complete": True, "playedMs": 1200})
+        self.ws.send_json({"type": "mic.local_start", "turnId": tid, "followUp": True})
+        self.ws.send_json({"type": "mic.started", "turnId": tid})
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "state.sync" and
+                                               m["state"]["phase"] == "recording" and m["state"]["turnId"] == tid))
+
+    def test_raw_answer_goes_to_expected_turn_once_without_selecting_an_option(self):
+        tid = self.question()
+        self.start_reply(tid)
+        self.ws.send_json(_upload(tid, followUp=True))
+        self.ws.send_json(_upload(tid, followUp=True))
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertEqual(self.peer.replies, [{"id": 70, "result": {"answers": {}}}])
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+        steer, = self.peer.calls_for("turn/steer")
+        self.assertEqual((steer["threadId"], steer["expectedTurnId"]), ("master", "active"))
+        note, audio = steer["input"]
+        self.assertIn("when", note["text"])
+        self.assertIn("你说的是周几", note["text"])
+        self.assertEqual(strip_system_context_notes(note["text"]), ("", True))
+        self.assertEqual(audio["type"], "localAudio")
+        self.assertEqual(Path(audio["path"]).read_bytes(), base64.b64decode(_wav_b64()))
+        self.assertNotEqual(audio["path"], self.peer.calls_for("turn/start")[0]["input"][1]["path"])
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "tts.end" and m["turnId"] == tid))
+        self.ws.send_json({"type": "tts.done", "turnId": tid, "complete": True})
+        self.assertIsNotNone(_idle_sync(self.log, tid))
+        self.assertEqual([m["answer"] for m in self.log.of_type("turn.summary")], ["你说的是周几？", "我听到了。"])
+        self.assertEqual(self.log.binary_frames, 0)
+
+        history = self.client.get("/api/v1/history", headers=AUTH).json()["turns"]
+        self.assertEqual([t["bridgeTurnId"] for t in history], ["parent", tid])
+        self.assertEqual([t["answer"] for t in history], ["你说的是周几？", "我听到了。"])
+        self.assertEqual(len({t["audioName"] for t in history}), 2)
+        self.assertEqual([t["question"] for t in history], [VOICE_TURN_LABEL, VOICE_TURN_LABEL])
+
+    def test_glasses_ask_correlates_only_the_active_voice_turn(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.peer.native = False
+        path = "/internal/glasses/ask"
+        def ask(turn="parent"):
+            return self.client.post(path, headers=AUTH, json={
+                "question": "请确认具体日期。", "voiceTurn": turn,
+            }).json()
+
+        self.assertEqual(ask()["error"], "QUESTION_UNAVAILABLE")
+        self.ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": True, "voiceQuestions": True,
+                           "ttsBackend": "xiaomi", "fullDuplexBargeIn": False})
+        self.ws.send_json(_upload("parent"))
+        self.assertTrue(self.peer.started.wait(2))
+        self.assertIn("voice_turn=parent", self.peer.calls_for("turn/start")[0]["input"][0]["text"])
+        self.assertEqual(ask("different")["error"], "QUESTION_UNAVAILABLE")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(ask)
+            try:
+                summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+                self.assertIsNotNone(summary)
+                self.assertEqual(summary["answer"], "请确认具体日期。")
+                self.assertEqual(ask()["error"], "QUESTION_PENDING")
+                tid = summary["replyTurnId"]
+                self.start_reply(tid)
+                status = self.client.get("/api/v1/status", headers=AUTH).json()
+                self.assertTrue(status["awaitingVoiceAnswer"])
+                self.assertIs(status["device"]["fullDuplexBargeIn"], False)
+                self.assertEqual(status["device"]["ttsBackend"], "xiaomi")
+                self.assertEqual(status["lastPlayback"], {"turnId": "parent", "playedMs": 1200, "complete": True})
+                self.ws.send_json(_upload(tid, followUp=True))
+                self.assertEqual(result.result(timeout=2), {"ok": True, "audioSubmitted": True})
+                self.assertEqual(ask("parent")["error"], "QUESTION_UNAVAILABLE")
+                self.assertFalse(self.peer.replies)
+                steer, = self.peer.calls_for("turn/steer")
+                self.assertIn("voice_turn=" + tid, steer["input"][0]["text"])
+                self.assertEqual(steer["input"][1]["type"], "localAudio")
+            finally:
+                self.client.portal.call(self.peer.event, "turn/completed")
+
+    def test_resolved_prompt_stops_listening_and_rejects_late_audio(self):
+        from functools import partial
+
+        tid = self.question()
+        self.start_reply(tid)
+        self.client.portal.call(partial(self.peer.event, "serverRequest/resolved", requestId=70))
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "mic.cancel" and m["turnId"] == tid))
+        self.ws.send_json(_upload(tid, followUp=True))
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "mic.rejected"))
+        self.assertFalse(self.peer.calls_for("turn/steer"))
+        self.assertFalse(self.peer.replies)
+        self.client.portal.call(partial(self.peer.event, "turn/completed", turn={"id": "active"}))
+
+    def test_silence_and_delayed_answer_never_start_a_new_turn(self):
+        tid = self.question()
+        self.start_reply(tid)
+        self.ws.send_json({"type": "mic.cancelled", "turnId": tid})
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertIn("error", self.peer.replies[0])
+        self.ws.send_json(_upload(tid, followUp=True, deferred=True))
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "mic.rejected"
+                                             and m["error"] == "QUESTION_EXPIRED"))
+        self.assertFalse(self.peer.calls_for("turn/steer"))
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+
+    def test_incomplete_question_playback_closes_request(self):
+        self.question()
+        self.ws.send_json({"type": "tts.done", "turnId": "parent", "complete": False})
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertIn("error", self.peer.replies[0])
+        self.assertFalse(self.peer.calls_for("turn/steer"))
+
+    def test_disconnected_glasses_cancel_pending_capture(self):
+        tid = self.question()
+        self.start_reply(tid)
+        self.ws.send_json({"type": "device.state", "mount": "DOFF"})
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertIn("error", self.peer.replies[0])
+        self.assertFalse(self.peer.calls_for("turn/steer"))
+
+    def test_steer_failure_is_not_retried_as_a_new_command(self):
+        self.peer.fail_steer = True
+        tid = self.question()
+        self.start_reply(tid)
+        self.ws.send_json(_upload(tid, followUp=True))
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertIn("error", self.peer.replies[0])
+        self.assertEqual(len(self.peer.calls_for("turn/steer")), 1)
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+
+    def test_other_turn_is_not_presented(self):
+        self.peer.params["turnId"] = "elsewhere"
+        self.ws.send_json({**PHONE_DEVICE_STATE, "voiceQuestions": True, "continuousFollowUp": True})
+        self.ws.send_json(_upload("parent"))
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertIn("error", self.peer.replies[0])
+        self.assertFalse(self.log.of_type("tts.start"))
+
+    def test_legacy_phone_does_not_claim_voice_reply_support(self):
+        self.ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": True})
+        self.ws.send_json(_upload("parent"))
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertIn("error", self.peer.replies[0])
+        self.assertFalse(self.log.of_type("tts.start"))
+
+    def test_secret_multi_and_nonblocking_requests_are_not_read_out(self):
+        from voice_questions import question_text
+
+        q = {"id": "a", "question": "是否继续？", "options": [{"label": "继续"}, {"label": "取消"}]}
+        self.assertEqual(question_text({"questions": [q]}), "是否继续？\n可选项有继续、取消。")
+        for params in ({"questions": [q, q]}, {"questions": [{**q, "isSecret": True}]},
+                       {"questions": [q], "isBlocking": False}):
+            self.assertEqual(question_text(params), "")
+
+
 class JarvisHubTests(unittest.TestCase):
     def setUp(self) -> None:
         # Never overwrite or leave test captures in the running daemon's history cache.

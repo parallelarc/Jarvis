@@ -324,7 +324,7 @@ class JarvisBridge @Inject constructor(
     @Volatile private var activeTurnIsFollowUp: Boolean = false
     @Volatile private var followUpSpeechDetectedHudShown: Boolean = false
     @Volatile private var followUpScheduleJob: Job? = null
-    @Volatile private var listenAfterTurnId: String = ""
+    @Volatile private var requestedFollowUp: VoiceFollowUp? = null
     @Volatile private var interruptedAtChar: Int? = null
     private val voiceTurnIdsLock = Any()
     private val voiceConversationTurnIds = LinkedHashSet<String>()
@@ -993,14 +993,16 @@ class JarvisBridge @Inject constructor(
         followUpScheduleJob = scope.launch {
             delay(220L)
             if (!canOpenScheduledFollowUp() || !presentation.allows(afterTurn) || _state.value.turnId != afterTurn) return@launch
-            startLocalFollowUpTurn(extended = listenAfterTurnId == afterTurn)
+            val request = requestedFollowUp?.takeIf { it.afterTurn == afterTurn }
+            val tid = if (request == null) newLocalTurnId() else request.recordingId(::newLocalTurnId) ?: return@launch
+            requestedFollowUp = null
+            startLocalFollowUpTurn(tid, extended = request != null)
         }
     }
 
-    private fun startLocalFollowUpTurn(extended: Boolean) {
+    private fun startLocalFollowUpTurn(tid: String, extended: Boolean) {
         if (!canOpenScheduledFollowUp()) return
         if (socket == null && loopJob?.isActive != true) restartConnection()
-        val tid = newLocalTurnId()
         val source = "glasses"
         rememberVoiceConversationTurn(tid)
         startLocalMic(
@@ -1165,6 +1167,8 @@ class JarvisBridge @Inject constructor(
             // Compatibility token for text-only downlink on existing Mac bridges.
             .put("ttsEngine", "phone_edge")
             .put("ttsBackend", "xiaomi")
+            .put("voiceQuestions", true)
+            .put("fullDuplexBargeIn", _config.value.fullDuplexBargeIn)
             .put("audioInput", "codex_direct")
             .put("continuousFollowUp", _config.value.continuousFollowUp)
         ws.send(payload.toString())
@@ -1238,8 +1242,13 @@ class JarvisBridge @Inject constructor(
                 markVoiceUploadAcked(tid)
                 _history.update { list -> list.filterNot { it.turnId == "pending-$tid" } }
                 if (_state.value.turnId == tid && _state.value.phase == JarvisPhase.THINKING) {
-                    _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = "Mac 未能接收录音，请重试") }
-                    showTransientHud("! 录音未送达，请重试")
+                    val reason = if (msg.optString("error") == "QUESTION_EXPIRED") {
+                        "询问已结束，请重新发起"
+                    } else {
+                        "录音未送达，请重试"
+                    }
+                    _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = reason) }
+                    showTransientHud("! $reason")
                 }
             }
             "mic.stop" -> {
@@ -1411,7 +1420,7 @@ class JarvisBridge @Inject constructor(
                     return
                 }
                 if (msg.optBoolean("listenAfter")) {
-                    listenAfterTurnId = tid
+                    requestedFollowUp = VoiceFollowUp(tid, msg.optString("replyTurnId"))
                     if (phoneSpeech == null && fullAns.isBlank()) scheduleContinuousFollowUp(tid)
                 }
                 val hudSummary = msg.optString("hud")

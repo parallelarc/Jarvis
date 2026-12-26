@@ -59,12 +59,12 @@ Codex 需要知道这是一轮眼镜语音交互，包括当前设备状态、�
 | 02 | 手机按音量、静音和时长分段。Codex 可通过[续听工具](../server/jarvis/device_mcp/glasses/voice.py)请求下一段。 | 验证模型在停顿、改口和未说完时能否选择等待，结合多段输入作答。 |
 | 03 | [手机播报](sdk/03-voice-wake-and-audio.md#合成播放与翻页)按播放进度收尾。[手动翻页](sdk/05-display-hud-and-virtual-band.md#手动阅读)停止本轮呈现，保留页面，Mac 继续接收和记录回答。 | 代码块仍可能被替换。合成报错会中止后续播报，但无法仅凭文件完整判断有没有漏字。需在眼镜上核对首尾、迟到分句和页面。 |
 | 04 | 新安装默认关闭[播报中插话](sdk/03-voice-wake-and-audio.md#播报中插话与播完追问)，保留播完后的连续追问。手动开启插话时通过眼镜收音，携带起始缓冲、插话标识和可用的播报位置。 | [边收音边播放可能只听到尾音](sdk/08-pitfalls-and-troubleshooting.md)。需在同时收音和播放时核对播报完整性、插话首字、回声和旁人误触发。 |
-| 05 | 开启连续追问时，普通追问与 Codex 请求续听使用不同的等待时间。 | 核对重新开麦空窗、无回答时的续听和无人接话时的文稿保留。 |
+| 05 | 开启连续追问时，普通追问与 Codex 请求续听使用不同的等待时间。问题回话通过专用录音标识关联。 | 核对重新开麦空窗、无回答时的续听和无人接话时的文稿保留。 |
 | 06 | [录音留档](../server/jarvis/voice_archive.py)按轮次保存原声、成功的转写和回答。[手机历史](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisChatScreen.kt)支持回听、查看近期记录和关联图片。 | 转写依赖识别环境。手机只缓存已同步的历史和已下载的录音。需验证真实工具结果与历史媒体的关联。 |
 | 07 | [媒体路径](sdk/04-camera-and-media-pipeline.md)按请求列出资产、读取照片。取消快门推图、关键词选图和按时间自动附图。 | 连拍、较早资产、导入失败和跨设备版本组合待测。旧手机仍可能发送预览。 |
 | 08 | [设备工具](../server/jarvis/device_mcp/glasses/camera.py)可请求拍摄照片或短片。 | 返回的是识图用 JPEG 或视频抽帧，缺少原始视频和音轨交付。需实测原图质量与媒体关联。 |
 | 09 | [手机接口](../server/jarvis/device_mcp/phone.py)提供日历和通知等读取。 | 核对系统权限不足时的失败提示和[通知监听](../app/src/main/kotlin/com/parallelarc/jarvis/notify/MirrorListener.kt)与原生通知的重复呈现。 |
-| 10 | [会话适配](../server/jarvis/codex_hub.py)对无法转交的请求返回拒绝、空权限或错误。快捷回复要求唯一匹配的会话标识。 | 仍缺少将 Codex 的结构化询问与佩戴者原声关联的路径。工具注册不能证明已取得用户确认。 |
+| 10 | [会话适配](../server/jarvis/codex_hub.py)支持[眼镜提问](sdk/07-jarvisd-bridge-and-mcp-api.md#codex-询问与执行)和单个阻塞问题的原声回传。 | 仍需真机核对改口、拒绝及模型对语音的判断。结构化授权与实际发送未打通，回话送达不代表批准。 |
 | 11 | [注册脚本](../server/jarvis/register_mcp.py)只注册眼镜和手机工具。Jarvis 不派发或轮询其他会话。 | 升级环境需核对旧调度服务配置。验证后台任务完成时不会主动播报。 |
 | 12 | 手机对话页只供回看，已移除文字、附图和独立录音入口。[设备条件](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/GlassesInteraction.kt)检查连接、摘下及镜腿合拢。[「我的」页面](../app/src/main/kotlin/com/parallelarc/jarvis/settings/SettingsScreen.kt)单独承载舞台，[渲染器](../app/src/main/kotlin/com/parallelarc/jarvis/stage/Stage.kt)随模型视图释放。 | 佩戴状态未知时仍允许已连接的眼镜。实测状态上报、设备切换以及断开后的历史和设置。核对冷启动和离开「我的」后首页的渲染负载。 |
 | 13 | [手机待发队列](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceOutbox.kt)保留已编码的输入。Mac 按文件去重，过期轮次补交不接管新一轮。 | [文件接收与执行](sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)之间仍有异常退出窗口。实测换网、音频路由丢失及重戴不续播。 |

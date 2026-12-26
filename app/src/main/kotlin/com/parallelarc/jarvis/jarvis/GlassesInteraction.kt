@@ -22,6 +22,19 @@ internal class GlassesPresentation {
         eventTurn.isNotBlank() && eventTurn == activeTurn
 }
 
+/** A structured question names exactly one recording. Never reuse it for a later wake. */
+internal data class VoiceFollowUp(val afterTurn: String, val replyTurnId: String) {
+    fun recordingId(newId: () -> String): String? = when {
+        replyTurnId.isEmpty() -> newId()
+        replyTurnId != afterTurn && QUESTION_REPLY.matches(replyTurnId) -> replyTurnId
+        else -> null
+    }
+
+    private companion object {
+        val QUESTION_REPLY = Regex("qa_[0-9a-f]{32}")
+    }
+}
+
 /** Codex can request thinking time independently of the normal hands-free window. */
 internal fun followUpTimeout(extended: Boolean): Double =
     if (extended) FOLLOW_UP_NO_SPEECH_TIMEOUT_SEC * 2 else FOLLOW_UP_NO_SPEECH_TIMEOUT_SEC

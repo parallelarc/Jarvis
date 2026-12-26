@@ -64,6 +64,14 @@ class VoiceArchive:
                     turn["bridgeTurnId"] = source_id
             except ValueError:
                 pass
+        # A tool question may only exist in the presented answer, not in agentMessage.
+        if turn.pop("hasVoiceReply", False) or not turn.get("answer"):
+            try:
+                shown = recording.with_suffix(".answer.txt").read_text(encoding="utf-8").strip()
+                if shown:
+                    turn["answer"] = shown
+            except (OSError, UnicodeError):
+                pass
         transcript = recording.with_suffix(".transcript.txt")
         try:
             text = transcript.read_text(encoding="utf-8").strip()

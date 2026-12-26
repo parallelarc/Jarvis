@@ -35,6 +35,17 @@ class GlassesInteractionTest {
     }
 
     @Test
+    fun questionRecordingHasItsOwnIdAndCannotBecomeAnUnrelatedTurn() {
+        val id = "qa_" + "b".repeat(32)
+        assertEquals(id, VoiceFollowUp("original", id).recordingId { error("expected assigned id") })
+        assertEquals("ordinary", VoiceFollowUp("original", "").recordingId { "ordinary" })
+        for (invalid in listOf("previous", "qa_short", "qa_" + "x".repeat(32))) {
+            assertEquals(null, VoiceFollowUp("original", invalid).recordingId { "ordinary" })
+        }
+        assertEquals(null, VoiceFollowUp(id, id).recordingId { "ordinary" })
+    }
+
+    @Test
     fun notificationReplyRequiresOneExactKey() {
         val keys = listOf("chat-1", "chat-10")
         assertEquals("chat-1", exactReplyTarget("chat-1", keys) { it })

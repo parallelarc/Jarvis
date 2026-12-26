@@ -9,7 +9,7 @@ from ..client import get_status, post_json
 
 @service.tool("read")
 async def glasses_status() -> str:
-    """查看智能眼镜与手机桥接的实时连接状态、眼镜电量、眼镜盒电量、音量、佩戴状态、虚拟手环状态、固件版本与当前录音/播报状态。"""
+    """查看智能眼镜与手机桥接的实时连接状态、眼镜电量、眼镜盒电量、音量、佩戴状态、虚拟手环状态、固件、收音、待答问题、插话与追问开关，以及手机的上次播放回执。播放完成不能证明佩戴者听清了。"""
     return json.dumps(await get_status(), ensure_ascii=False, indent=2)
 
 
@@ -27,3 +27,13 @@ async def glasses_speak(text: str, voice_id: str = "") -> str:
         payload["voiceId"] = voice_id.strip()
     data = await post_json("/internal/glasses/speak", payload, timeout=45.0)
     return json.dumps(data, ensure_ascii=False)
+
+
+@service.tool("direct")
+async def glasses_ask(question: str, voice_turn: str) -> str:
+    """向眼镜佩戴者问一个简短问题并等原声回复。只在当前输入提供 voice_turn 时调用，传入该标识。问题由眼镜播出，不要再复述。
+    audioSubmitted 仅表示原声已提交到当前对话，不能当作同意。根据实际原声判断回答、改口或拒绝，没收到有效答复时暂停操作。
+    """
+    return json.dumps(await post_json("/internal/glasses/ask", {
+        "question": question, "voiceTurn": voice_turn,
+    }, timeout=190.0), ensure_ascii=False)

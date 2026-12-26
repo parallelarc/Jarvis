@@ -13,6 +13,8 @@ from typing import Any, Awaitable, Callable
 
 from websockets.asyncio.client import unix_connect
 
+from voice_questions import ANSWER_PREFIX, AskWearer, Question, VoiceQuestions
+
 _VISUAL_NOTE_PREFIX = (
     r"(?:系统(?:已接收|自动抓拍|已秒级命中|已自动读取)|用户在对话过程中|用户在你思考期间|检测到用户刚刚)"
 )
@@ -128,6 +130,7 @@ class CodexDaemonConnection:
         self._pending: dict[int, asyncio.Future] = {}
         self._listeners: set[Callable[[dict[str, Any]], None]] = set()
         self._connect_lock = asyncio.Lock()
+        self.voice_questions: VoiceQuestions | None = None
 
     async def ensure_connected(self) -> None:
         if self._ws is not None and self._reader_task is not None and not self._reader_task.done():
@@ -208,8 +211,12 @@ class CodexDaemonConnection:
                             fut.set_result(msg.get("result"))
                     continue
                 if "id" in msg and "method" in msg:
+                    if self.voice_questions and self.voice_questions.offer(msg):
+                        continue
                     asyncio.create_task(self._handle_server_request(msg))
                     continue
+                if self.voice_questions:
+                    self.voice_questions.observe(msg)
                 for listener in list(self._listeners):
                     with contextlib.suppress(Exception):
                         listener(msg)
@@ -220,6 +227,9 @@ class CodexDaemonConnection:
                 if not fut.done():
                     fut.set_exception(exc)
             self._pending.clear()
+        finally:
+            if self.voice_questions:
+                self.voice_questions.cancel()
 
     async def _handle_server_request(self, msg: dict[str, Any]) -> None:
         """Never fabricate a human decision. This bridge has no interactive approval UI."""
@@ -241,6 +251,21 @@ class CodexDaemonConnection:
             reply = {"id": req_id, "error": {"code": -32601, "message": f"Unsupported interactive request: {method}"}}
         with contextlib.suppress(Exception):
             await self._ws.send(json.dumps(reply))
+
+
+def _history_segments(turns: list[dict]):
+    """One Codex turn can contain several glasses recordings. Preserve each playback link."""
+    for turn in turns:
+        items = []
+        for item in turn.get("items") or []:
+            if item.get("type") == "userMessage" and items:
+                content = item.get("content") or []
+                if (any(c.get("type") == "text" and str(c.get("text")).startswith(ANSWER_PREFIX) for c in content)
+                        and any(c.get("type") == "localAudio" for c in content)):
+                    yield {**turn, "items": items, "hasVoiceReply": True}
+                    items = []
+            items.append(item)
+        yield {**turn, "items": items}
 
 
 class CodexHub:
@@ -334,6 +359,7 @@ class CodexHub:
         local_audio_path: str | None = None,
         on_delta: Callable[[str], Awaitable[None]] | None = None,
         on_activity: Callable[[str], Awaitable[None]] | None = None,
+        on_question: AskWearer | None = None,
     ) -> str:
         """Send user utterance to the Jarvis Master Thread and stream assistant response."""
         async with self._turn_lock:
@@ -342,8 +368,11 @@ class CodexHub:
             with contextlib.suppress(CodexRpcError):
                 await self.conn.call("thread/resume", {"threadId": tid})
 
-            events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+            events: asyncio.Queue[dict[str, Any] | Question] = asyncio.Queue()
             unsubscribe = self.conn.subscribe(events.put_nowait)
+            questions = VoiceQuestions(tid, events, on_question) if on_question else None
+            if questions:
+                self.conn.voice_questions = questions
             try:
                 image_list: list[str] = []
                 for p in local_image_paths or []:
@@ -377,6 +406,13 @@ class CodexHub:
                 need_paragraph_break = False
                 while True:
                     msg = await asyncio.wait_for(events.get(), timeout=300.0)
+                    if questions and isinstance(msg, Question):
+                        if await questions.handle(msg, turn_id, self.conn):
+                            chunks.clear()
+                            completed_agent_texts.clear()
+                            last_agent_item_id = ""
+                            need_paragraph_break = False
+                        continue
                     method = msg.get("method", "")
                     params = msg.get("params") or {}
                     if params.get("threadId") != tid:
@@ -440,6 +476,9 @@ class CodexHub:
                             raise RuntimeError(err)
                         return answer
             finally:
+                if questions:
+                    questions.cancel()
+                    self.conn.voice_questions = None
                 self.active_turn_id = None
                 unsubscribe()
 
@@ -452,7 +491,7 @@ class CodexHub:
         raw_turns = thread.get("turns") or []
         capped = raw_turns[-max(1, min(limit, 200)) :]
         turns: list[dict[str, Any]] = []
-        for tr in capped:
+        for tr in _history_segments(capped):
             turn_id = str(tr.get("id") or "")
             status = str(tr.get("status") or "completed")
             user_parts: list[str] = []
@@ -536,6 +575,7 @@ class CodexHub:
                     "hasVisualContext": bool(images) or has_visual_note,
                     "hasAudio": has_audio,
                     "audioName": audio_name,
+                    **({"hasVoiceReply": True} if tr.get("hasVoiceReply") else {}),
                 }
             )
         return {

@@ -83,7 +83,7 @@ sequenceDiagram
 | 播报中 | 开启插话时，`startBargeInMonitor` 从眼镜连续采集。`promoteLocalBarge` 停止旧播报，保留最近 14 帧并沿用同一麦克风流。能量检测不能识别说话人。实测时核对回声、旁人声音和插话首字。 |
 | 播报后 | 开启 `continuousFollowUp` 后，`scheduleContinuousFollowUp` 会检查能否重开麦。普通追问无声等待 8 秒，Codex 通过 `glasses_listen_again` 请求的续听等待 16 秒。具体数值为实现参数。 |
 
-插话按完整语音提交，附带插话标记和可用的上一轮播放位置。核对旧播报何时停止、新输入是否完整，以及 Codex 选择沉默时能否继续收听。普通续听不承担结构化权限询问。
+插话按完整语音提交，附带插话标记和可用的上一轮播放位置。核对旧播报何时停止、新输入是否完整，以及 Codex 选择沉默时能否继续收听。[等待具体问题的回答](07-jarvisd-bridge-and-mcp-api.md#codex-询问与执行)沿用较长的追问窗口，并用指定的录音标识传回原声。续听与回话都不能替代授权。
 
 ## 4. 旧桥兼容路径
 

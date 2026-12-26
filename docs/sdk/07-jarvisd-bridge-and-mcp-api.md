@@ -58,7 +58,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 | Android → Mac | 用途 |
 | --- | --- |
-| `device.state` | 连接、电量、充电盒、音量、镜腿开合 `hinge`、佩戴状态 `mount`、虚拟手环、自定义唤醒词、固件和 `ttsEngine`、`audioInput`、`continuousFollowUp` 等能力。连接和佩戴要分别判断。 |
+| `device.state` | 连接、电量、充电盒、音量、镜腿开合 `hinge`、佩戴状态 `mount`、虚拟手环、自定义唤醒词、固件和 `ttsEngine`、`ttsBackend`、`audioInput`、`voiceQuestions`、`fullDuplexBargeIn`、`continuousFollowUp` 等能力。连接和佩戴要分别判断。 |
 | `wake.detected`、`mic.started`、`mic.rollover`、`mic.stopped`、`mic.error` | 唤醒和麦克风生命周期。见[唤醒手册](03-voice-wake-and-audio.md)。 |
 | `mic.local_start`、`mic.audio`、`mic.cancelled` | 手机启动一轮收音、提交文件或放弃。 |
 | `hud.local_page`、`tts.done`、`presentation.stop` | 同步页码，报告播放流程结束，或按 `turnId` 停止本轮呈现。停止呈现不取消主对话任务。 |
@@ -75,12 +75,12 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 | `mic.start`、`mic.stop`、`mic.cancel`、`earcon.play` | 收音与提示音控制。`mic.start` 可携带 `handsFree`、`autoEndpoint`、`noSpeechTimeoutSec` 和 `promptHud`。 |
 | `tts.start`、`tts.clause`、`tts.end`、`tts.interrupt` | 播报控制。手机合成使用文本分句。旧桥打断时可用 `promoteBargeTurnId` 沿用插话录音。 |
 | `hud.show`、`hud.close` | 控制提词器。分页文稿另带 `pageIndex`、`pageCount`、`turnId`，翻页指令另带 `pageAction`。 |
-| `chat.turn_started`、`chat.activity`、`chat.delta`、`turn.summary` | 同步对话过程。`pushHud` 控制镜片输出，`listenAfter` 表示 Codex 请求续听。 |
+| `chat.turn_started`、`chat.activity`、`chat.delta`、`turn.summary` | 同步对话过程。`pushHud` 控制镜片输出，`listenAfter` 表示 Codex 请求续听。仅等待具体问题的原声时带 `replyTurnId`。 |
 | `camera.*`、`glasses.control`、`band.control`、`phone.control` | 带 `requestId` 的设备请求。 |
 
 ### 3.3 手机负责收音和合成的轮次
 
-手机上报 `audioInput = "codex_direct"` 与 `ttsEngine = "phone_edge"` 后，手机处理眼镜录音、分段、整段编码和回答合成。`phone_edge` 是旧协议保留的手机合成标识。手机同时发送 `ttsBackend = "xiaomi"`，Mac 尚未将该附加字段写入状态快照。确认实际引擎需核对[手机合成路径](03-voice-wake-and-audio.md#合成播放与翻页)。Mac 将原声交给 Codex，另行尝试留档转写。双向都没有实时音频帧。
+手机上报 `audioInput = "codex_direct"` 与 `ttsEngine = "phone_edge"` 后，手机处理眼镜录音、分段、整段编码和回答合成。`phone_edge` 是旧协议保留的手机合成标识。手机同时发送 `ttsBackend = "xiaomi"`，状态快照分别保留协议标识与手机上报的实际后端。确认实际引擎需核对[手机合成路径](03-voice-wake-and-audio.md#合成播放与翻页)。Mac 将原声交给 Codex，另行尝试留档转写。双向都没有实时音频帧。
 
 **上行整段语音**（WebSocket 消息或 `POST /api/v1/chat/audio` 请求体）
 
@@ -105,7 +105,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 | `tts.clause` | `turnId`、`index`、`text`、`charStart`、`charEnd` | 回答原文的分句。`charStart / charEnd` 是在最终回答中的字符偏移，与手机自绘文稿的分页偏移同一坐标系 |
 | `tts.end` | `turnId`、`mode = "phone"` | 再无新分句。手机继续播放已排队的音频，服务端另有超时处理 |
 
-手机收尾后回传 `tts.done`，包括 `turnId`、`playedMs` 和 `complete`。`playedMs` 按停止前观测到的播放帧数折算。`complete` 表示有音频、播放头到达末帧且未检测到合成或写入失败。Mac 只按 `turnId` 匹配并结束等待，兼容缺少 `complete` 的回执。眼镜端听感仍需实测。
+手机收尾后回传 `tts.done`，包括 `turnId`、`playedMs` 和 `complete`。`playedMs` 按停止前观测到的播放帧数折算。`complete` 表示有音频、播放头到达末帧且未检测到合成或写入失败。`lastPlayback` 保存当前连接上最近匹配的手机回执。普通播报兼容缺少 `complete` 的回执，问题回话要求明确的 `true`。眼镜端听感仍需实测。
 
 **轮次状态**　`mic.local_start` 携带 `turnId`、`source`、`handsFree`、`autoEndpoint` 和可选的 `barge`、`followUp`。`barge` 表示复用已开始的收音，`followUp` 表示播报后的追问。`mic.cancelled` 带取消或无声原因。失联后的超时复位见 `_direct_turn_watchdog`。
 
@@ -131,7 +131,8 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 | 类别 | 工具名 | 功能说明 |
 | --- | --- | --- |
-| **状态与 HUD** | `glasses_status` | 查看眼镜/充电盒电量、佩戴与镜腿状态、虚拟手环、固件及当前语音状态 |
+| **状态与 HUD** | `glasses_status` | 查看眼镜/充电盒电量、佩戴与镜腿状态、虚拟手环、固件及当前语音状态，含插话与追问开关、待答状态和手机播放回执 |
+| | `glasses_ask` | 传入当前语音的 `voice_turn` 和一个 `question`，等候眼镜原声。[提问与回话](#codex-询问与执行) |
 | | `glasses_listen_again` | 在当前语音轮次请求延长续听。回执只表示已安排，开麦仍受佩戴、连接和连续追问设置影响。 |
 | | `glasses_hud_show` | 在镜片提词器投送文字，长文分页。 |
 | | `glasses_hud_page` | 控制镜片多页文档翻页（`next` / `prev` / `first` / `last` / `goto` / `close`） |
@@ -170,9 +171,17 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ### Codex 询问与执行
 
+**等待用户回答。** 手机上报 `voiceQuestions = true`，手机负责转交眼镜原声和小爱播报，且开启连续追问时，Mac 在眼镜输入中提供 `voice_turn`。Codex 可调用 `glasses_ask`，由 [Mac 桥接](../../server/jarvis/jarvisd.py) 在当前回答中呈现问题，避免重复朗读。默认模式能否发出原生结构化询问取决于 Codex 配置，Jarvis 不改全局开关。
+
+1. `POST /internal/glasses/ask` 要求 `voiceTurn` 与当前语音匹配，同一时间只等待一个问题。普通 `glasses_listen_again` 只延长续听，不等待回话结果。
+2. `turn.summary` 给出 `replyTurnId`（`qa_` 加 32 个小写十六进制字符）。只有匹配的 `tts.done` 报告完整播放，才接收携带该标识的 `mic.local_start` 和 `mic.audio`。沿用手机本地追问机制，问题播报期间不额外开麦。
+3. [询问适配](../../server/jarvis/voice_questions.py)通过 [Codex App Server](https://developers.openai.com/codex/app-server/) 的 `turn/steer` 指定原主对话和 `expectedTurnId`，附上问题、标识和完整 `localAudio`。同一 Codex 轮次可包含多段眼镜原声，手机历史按录音分开显示。核对实际模型输入是否包含音频，模型不支持音频时仅有路径和历史记录不能证明模型听到内容。
+4. `audioSubmitted` 表示原轮次已接收输入。沉默、播放失败、设备断开、手动停止或请求被撤销时不代答。失效的回话可以留档，但不作为下一条命令重试。发送、拨号等操作的权限与执行回执仍须单独核对。
+
 | 现有入口 | 代码行为与局限 |
 | --- | --- |
-| `CodexDaemonConnection._handle_server_request` | Codex 的提问请求（`item/tool/requestUserInput`）返回错误，`mcpServer/elicitation/request` 返回拒绝。命令或文件审批被拒，权限请求返回空权限。当前没有把这些请求呈现给佩戴者并用语音回到原请求的完整路径。 |
+| `item/tool/requestUserInput` | 只处理当前语音轮次中单个、非保密的阻塞问题。原声送达后，文字答案映射留空，不代选选项。其他问题返回错误。 |
+| `mcpServer/elicitation/request`、命令或文件审批、权限请求 | 仍返回拒绝或空权限。语音询问不能替代结构化授权。 |
 | [电话与短信](../../app/src/main/kotlin/com/parallelarc/jarvis/phone/PhoneLine.kt) | [镜片确认卡](../../app/src/main/kotlin/com/parallelarc/jarvis/phone/DisplayConfirm.kt)受[本地开关](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/Pins.kt)控制，默认关闭。该分支无法证明 Codex 已取得确认。 |
 | `notifications_reply` | [通知回复](../../app/src/main/kotlin/com/parallelarc/jarvis/notify/MirrorListener.kt)只接受明确且唯一匹配的可回复会话标识，缺失、过期或歧义时失败。匹配目标不等于获得批准。 |
 
