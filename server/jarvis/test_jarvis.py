@@ -1254,7 +1254,11 @@ class JarvisHubTests(unittest.TestCase):
 
         names = {t.name for t in asyncio.run(mcp_glasses.mcp.list_tools())}
         self.assertEqual(set(register_mcp.glasses.tools), names)
-        self.assertFalse(any(t.startswith(("codex_", "phone_", "glasses_band_")) for t in names))
+        self.assertEqual(names, {
+            "glasses_status", "glasses_listen_again", "glasses_ask", "glasses_end_conversation",
+            "glasses_hud_show", "glasses_hud_page", "glasses_show_image", "glasses_take_photo",
+            "glasses_get_photo", "glasses_list_captures", "glasses_record_video", "glasses_get_video",
+        })
 
     def test_legacy_device_rpc_is_independent_of_mcp_exports(self):
         state = JarvisHubState(
@@ -1300,57 +1304,38 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertEqual(r5["captureMode"], "band_keycode_capture_photo")
                 self.assertTrue(r5.get("savedPath", "").endswith("_band_preview.jpg"))
 
-    def test_video_clip_mcp(self) -> None:
+    def test_video_mcp_links_only_a_delivered_asset(self):
         import asyncio
-        import time
-        from unittest.mock import patch
-
-        import httpx
+        import tempfile
+        from unittest.mock import AsyncMock, patch
         import mcp_glasses
 
-        fake_b64_2 = base64.b64encode(_fake_sof0_jpeg(1200, 1600)).decode("ascii")
-        fake_b64_3 = base64.b64encode(_fake_sof0_jpeg(1201, 1600)).decode("ascii")
+        async def exercise(path):
+            path.write_bytes(b"mock payload")
+            rpc = AsyncMock()
+            async def call(name, **params):
+                result = await mcp_glasses.mcp.call_tool(name, params)
+                return result.content if hasattr(result, "content") else list(result)
+            with patch("device_mcp.glasses.camera.post_json", rpc):
+                rpc.return_value = {"ok": True, "delivered": False, "recording": "started"}
+                blocks = await call("glasses_record_video", action="start")
+                self.assertEqual(len(blocks), 1)
+                self.assertEqual(rpc.await_args.args[1]["action"], "start")
+                rpc.return_value = {"ok": True, "videoPath": str(path), "delivered": True}
+                for name, params in (("glasses_record_video", {"action": "timed", "duration_sec": 4}),
+                                     ("glasses_record_video", {"action": "stop"}),
+                                     ("glasses_get_video", {"capture_id": "v"})):
+                    text, file = await call(name, **params)
+                    self.assertTrue(json.loads(text.text)["delivered"])
+                    self.assertEqual(file.type, "resource_link")
+                    self.assertEqual(str(file.uri), path.as_uri())
+                rpc.reset_mock()
+                await call("glasses_get_video", capture_id="")
+                await call("glasses_record_video", duration_sec=0)
+                rpc.assert_not_awaited()
 
-        def mock_clip_handler(request: httpx.Request) -> httpx.Response:
-            body = json.loads(request.content.decode("utf-8"))
-            self.assertEqual(body["action"], "video_clip")
-            return httpx.Response(
-                200,
-                json={
-                    "ok": True,
-                    "captureId": "clip-77",
-                    "captureMode": "agentic_video_keyframes",
-                    "frameCount": 2,
-                    "jpegBase64": fake_b64_2,
-                    "frames": [
-                        {"index": 0, "timeMs": 320, "width": 1200, "height": 1600, "jpegBase64": fake_b64_2},
-                        {"index": 1, "timeMs": 3600, "width": 1200, "height": 1600, "jpegBase64": fake_b64_3},
-                    ],
-                },
-            )
-
-        transport = httpx.MockTransport(mock_clip_handler)
-        orig_client = httpx.AsyncClient
-
-        def fake_client(*args, **kwargs):
-            kwargs["transport"] = transport
-            return orig_client(*args, **kwargs)
-
-        async def call_clip_tool() -> None:
-            with patch("device_mcp.client._headers", return_value={"Authorization": "Bearer test"}), patch(
-                "device_mcp.client.httpx.AsyncClient", side_effect=fake_client
-            ):
-                res = await mcp_glasses.mcp.call_tool("glasses_capture_video_clip", {"duration_sec": 4, "extract_frames": 2})
-                blocks = res.content if hasattr(res, "content") else list(res)
-                self.assertEqual(len(blocks), 3)
-                self.assertEqual(blocks[0].type, "text")
-                self.assertNotIn("jpegBase64", blocks[0].text)
-                self.assertEqual(blocks[1].type, "image")
-                self.assertEqual(blocks[2].type, "image")
-                self.assertEqual(blocks[1].data, fake_b64_2)
-                self.assertEqual(blocks[2].data, fake_b64_3)
-
-        asyncio.run(call_clip_tool())
+        with tempfile.TemporaryDirectory() as td:
+            asyncio.run(exercise(Path(td) / "clip.mp4"))
 
     def test_dual_engine_voice_switching_mastering_and_prosody(self) -> None:
         import tempfile
