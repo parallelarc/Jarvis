@@ -1,23 +1,24 @@
+# 本文维护规则（Agent）　排障所需信息变化时，对照产品场景与排障手册，仅保留复现所需的通用字段和脱敏提示。不得要求提交真实凭据、设备标识或个人媒体。 项目总纲见 ../../AGENTS.md
 name: 问题记录 (Bug Report)
-description: 记录 Jarvis 眼镜连接、语音唤醒、多页 HUD、高清拍照或 Mac jarvisd 协同异常。
+description: 记录眼镜交互、设备连接或手机伴侣中可复现的问题。
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        提交前请务必隐去眼镜序列号、蓝牙 MAC 地址、`jarvis.token` 与任何 API 密钥（详见 `SECURITY.md` 与 `docs/sdk/08-pitfalls-and-troubleshooting.md`）。
+        请勿上传个人媒体、对话原文、设备标识或凭据。排查步骤见 `docs/sdk/08-pitfalls-and-troubleshooting.md`。
   - type: textarea
     id: symptom
     attributes:
       label: 现象描述
-      description: 做了什么操作，预期表现是什么，实际发生了什么？
+      description: 请写明操作顺序、预期结果与实际看到或听到的内容。可附 docs/SPEC.md 场景编号。
     validations:
       required: true
   - type: textarea
     id: env
     attributes:
-      label: 硬件与版本环境
-      description: 眼镜型号与固件号（如 Meta Ray-Ban Display v131）、手机型号与系统版本、连接方式（局域网 / USB / Tailscale）。
+      label: 设备与复现条件
+      description: 按需说明机型、固件与系统、佩戴和锁屏状态、连接方式，以及问题出现在断开前还是重连后。
   - type: textarea
     id: logs
     attributes:

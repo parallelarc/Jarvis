@@ -1,47 +1,44 @@
 # 06 · 眼镜设备设置（`svc31` / `svc33` RLDrive）与固件 MobileConfig 读写规范
 
-本文档说明 Meta 眼镜两套完全不同的配置存储体系：**运行时设备设置（Settings / RLDrive，立即生效）** 与 **固件级实验开关表（MobileConfig，通常重启眼镜后生效）**。
+> **本文维护规则（Agent）**　设置项变化时，对照读写实现和回读结果核对类型、保护条件、生效时机与恢复方式。注明适用固件，未验证持久化的设置不得写成已保存。（[项目总纲](../../AGENTS.md)）
 
-对应源码：`core/settings/GlassesSettings.kt`、`core/settings/RlDrive.kt`、`core/media/GlassesConfig.kt`。
+设备设置由 [GlassesSettings.kt](../../core/settings/src/main/kotlin/com/parallelarc/jarvis/core/settings/GlassesSettings.kt) 和 [RlDrive.kt](../../core/settings/src/main/kotlin/com/parallelarc/jarvis/core/settings/RlDrive.kt) 管理。固件实验参数由 [GlassesConfig.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/GlassesConfig.kt) 读写。请求受理、回读一致和重启后生效是不同结果。
 
----
-
-## 1. 运行时设备设置：`svc31` 与 `svc33`（RLDrive）双通道机制
-
-### 1.1 读取机制（4 大命名空间全量同步）
-
-连接就绪（`LinkState.READY`）后，`GlassesSettings` 通过 `svc33`（`SVC_RLDRIVE`）一次性读取 4 个命名空间的全部键值对象（在 `greatwhite` `v131` 上共约 114 个设置对象，默认落入 `<deviceUuid>@individual_device_settings`），完成后更新 `SettingsState.readAt`。
-
-### 1.2 `v131` 固件写入回退时序（为什么严禁在 `collect` 中无节流写设置！）
-
-在 `greatwhite` `v131` 固件上调用 `glassesSettings.write(key, value)` 或 `writeQuietly(key, value)` 时，内部会发生以下两阶段时序：
-1. 若该键在旧版 schema 中有 `svc31` 字段号，先向 `svc31` 发送变更；但 `v131` 固件对许多键会在 `svc31` 返回错误码 `0xc001`（或表面 ACK 实际丢弃），此时 `SettingsState.pending` 会立即变化触发 `state` 流更新；
-2. 等待约 `3.5s`（`SETTLE_MILLIS`）回读校验发现眼镜仍保留旧值后，`GlassesSettings` 自动将该键标记为走 **RLDrive 直写（`svc33` `Writing <key> = <val> into <uuid>@individual_device_settings`）**，此时才真正落盘成功并打印 `<key> is now <val>`。
-
-> **防死循环铁律**：如果在 `glassesSettings.state.collect { ... }` 中直接根据当前值调用 `writeQuietly`，每次 `pending` 映射变动都会再次触发 `collect`，导致在 `3.5s` 窗口内以 **20Hz 狂发 `svc31 0xc001`**！
-> - **标准写法**（见 `JarvisBridge.ensureGlassesWakeArmed`）：对收集流使用 `.map { (it.readAt != null) to (it.stored["target_key"] ?: "") }.distinctUntilChanged()`，并在函数入口维护签名门控 `lastArmedWakeSig`，同一连接周期只执行一次校准。
-
-### 1.3 安全保护键
-
-- **`sg_disable_thermal_shutdown`** 在 `GlassesSettings.kt` 中被硬编码列入 `PROTECTED` 只读保护集，任何代码均禁止写入该键，确保眼镜皮肤温度过热保护永远有效。
+[场景 12](../SPEC.md#设备与连接)保留手机管理设备的能力。离开眼镜后能访问设置页面，不能据此断言离线写入已经作用于设备。固件实验参数和现有开关也不决定面向用户开放的功能。
 
 ---
 
-## 2. 固件级实验开关表：`MobileConfig`（`GlassesConfig.kt`）
+## 1. 运行时设备设置（`svc31` 与 `svc33`）
 
-像 `wearables_robusta.demo_enabled`（原生 12.2MP 远程实体快门）或 `assistant_on_sn.mmai_onframe_killswitch` 这类底层固件特性开关**不在 RLDrive 中**，而是存储在眼镜的 `MobileConfig`（`mctables`）二进制参数表里。
+### 1.1 读取与写入
+
+连接就绪后，通过 `svc33` 同步设置命名空间。`SettingsState.readAt` 表示已有读取结果。`write` 根据目录信息选择 `svc31` 或 `writeDrive`，`writeQuietly` 只改变界面如何呈现写入结果，同样可能引发状态更新。
+
+### 1.2 回读、重试与去重
+
+1. `svc31` 提交后检查 `pending`。在 `greatwhite` 上观察到过 `0xc001` 或收到应答但值未变的情况。不能仅凭发送成功断定设备已应用。
+2. 收到确认可触发回读。未收到确认时也会在 `SETTLE_MILLIS + 500` 毫秒后发起回读。超过等待窗口且回读不一致时，符合条件的键才经 `svc33` 重试。看 `retried` 和回读值确认结果。
+3. 禁止在 `glassesSettings.state.collect` 中无去重地调用 `writeQuietly`。写入会反过来触发状态变化。[JarvisBridge.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 先投影相关字段并用 `distinctUntilChanged()` 去重，`ensureGlassesWakeArmed` 还会检查设备、接管配置和录入状态组成的签名 `lastArmedWakeSig`。
+
+### 1.3 受保护的设置
+
+- 禁止关闭 `wakeword_enabled`。`ensureGlassesWakeArmed` 会尝试恢复该值，但通用写入路径的 `PROTECTED` 集合没有覆盖它。停用 Jarvis 接管时也应保留硬件唤醒能力。具体开关组合见[唤醒手册](03-voice-wake-and-audio.md)。
+- `sg_disable_thermal_shutdown` 在 `PROTECTED` 中，保持只读，禁止写入。
+
+---
+
+## 2. 固件实验参数（`MobileConfig`）
+
+`wearables_robusta.demo_enabled` 等固件开关使用 `MobileConfig` 的 `mctables` 参数表。读写时先确认设置来源，避免误走 RLDrive。
 
 ### 2.1 读取参数表（`config_read`）
 
-1. 由于不同固件构建号的 `slot` 索引完全不同，**写入任何 `MobileConfig` 前必须先针对该副眼镜读取一次最新参数表**（按眼镜序列号隔离缓存在 `files/mobileconfig/<serial>/` 下，严禁跨眼镜混用！）；
-2. 在 AirShield 16（`v131`）固件上，轻量报告被拒，需通过 `glassesConfig.readOverWifi(live)` 临时挂载 Wi-Fi Direct 拉取诊断包（约 15 秒，纯蓝牙回退约 2~3 分钟），解析出完整的 `params: Map<String, McParam>` 与当前生效值 `reported`。
+1. 不同设备和固件的 `slot` 索引可能不同。写入前必须先针对该副眼镜读取最新参数表。缓存按设备隔离，禁止跨设备混用。
+2. 基线设备上出现过轻量报告被拒的情况。可通过 `glassesConfig.readOverWifi(live)` 拉取诊断包，核对 `params` 和报告中的 `reported`。
 
 ### 2.2 覆写参数表与生效周期（`config_set`）
 
-1. **严格类型匹配**：`McParam.type` 仅接受对应类型，类型不符会被静默丢弃：
-   - `1`：`Boolean`
-   - `2`：`Long`（64-bit 整数）
-   - `3`：`String`
-   - `4`：`Double`
-2. **打包推送**：`glassesConfig.send(changes)` 基于刚读出的基线表生成一对覆写 `mctables`，打包为 ZIP 后通过 `svc20` Airship 的 `"mobileconfig"` 通道发给眼镜。
-3. **重启生效验证**：绝大多数固件开关（含 `ROBUSTA`）在写入后 `values[key]` 立即变为新值，但需**物理重启一次眼镜**（合上镜腿放入充电盒或电源开关重启）后，新一次报告中的 `reported[key]` 才会变为新值并正式生效。
+1. `GlassesConfig.tables` 按 `McParam.type` 检查传入值。类型 `1` 接受 `Boolean`，`2` 接受 `Long` 或 `Int`，`3` 接受 `String`，`4` 接受 `Number`。底层构表时跳过未知键和类型不符的值。桥接入口还会在发送前检查，可能返回 `UNKNOWN_PARAMS` 或 `TYPE_MISMATCH`。
+2. **打包推送**　`glassesConfig.send(changes)` 基于刚读出的基线表生成一对覆写 `mctables`，打包为 ZIP 后通过 `svc20` Airship 的 `"mobileconfig"` 通道发给眼镜。
+3. **生效验证**　写入后 `values[key]` 的变化仅说明期望值已更新。某些开关（如 `ROBUSTA`）可能需要眼镜重启才能生效，须用新报告中的 `reported[key]` 和对应功能核对。
+4. `config_set` 在请求回读时返回的 `confirmed` 说明是否取得新报告。`landed` 还要求报告值与请求值相符。两个字段均不代表用户授权。涉及 Codex 询问时另查[操作与确认](../SPEC.md#操作与确认)。

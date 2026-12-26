@@ -1,80 +1,73 @@
-# 05 · 光波导镜片 HUD（`svc28` 提词器 / Display 工具）与软件虚拟手环 SDK
+# 05 · 镜片显示、阅读与虚拟手环
 
-本文档定义 Meta Ray-Ban Display 右眼 `600×600` 全彩光波导屏幕的文字排版分页标准、内置系统工具调用，以及运行在 AirShield 子流 1 上的软件虚拟肌电手环（`VirtualBand`）协议。
+> **本文维护规则（Agent）**　显示或手势行为变化时，对照排版测试、手势映射和设备反馈核对可见结果。注明适用屏幕与输入设备，区分发出指令和实际显示或响应。（[项目总纲](../../AGENTS.md)）
 
-对应源码：`core/connection/Teleprompter.kt`、`app/.../display/DisplaySquare.kt`、`app/.../band/VirtualBand.kt`、`server/jarvis/speech_engine.py`、`server/jarvis/jarvisd.py`。
+镜片文稿由 [Teleprompter.kt](../../core/connection/src/main/kotlin/com/parallelarc/jarvis/core/connection/Teleprompter.kt) 投送。Android 中的 [DisplaySquare.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/display/DisplaySquare.kt) 仅用于预览。阅读与打断见[场景 03、04](../SPEC.md#语音与阅读)，显示图片与设备范围见[场景 15](../SPEC.md#设备与连接)。
 
 ---
 
-## 1. Display 光波导物理视窗与 `svc28` 提词器 HUD
+## 1. 镜片视窗与 `svc28` 提词器
 
 ### 1.1 光学屏幕物理规格
 
-- **物理像素与密度**：**`600 × 600 px`**，基准密度 `160 dpi`（即 **`1 sp = 1 px`**，见 `DisplaySquare.kt`）。
-- **提词器安全内边距**：四周约 `28~36 px` 留白，实际可用文本排布区约为 **`528 × 520 px`**。
-- **底层承载协议**：无需申请 Meta 私有的第三方 AR Toolkit Manifest Token，直接复用系统原生提词器 `APP_TELEPROMPTER = 35L`（通过 `svc28` `MT_START_APP 2000` 启动）：
-  - `text`：UTF-8 字符串（原生完美渲染简体中文、英文与常用符号 `● ◐ ▶ ▸ ✓`）；
-  - `layout_type`：`1`（`LAYOUT_PAGED` 分页布局，从顶部向下排布）或 `0`（`LAYOUT_SCROLL` 滚动布局）；
-  - `text_size_sp`：Jarvis 标准字号为 **`28.0`**（清晰易读且视野遮挡最小，支持 `24..56`）；
-  - **无闪烁热更新**：提词器处于 `SHOWING` 状态时，直接再次发送 `MT_START_APP (35)` 即可原地替换画面文本，严禁先 `close()` 再 `show()`。
+- **排版基准**　Display 按 `600 × 600 px`、`160 dpi` 的设备基准设计。预览使用 `DISPLAY_PX` 缩放，文字、内边距与遮挡需在镜片上核对。
+- **承载协议**　`svc28` 的 `MT_START_APP` 消息类型为 `2000`，提词器应用标识为 `APP_TELEPROMPTER = 35`。
+  - `text` 传 UTF-8 文本，核对中英文、标点与状态符号。
+  - `layout_type` 为 `1` 时使用 `LAYOUT_PAGED` 从顶部向下分页，为 `0` 时使用 `LAYOUT_SCROLL` 滚动布局。
+  - `text_size_sp` 在 Jarvis 语音文稿中使用 `28.0`，通用提词器的默认值可能不同。
+  - 在 `SHOWING` 状态更新内容时直接调用 `show`，避免先关闭再启动造成闪烁。
 
-### 1.2 多页自动排版与语音播放时间轴同步翻页（`paginate_for_hud`）
+### 1.2 分页与跟读
 
-为彻底解决长回答在镜片底部被裁切或无法翻页的问题，所有发往镜片的正式回答均经过 `speech_engine.paginate_for_hud` 处理：
+- 手机自绘的回答使用 `JarvisBridge.kt` 的 `paginateLocalHudWithOffsets`。Mac 生成文稿使用 `speech_engine.paginate_for_hud`。两者都需遵守每行最多 30 半角视觉列、单页至多 7 行的约束。每行约 15 个汉字。多页时留一行页眉与六行正文。长回答按朗读进度自动跟页，手动翻页后停止跟随，不能截成固定几行。避免标点落到行首时仍须遵守行宽。
+- 手机按原文偏移和播放头位置估计当前页，并以 `hud.local_page` 同步页码。行内格式会清理，围栏代码可替换为「代码详见电脑」，因此不应把当前输出称作逐字全文显示。验证时对照完整回答检查中英文、标点、跨页数字和末页。
+- 现有翻页入口包括手机翻页条、虚拟手势及 `glasses_hud_page`。旧桥按发送的音频字节估算时间轴，有转写文本时才可走关键词翻页。直通语音交给 Codex 处理。
 
-1. **视觉列宽折行（30 半角列/行）**：
-   - ASCII / 数字计 `1` 列，中文汉字 / 全角符号计 `2` 列，每行上限 **`30` 列（即 15 个汉字或 30 个英文字母）**；
-   - 自动在句末或空格处优先断行（保护小数如 `3.14` 与版本号不断裂），并执行**避头标点（Kinsoku）吸收**，确保任何一行绝不以孤立的 `。`、`，` 开头。
-2. **单页与多页高度预算**：
-   - `28sp` 字号在 `1.3em` 行高下每行约 `37 px`；
-   - **单页模式（总行数 `<= 7` 行）**：直接完整渲染全部 7 行（约 `259 px` 高），不显示多余的页码栏；
-   - **多页模式（总行数 `> 7` 行）**：每页由 **`1 行页眉 + 6 行正文`** 组成（共 7 行）：
-     - 播报中页眉：`▶ 贾维斯 1/3`
-     - 待机阅读页眉：`▸ 贾维斯 1/3 · 说下一页`（末页为 `▸ 贾维斯 3/3 · 已到末页`）
-3. **真实音频时钟同步自动翻页 + 四种手动控页**：
-   - `paginate_for_hud` 同时计算每一页起始处的累计可发音字数偏移 `page_char_offsets`；
-   - `jarvisd.tts_worker` 按已发送的 24kHz PCM 字节时长（`48,000 B = 1.0s`）构建音频-字数时间轴 `timeline`，独立跟随协程按 **`真实蓝牙已播秒数 - 100ms A2DP 预缓冲 + 350ms 阅读提前量`** 实时插值当前读到的字数，在声音即将跨页时自动切到下一页（直到 Android 回传 `tts.done` 才结束）；
-   - 同时支持 **免唤醒/唤醒语音口令**（`「下一页」「上一页」「第一页」「最后一页」「关屏」` 毫秒级快路）、**手机主界面与对话页翻页条**、**虚拟手环四向键** 及 **`glasses_hud_page` MCP 工具** 随时翻页（一旦检测到用户手动翻页，本轮自动跟随自动让出控制权）。
+### 手动阅读
 
----
+[JarvisBridge.requestHudPage](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 在本地翻页时设置 `localHudManualOverride`，使 `startHudFollower` 跳过自动跟页。它没有同时停止正在播放的音频。翻页后还要检查 `renderLocalHudDocument` 和 `drainAndFinish` 的后续刷新。
 
-## 2. Display 内置系统应用 MCP 工具（`svc15`）
+按场景 03，在回答仍有分句到达时手动翻回前页。核对声音立即停止、所选页面保持、后续分句与追问提示不抢占页面、完整回答仍留档。翻页不应触发继续播报按钮或代替用户取消任务。区别于[说话打断](03-voice-wake-and-audio.md)，翻页本身没有新的语音输入。
 
-Meta Ray-Ban Display 固件在 `svc15` 上暴露了一组原生系统工具，可通过 `assistant.callDisplayTool(name, args)`（或 Mac 侧 `jarvis_glasses` MCP）直接调用：
+## 2. Display 内置工具与图片显示
 
-- `navigateTo` / `stopNavigation`：在镜片上启动/结束原生逐向步行、骑行或驾车实景导航（传入经纬度、目的地名与出行方式）；
-- `openMap`：在镜片地图中搜索地点；
-- `openUrl`：在镜片内置浏览器中打开指定网页；
-- `startApp`：按包名拉起镜片内置系统应用；
-- `setDisplayBrightness` / `setVolume` / `setDoNotDisturb`：调节光波导亮度、音量与勿扰状态。
+[Assistant.callDisplayTool](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 调用设备侧工具。下列是设备方法名。Mac 端可调用的工具以[桥接手册](07-jarvisd-bridge-and-mcp-api.md)列出的注册项为准。
 
----
+| 方法 | 设备侧用途 |
+| --- | --- |
+| `navigateTo`、`stopNavigation` | 启停导航，按请求提供经纬度、目的地名与出行方式。 |
+| `openMap`、`openUrl`、`startApp` | 搜索地点、打开网页或按包名启动应用。 |
+| `setDisplayBrightness`、`setVolume`、`setDoNotDisturb` | 调节亮度、音量和勿扰状态。 |
 
-## 3. 软件虚拟肌电手环（`VirtualBand` · `svc52822`）
+[DisplayCards.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/phone/DisplayCards.kt) 有天气、日历等专用卡片。`openUrl` 能请求打开网页。两者都不能证明任意一张 Codex 回答中的图片已正确显示。验收须在镜片上核对目标图片和关联文字，手机预览、环境字幕与网页启动回执均不足以通过。
 
-当物理 Neural Band 损坏或未佩戴时，`VirtualBand.kt` 在手机内存中完整模拟一只硬件肌电手环（`BAND_PRODUCT = 1537`），使手机按钮与 AI Agent 均能向眼镜注入原生手环手势。
+## 3. 虚拟手环（`VirtualBand` · `svc52822`）
 
-### 3.1 子流 1 建立的四步握手顺序（严禁打乱）
+[VirtualBand.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/VirtualBand.kt) 在手机上实现手环通信与手势注入，手环租约由 [DeviceLease.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/DeviceLease.kt) 应答。虚拟手环复用设备手环接口，用于 Codex 控制眼镜及手机调试。[现有设置页](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/BandPart.kt)仍有手环入口。产品不依赖实体 Neural Band。
 
-1. **安装手环星座清单（Constellation Manifest）**：确保眼镜的受信星座表中已登记虚拟手环的 `secp256r1` 公钥；
-2. **等待或响应 `svc150` 租约请求（`DeviceLease`）**：当 Display 在主连接 `svc150` 询问手环 `keyHint` 时，手机必须先回 `NotifyLease.OK`；
-3. **打开 AirShield 子流 1（`streamId = 1`）并完成自适应信任校验**：
-   - 在子流 1 上运行独立的 `SecureLink` ECDH 握手；
-   - 使用 `SmartBandTrustExchange` 自动匹配眼镜发起的 `svc36` 或 `svc79` 信任挑战；
-4. **`svc52822`（`WIRELESS_INPUT`）通道就绪**：
-   - 响应眼镜在 `svc52822` 发来的配置查询、电源模式切换（`mode -> 3 ACTIVE`）及手势流订阅请求，记录 `gestureStreamChannel`（如 `ch=0x37e`）。
+### 3.1 子流 1 的建立顺序与约束
 
-> **稳定性死命令**：子流 1 **绝对禁止**使用 `GlassesSession.supervise()` 无限重试循环！当眼镜休眠或主动关闭子流 1 时，必须干净调用 `tearDownSession()` 并等待下一次 `svc150` 租约或用户手动重连，否则会引发 `"sub-stream closed"` 高频闪烁并拖垮外层蓝牙主连接。
+1. 在受信星座清单中核对虚拟手环的 `secp256r1` 公钥。
+2. 等待或响应 `svc150` 租约请求。Display 在主连接询问手环 `keyHint` 时，手机必须先回 `NotifyLease.OK`。
+3. 打开子流 1，在该子流运行独立的 `SecureLink` 握手，使用 `SmartBandTrustExchange` 匹配 `svc36` 或 `svc79` 信任挑战。
+4. `svc52822` 就绪后，响应配置查询、电源模式切换（`mode = 3 ACTIVE`）与手势流订阅，记录 `gestureStreamChannel`。
+
+**断开处理**　禁止在子流 1 上用 `GlassesSession.supervise()` 无限重试。眼镜休眠或关闭子流后调用 `tearDownSession()` 清理，避免高频重连干扰蓝牙主链路。
+
+**已知差距**　建立子流前要求已有有效租约或收到租约请求并回复 `NotifyLease.OK`。现有代码用 `withTimeoutOrNull` 等待租约，超时后仍可进入 `openSingleAttempt`。核对已有租约、正常应答和超时三种情况，不能仅凭“尝试连接”判定握手成功。
 
 ### 3.2 支持注入的标准手势表（`VirtualGesture`）
 
-| 手势枚举 | `wireName` | 物理手势映射 | 参数 `(finger, action, derived)` | 镜片原生作用 |
+下表列出手机可发送的手势及预期作用。`WAKE` 的屏幕唤醒与 `ASSISTANT` 的机内助手调用都不能证明手势可以唤醒 Jarvis。多页文稿中的翻页和关闭来自 [JarvisBridge.triggerVirtualGesture](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 的额外处理。实际响应取决于当前焦点和手环连接状态。
+
+| 手势枚举 | `wireName` | 模拟的手势 | 参数 `(finger, action, derived)` | 预期作用 |
 | --- | --- | --- | --- | --- |
 | `WAKE` | `wake` | 双击捏合 | `(3, 4, 2)` `DOUBLE_PINCH` | 唤醒或休眠镜片屏幕 |
 | `APPS` | `apps` | 长按捏合 (`140ms`) | `(3, 1, 3)` `HOLD_PINCH` | 打开眼镜原生应用抽屉 |
 | `SELECT` | `select` | 食指单击捏合 | `(2, 3, 1)` `SINGLE_PINCH` | 确认 / 点击当前焦点项 |
-| `BACK` | `back` | 中指单击捏合 | `(3, 3, 1)` `SINGLE_PINCH` | 返回上一级 / 关闭当前卡片 |
+| `BACK` | `back` | 中指单击捏合 | `(3, 3, 1)` `SINGLE_PINCH` | 返回上一级，多页文稿中请求关闭 |
 | `SCROLL_UP` | `scroll_up` | 上滑 | `(1, 6, 5)` `SWIPE` | 向上滚动（多页 HUD 时联动上一页） |
 | `SCROLL_DOWN` | `scroll_down` | 下滑 | `(1, 7, 6)` `SWIPE` | 向下滚动（多页 HUD 时联动下一页） |
 | `SCROLL_LEFT` | `scroll_left` | 左滑 | `(1, 8, 7)` `SWIPE` | 向左切换（多页 HUD 时联动上一页） |
 | `SCROLL_RIGHT` | `scroll_right` | 右滑 | `(1, 9, 8)` `SWIPE` | 向右切换（多页 HUD 时联动下一页） |
+| `ASSISTANT` | `assistant` | 双击捏合 | `(1, 4, 2)` `DOUBLE_PINCH` | 唤醒眼镜机内助手 |

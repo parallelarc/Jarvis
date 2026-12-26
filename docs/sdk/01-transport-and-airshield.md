@@ -1,82 +1,61 @@
-# 01 · 物理传输层、AirShield 加密会话与 `svc10` 无感双链路
+# 01 · 物理传输层、AirShield 加密会话与 `svc10` 双链路
 
-本文档定义手机与 Meta 眼镜之间的物理管道、AirShield 帧级加密握手、多子流中继（Sub-streams）以及蓝牙与 5GHz Wi-Fi Direct 无缝并发切换的标准协议。
+> **本文维护规则（Agent）**　连接、握手或切换流程变化时，对照收发两端实现和可复现的连接测试更新时序与失败处理。注明设备和链路适用条件，不从一次测量推导通用性能。（[项目总纲](../../AGENTS.md)）
 
-对应核心模块：`core/protocol`、`core/transport`、`core/session`、`core/identity`、`core/media/Wifi.kt`。
+本文记录手机与眼镜间的物理链路、会话及子流。模块路径见 [SDK 索引](README.md)，服务编号见[服务目录](02-service-catalog.md)。
 
----
+## 1. 链路选择
 
-## 1. 三种物理传输管道（`core/transport`）
+[场景 13、14](../SPEC.md#设备与连接)规定一组设备共用一个主对话。同一副眼镜可为不同数据使用多种传输。排查时区分眼镜与手机的连接、实际佩戴状态、播放路由，以及[手机到同一台电脑的不同地址](07-jarvisd-bridge-and-mcp-api.md)。主会话可用不能单独证明用户戴着眼镜或声音会从眼镜播放。
 
-| 传输管道 | 用途 | 带宽特性 | 备注 |
-| --- | --- | --- | --- |
-| **BLE L2CAP CoC** | 低功耗控制信令与轻量状态同步 | ~50–120 KB/s | 功耗最低，适合待机与基础遥测 |
-| **Bluetooth Classic RFCOMM** | 常驻主数据通道（语音 Opus 流、提词器 HUD、设置、虚拟手环子流） | ~200–320 KB/s | 日常佩戴全程保持 `LinkState.READY` |
-| **Wi-Fi Direct (5GHz WPA2 P2P)** | 12.2MP 原图（3~4MB HEIC）、短视频、完整固件 BugReport 高速传输 | ~40–80 MB/s | 由手机建 P2P Group Owner，通过 `svc10` 邀请眼镜加入，**用完即退回纯蓝牙省电** |
-
----
+| 链路 | 用途 | 检查点 |
+| --- | --- | --- |
+| BLE L2CAP CoC | 控制信令和状态同步 | 设备与连接状态是否就绪 |
+| Bluetooth Classic RFCOMM | 主会话、语音、镜片、设置和虚拟手环子流 | 切换链路前后主会话能否继续工作 |
+| Wi-Fi Direct | 大图、视频、设备报告等按需传输 | 区分建链、等待资产、传输与清理，分别记录失败阶段 |
 
 ## 2. AirShield 子流头与 DataX 帧格式
 
 ### 2.1 一字节流头（Sub-stream Header）
 
-物理管道上的每个加密包以 1 字节流头起始：`[高 2 位 FrameType | 低 6 位 streamId (0..63)]`（定义见 `core/protocol/Constants.kt`）：
+[Constants.kt](../../core/protocol/src/main/kotlin/com/parallelarc/jarvis/core/protocol/Constants.kt) 定义一字节流头。高 2 位表示帧类型，低 6 位表示 `streamId`。
 
-- `FrameType.DATA (0x40)`：加密应用数据帧。
-  - `streamId = 0`（即 `0x40`）：**手机与眼镜的主会话**（承载 `svc10` ~ `svc53210` 所有主服务）。
-  - `streamId = 1..63`（如 `0x41`）：**中继外设子流**。例如软件虚拟肌电手环（`VirtualBand`）运行在 `streamId = 1` 上，拥有独立的 ECDH 会话密钥，主链路 `SecureLink.substreams` 原样透传该字节流，不对其解密。
-- `FrameType.COMMAND (0x80)`：明文子流控制帧（`OPEN = 0`、`LOST = 1`、`REJECTED = 2`、`NO_ROUTE = 3`、`OPEN_TO_ADVERTISE = 4`、`CONNECT = 5`、`ADVERTISEMENT = 0x80`）。注意：**主链路初始握手本身是裸 DataX 帧，不是 `COMMAND` 帧**。
+- `FrameType.DATA (0x40)` 承载加密应用数据。`streamId = 0` 为手机和眼镜的主会话。其余编号可承载中继子流。虚拟手环使用子流 1，独立建立会话，由主链路透传。
+- `FrameType.COMMAND (0x80)` 承载明文子流控制消息，操作码见 `StreamCommand`。主链路初始握手使用裸 DataX 帧。
 
-### 2.2 DataX 分帧铁律（极易踩坑）
+### 2.2 DataX 分帧约束
 
-1. **长度字段基准是 `4 + length`**：DataX 帧总长计算固定为 `4 + payload_length`（14-bit 长度上限 `DATAX_MAX_MESSAGE = 16383`），**不是** `header_len + length`。
-2. **仅首帧携带 `serviceId` 与 `messageType`**：当大消息分片时，只有第一帧头部包含非零 `serviceId` 和 `messageType`；后续续帧（Continuations）的 `serviceId` 与 `messageType` 均为 `0` 并按对齐规则填充（Padding）。
+1. [Header.kt](../../core/protocol/src/main/kotlin/com/parallelarc/jarvis/core/protocol/Header.kt) 的 `wireTotal` 为 `4 + length`。14 位长度包含扩展标签，最大值为 `DATAX_MAX_MESSAGE`。不能再加一次扩展头长度。
+2. [DataXConnection.kt](../../core/session/src/main/kotlin/com/parallelarc/jarvis/core/session/DataXConnection.kt) 的 `splitMessages` 先去填充，再按消息长度切分，未收全的部分留到下一帧。`applyTypeCache` 按通道处理消息类型。显式的类型 `0` 会更新缓存，缺失类型标签时才可能沿用上次的类型。
 
 ---
 
 ## 3. AirShield 加密握手与设备信任认证
 
-### 3.1 `svc5` 链路加密建立（`SecureLink.kt`）
+### 3.1 链路建立
 
-1. **算法曲线**：固定采用 **`secp256r1`（NIST P-256）**，**不是** `x25519`！
-2. **专用安全通道号**：`LINK_SETUP_CHANNEL = 0x8001`（通道 1 置第 15 位安全标志）。
-3. **三步握手（`svc5` `ServiceId.LINK_SETUP`）**：
-   - `REQUEST_ENCRYPTION (1)`：双方交换 64 字节裸公钥（无 `0x04` 前缀的 `X||Y`）、16 字节随机 `challenge` 与加密参数表；
-   - `ENABLE_ENCRYPTION (2)`：派生双向对称帧密钥（`txCrypto` / `rxCrypto`）与初始序列号 `seq`；
-   - `END_LINK_SETUP (0x1000)`：确认加密就绪。
-   - **UUID 版本铁律**：`EndLinkSetup` 中的 UUID **必须满足严格 RFC 4122 v4 位掩码**：`(b[6] & 0xf0) == 0x40` 且 `(b[8] & 0xc0) == 0x80`，随机填字节会被固件直接踢断！
+[SecureLink.kt](../../core/session/src/main/kotlin/com/parallelarc/jarvis/core/session/SecureLink.kt) 使用 `svc5` 和 `LINK_SETUP_CHANNEL = 0x8001`。曲线由 `EC_CURVE` 指定为 `secp256r1`。按 `REQUEST_ENCRYPTION`、`ENABLE_ENCRYPTION`、`END_LINK_SETUP` 的顺序核对状态。消息编号见[服务目录](02-service-catalog.md)。
 
-### 3.2 `svc36` 主设备信任与 `svc79` 星座外设信任
+`EndLinkSetup` 和 `JoinAccessPoint` 使用符合版本与变体要求的 UUID v4。核对 [Messages.kt](../../core/protocol/src/main/kotlin/com/parallelarc/jarvis/core/protocol/Messages.kt) 和 `Wifi.kt` 的请求标识生成方式。接入点返回拒绝状态时还需检查接入点是否可用。
 
-握手完成后派生出通道绑定摘要 `HandshakeBinding`，进入身份信任校验：
+### 3.2 设备信任
 
-- **主手机连接（`svc36` `ServiceId.IDENTITY`）**：
-  - 手机发 `ENABLE_TRUST (0x1000)`：`{1: SHA256(app_pubkey)(32B), 2: ECDSA_sig(64B), 3: provisioningCapabilities = 2}`；
-  - 眼镜回 `ENABLE_TRUST_EC (0x1001)`，验证通过后互发 `ENABLE_EC_AUTH (0x5001)` 空包确认。
-- **子流 1 虚拟手环连接（自适应 `svc36` 或 `svc79`）**：
-  - Display 固件在子流 1 上可能发起 `svc36` 或 `svc79`（`ConstellationTrustExchange`），由 `SmartBandTrustExchange` 自动识别并应答。
-- **签名格式铁律**：必须对预哈希摘要使用 **`NONEwithECDSA`**（绝不可二次 SHA-256！），输出固定 `64` 字节 `R(32B) || S(32B)`（非 ASN.1 DER），且 **`S` 必须归一化到曲线阶的低半区（Low-S malleable normalization）**，否则眼镜会偶发 50% 概率报 `INVALID_SIGNATURE (0x1044)`！
+- 主连接通过 [Trust.kt](../../core/identity/src/main/kotlin/com/parallelarc/jarvis/core/identity/Trust.kt) 处理 `svc36` 身份交换。握手与身份校验通过 `HandshakeBinding` 关联。已有签名函数接受预哈希摘要，使用 `NONEwithECDSA`，输出固定 64 字节、S 值归一化的签名。维护时核对调用方输入和序列化格式。
+- 子流 1 的 `SmartBandTrustExchange` 根据收到的消息处理 `svc36` 或 `svc79`。后者见 [ConstellationTrust.kt](../../core/identity/src/main/kotlin/com/parallelarc/jarvis/core/identity/ConstellationTrust.kt)。租约前提与断开处理见[虚拟手环手册](05-display-hud-and-virtual-band.md)。
 
 ---
 
-## 4. `svc10` 无缝双链路 Wi-Fi Direct 提速规范（核心防断连机制）
+## 4. `svc10` 会话内传输
 
-### 4.1 为什么严禁使用 `connection.pause()` 切 Wi-Fi？
+**约束**　导图时保留蓝牙主会话，禁止用 `connection.pause()` 作为切换到 Wi-Fi 的手段。暂停主会话可能触发重连横幅，也会影响依赖该会话的语音、提词器和虚拟手环。
 
-早期方案在导图时调用 `connection.pause()` 挂起蓝牙会话、单独建一条新的 Wi-Fi DataX 会话：
-- 一旦蓝牙主会话断开，Meta Ray-Ban Display 系统 UI 会立刻弹出刺眼的 **`"Open the Meta AI to reconnect"`** 重连提示横幅；
-- 同时正在显示的 `svc28` 提词器 HUD、`svc15` 语音监听与虚拟手环子流会全部中断！
+### 主路径
 
-### 4.2 标准做法：`svc10` 会话内热挂载 Wi-Fi（`addWifi` / `dropWifi`）
+1. [MediaImport.overWifi](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/MediaImport.kt) 若发现已有可用的附加 Wi-Fi 链路，则直接使用当前会话。复用时不主动拆除其他任务持有的链路。
+2. 需要建链时，[Wifi.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Wifi.kt) 通过手机创建接入点，用蓝牙发送 `MT_JOIN_ACCESS_POINT (0x1010)`，携带网络名、口令、请求标识和带宽。检查 `MT_JOIN_ACCESS_POINT_RESULT (0x1011)` 的状态、地址和端口。
+3. 使用 `connection.addWifi(wifiTarget)` 在已有会话上切换传输。成功后请求目标资产，调用 `awaitOnCurrentSession` 等待接收。文件收尾规则见[相机手册](04-camera-and-media-pipeline.md)。
+4. 本次新建链路在清理阶段按持有状态执行 `connection.dropWifi()`、`MT_LEAVE_ACCESS_POINT (0x1012)` 和组清理。核对成功、失败和取消后的连接状态。
 
-`SecureLink` 的对称加密上下文**属于 Session 而非单一物理 Socket**。正确的高速传图流程（见 `core/media/Wifi.kt` 与 `MediaImport.overWifi`）：
+### 已知差距
 
-1. **手机建立本地 5GHz WPA2 P2P 热点**（`WifiP2pManager.createGroup`）：注意对眼镜而言手机 P2P Group 就是一个标准 WPA2 AP（固件中的 `JoinWifiDirectGroup` 从未启用，必须走 `JoinAccessPoint`）。
-2. **通过蓝牙发送 `svc10` `MT_JOIN_ACCESS_POINT (0x1010)`**：
-   - 字段：`{1: ssid, 2: passphrase, 3: v4_uuid(16B), 4: bandwidth}`（UUID 同样必须是合法 v4，否则回 `status = 2 INTERNAL_ERROR`）；
-   - 眼镜连上热点后在 `svc10` 返回 `MT_JOIN_ACCESS_POINT_RESULT (0x1011)`：`status = 1 (SUCCESS)` 及眼镜的 IPv4 地址与 TCP 端口。
-3. **热切换底层物理链路（`connection.addWifi(wifiTarget)`）**：
-   - 手机直接连上眼镜返回的 TCP 端口，并通过 `svc10` `SwitchTransportLink` 将当前活跃 DataX 会话无缝切到 `LINK_WIFI (7)`（4096 字节大块高速传输）；
-   - **实测性能**：3.0 MB 的 12.2MP HEIC 原图仅需 **0.45 秒**传完，主会话 ID、提词器 HUD 与所有通道 **100% 存活、零弹窗**！
-4. **用完立即退回蓝牙（`connection.dropWifi()` + `MT_LEAVE_ACCESS_POINT 0x1012`）**：
-   - 导图结束立刻将会话切回蓝牙 RFCOMM 并让眼镜关闭 Wi-Fi 射频，避免眼镜持续开 Wi-Fi 发热耗电。
+`addWifi` 失败后，`overWifi` 仍可能进入 `receive` 创建第二条会话并调用 `connection.pause()`。这一回退偏离上述要求。验收时分别覆盖复用、首次切换、切换被拒和中途取消，检查蓝牙主会话、镜片内容、重连提示与后续导图。

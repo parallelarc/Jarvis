@@ -1,61 +1,96 @@
-# Jarvis 开发与提交规范
+# Jarvis 开发指南
 
-项目架构红线、十大硬件协议禁区、环境工具链路径及 Agent 行为准则请参阅仓库唯一规范主文件 **[AGENTS.md](AGENTS.md)**（`CLAUDE.md` 为指向 `AGENTS.md` 的相对路径软链接）。底层 Meta 眼镜通信协议与接口手册位于 **[docs/sdk/README.md](docs/sdk/README.md)**。
+> **本文维护规则（Agent）**　验收、构建、测试、提交流程或版本派生变化时，对照产品规格、构建脚本、持续集成和实际钩子更新步骤与示例。可由代码查询的完整清单保留在对应实现中。（[项目总纲](AGENTS.md)）
 
-仓库代码遵循 [GNU AGPL-3.0](LICENSE) 许可证。
+以下命令从仓库根目录执行。先核对已有改动，按[产品体验规格](docs/SPEC.md)确定验收场景。涉及系统边界时查[架构说明](docs/ARCHITECTURE.md)，修改设备和桥接代码前按 [SDK 索引](docs/sdk/README.md) 阅读分册。
 
----
+## 选择验证范围
 
-## 1. 启用仓库级 Git Hooks（首次克隆必开）
+- 修改用户体验时，记录场景编号、复现步骤、实际表现和未验证项。跨端问题分别说明眼镜呈现、手机采集、Codex 输入或设备回执，以本次改动所涉及的环节为限。
+- 对照[实现差距](docs/ARCHITECTURE.md#当前实现与差距)选择反例。例如修改媒体导入时，也要验证手动拍照后问无关问题，检查预览和原图是否留在本地，以及语音请求是否夹带照片。
+- 现有测试可能只复现旧行为。实现变化更新受影响的测试、分册和差距记录。只有用户确认的需求变化才更新 SPEC。
+- 仅改文档无需部署。按下文检查文档，并核对首页、总纲、架构和分册中指向同一场景的结论。
 
-仓库内置 `.githooks/pre-commit`（自动校验 `CLAUDE.md -> AGENTS.md` 软链、拦截机密/证书/APK 入库与尾随空白）与 `.githooks/commit-msg`（强制校验 Commit 消息规范）：
+## 1. 启用仓库钩子
 
 ```sh
 git config core.hooksPath .githooks
+git config --get core.hooksPath
 ```
 
-> 运行 `./gradlew` 或 `server/jarvis/jarvis.sh` 时也会自动幂等配置 `core.hooksPath = .githooks`。
+[提交前检查](.githooks/pre-commit)核对总纲软链接、暂存文件、敏感内容、空白与冲突标记。[提交消息检查](.githooks/commit-msg)校验标题、署名和破坏性变更说明。手动审阅暂存内容仍要排除无关改动。
 
----
+## 2. 构建与测试
 
-## 2. Commit 消息规范
-
-1. **格式**：`<type>(<scope>)[!]: <subject>`（描述语言中英文皆可，冒号后空 1 格，**首行总长 `<= 72` 字符**，末尾不加句号；若有正文则第 2 行必须留空）。
-2. **`<type>` 白名单**：`feat` · `fix` · `refactor` · `perf` · `docs` · `test` · `build` · `ci` · `style` · `chore` · `revert`。
-3. **`<scope>` 模块白名单（必填，严禁写笼统的 `jarvis` / `visor` / `app` / `core`）**：
-
-| Scope | 覆盖模块 |
-| --- | --- |
-| `protocol` | DataX 帧、AirShield 加密握手、L2CAP/RFCOMM/Wi-Fi 传输与 `svc36/79` 信任 |
-| `wake` | 高通唤醒词 DSP 门控、自定义唤醒词录入、`svc15` 浮层抑制与会话锁清理 |
-| `audio` | 连续麦克风收音、ASR（`Zipformer`/`SenseVoice`）、流式 TTS 与全双工打断 |
-| `camera` | `ROBUSTA` 12.2MP 快门、`svc18/20` Airship、`svc10` 无感导图与短视频关键帧 |
-| `hud` | `600×600` 光波导 `svc28` 提词器排版分页、音频时间轴同步翻页、Display 工具与 `svc72` 字幕 |
-| `band` | 子流 1 `VirtualBand`（`svc150` + `svc52822`）与手势注入 |
-| `settings` | `svc31/33` RLDrive 设置读写节流与 `svc7006` MobileConfig 参数表 |
-| `phone` | 手机伴侣能力（通知监听回复、定位、天气、日程、媒体、电话短信、手表遥控） |
-| `bridge` | Android `JarvisBridge` 与 `/ws/bridge` 双向状态机 |
-| `hub` | Mac `jarvisd` 核心守护进程、`codex_hub` 与 `jarvis.sh` 运维脚本 |
-| `mcp` | `jarvis_glasses`、`jarvis_phone`、`codex_orchestrator` 常驻 MCP 与热注册 |
-| `ui` | Android Compose 界面、`core/design` 极夜黑+电光青设计系统与 3D 舞台 |
-| `docs` | `AGENTS.md`、`README.md`、`ROADMAP.md`、`CONTRIBUTING.md` 与 `docs/sdk/*` |
-| `build` | Gradle、`build-logic`、依赖目录、`.githooks` 与 CI 工作流 |
-| `test` | 跨模块单元测试与集成测试套件 |
-
-4. **原子提交与洁净署名**：
-   - 每个 Commit 仅包含单一内聚改动，禁止将多个不相关修改打包提交；
-   - **禁止**在提交消息中包含 `Co-authored-by:` 或任何 AI 生成水印；
-   - 破坏性变更必须同时在首行标注 `!`（如 `refactor(bridge)!: ...`）并在正文中注明 `BREAKING CHANGE: <说明>`。
-
----
-
-## 3. 提交前构建与测试门禁
+Android 使用 JDK 21、Android SDK 和仓库的 Gradle Wrapper。以下为本机已有环境的路径，构建任务与 [Android 工作流](.github/workflows/build.yml) 对照维护。
 
 ```sh
-# 1. Android 单元测试与双变体编译
 export JAVA_HOME="$HOME/Library/Caches/jarvis-build/jdk21/Contents/Home"
 ./gradlew :core:assistant:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+```
 
-# 2. Mac 端 jarvisd 全量单元与集成测试
+[语音合成测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/PhoneNeuralTtsTest.kt)包含在线服务连通性检查，使用内存回调，不向设备外放。报告时区分网络依赖、模拟验证与佩戴实测。
+
+Mac 服务测试在独立进程中运行。常驻服务加载新代码的方法见[服务手册](server/jarvis/README.md)。
+
+```sh
 (cd server/jarvis && "$HOME/Library/Caches/jarvis-build/p1/venv/bin/python" -m unittest -v test_jarvis.py)
 ```
+
+仅改文档时，检查维护规则、相对链接、命令和源码引用。以下命令可核对软链接和 Git 已跟踪的变更，新文件另行检查。
+
+```sh
+test -f AGENTS.md && test ! -L AGENTS.md
+test -L CLAUDE.md && test "$(readlink CLAUDE.md)" = AGENTS.md
+git diff --check
+git diff --cached --check
+```
+
+## 3. 覆盖安装到已有配对的手机
+
+仅在任务包含真机安装时执行。保持 [Android 构建配置](app/build.gradle.kts) 的 `applicationId` 和已安装应用的签名身份。配对私钥与虚拟手环身份依赖应用数据。构建成功不一定已有签名，未配置签名时的 Release 包不能直接覆盖安装。
+
+本机实验室使用 PKCS12。以下命令继承上节的 `JAVA_HOME`，从本机文件加载口令并动态解析私钥别名。在子 shell 中执行，不回显凭据。
+
+```sh
+(
+  set -e
+  set +x
+  export JARVIS_KEYSTORE="$HOME/.android/jarvis-lab/lab.p12"
+  JARVIS_KEYSTORE_PASSWORD="$(tr -d '\r\n' < "$HOME/.android/jarvis-lab/lab.pass")"
+  export JARVIS_KEYSTORE_PASSWORD
+  JARVIS_KEY_ALIAS="$("$JAVA_HOME/bin/keytool" -J-Duser.language=en -list \
+    -keystore "$JARVIS_KEYSTORE" -storetype PKCS12 \
+    -storepass:env JARVIS_KEYSTORE_PASSWORD | awk -F, '/PrivateKeyEntry/ {print $1; exit}')"
+  test -n "$JARVIS_KEY_ALIAS"
+  export JARVIS_KEY_ALIAS
+  ./gradlew :app:assembleRelease
+  "$HOME/Library/Android/sdk/platform-tools/adb" install -r app/build/outputs/apk/release/app-release.apk
+)
+```
+
+安装失败时先查目标设备、版本和签名。安装成功后再核对应用数据、配对和重连。
+
+## 4. 提交规范
+
+首行格式为 `<type>(<scope>)[!]: <subject>`。冒号后恰好一个空格，首行至多 72 个字符，描述至少 4 个字符，结尾不加中英文句号。有正文时空出第二行。每次提交只表达一个意图，不附加 AI 署名、联署尾注、机器人邮箱或生成工具水印。
+
+类型与模块允许值分别见 [commit-msg](.githooks/commit-msg) 的 `ALLOWED_TYPES` 和 `ALLOWED_SCOPES`。选择受影响的具体模块，例如唤醒用 `wake`、播放用 `audio`、跨端消息用 `bridge`。不要使用整个应用或仓库名称作为模块。
+
+```text
+docs(docs): 说明设备设置的回读条件
+```
+
+通信协议不兼容、持久化配置迁移或外部接口破坏性变更，标题必须带 `!`，正文或页脚必须同时包含 `BREAKING CHANGE:` 以及影响和迁移办法。两项标记必须配对。
+
+```text
+refactor(bridge)!: 调整设备能力字段
+
+BREAKING CHANGE: 旧客户端无法识别新字段。升级客户端后再启用新格式。
+```
+
+## 5. 版本与发布
+
+- Tag 操作遵循[总纲的授权要求](AGENTS.md)。命名格式为 `vYY.MMDD.HHMM`，使用上海时区（UTC+8）。同一分钟内有多个 Tag 时追加 `.N` 序号。
+- [Android 版本派生](app/build.gradle.kts) 默认读取 `git describe --tags --always` 和提交时间。`JARVIS_VERSION_NAME` 与 `JARVIS_VERSION_CODE` 可分别覆盖。核对同分钟序号时注意 `deriveVersionCode` 将序号限制在 0 至 9，超出范围可能产生重复版本码。
+- [Mac 版本派生](server/jarvis/codex_hub.py) 优先读取 `JARVIS_VERSION_NAME`，未指定时尝试从 Git 派生。版本计算以各端代码为准，发布时核对最终产物。
