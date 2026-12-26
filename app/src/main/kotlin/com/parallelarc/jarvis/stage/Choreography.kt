@@ -26,9 +26,9 @@ fun closedOf(state: GlassesState, mood: Mood, lastFolded: Boolean): Boolean = wh
     else -> true
 }
 
-/** The LED and the touches that follow from the glasses' state, wherever the pair stands. */
+/** Preserve the connection and shutter feedback even on screens without a model. */
 @Composable
-fun Choreography(state: GlassesState, mood: Mood, light: LightFrame, pose: GlassesPose, onConnected: () -> Unit, onShutter: () -> Unit) {
+fun DeviceHaptics(state: GlassesState, mood: Mood, onConnected: () -> Unit, onShutter: () -> Unit) {
     var lastMood by remember { mutableStateOf(mood) }
     LaunchedEffect(mood) {
         if (mood == Mood.CONNECTED && lastMood == Mood.SEARCHING) onConnected()
@@ -39,10 +39,18 @@ fun Choreography(state: GlassesState, mood: Mood, light: LightFrame, pose: Glass
     var primed by remember { mutableStateOf(false) }
     LaunchedEffect(camera) {
         if (primed && camera == CAMERA_PHOTO_STARTED) {
-            light.flash()
             onShutter()
         }
         primed = true
+    }
+}
+
+/** The capture light and shutter flash on the model in My Profile. */
+@Composable
+fun Choreography(state: GlassesState, mood: Mood, light: LightFrame, pose: GlassesPose, onConnected: () -> Unit, onShutter: () -> Unit) {
+    DeviceHaptics(state, mood, onConnected) {
+        light.flash()
+        onShutter()
     }
     // The model's LED is the front capture light; the status LED (lit while charging) is another one.
     val ledOn = state.device?.led?.privacyLedActive == true
@@ -143,7 +151,7 @@ private fun againstStops(v: Float) = when {
 private val HINGE = spring<Float>(dampingRatio = 0.7f, stiffness = 150f)
 private const val STAGGER_MS = 140L
 private const val FRAMING_MS = 1050
-/** Coming home, the pair has faded in before it unfolds. */
+/** Let the profile fade in before the temples unfold. */
 private const val ARRIVAL_MS = 520L
 private const val NOD_DEGREES = 7f
 private const val SHAKE_DEGREES = 9f

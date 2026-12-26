@@ -66,7 +66,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.parallelarc.jarvis.R
-import com.parallelarc.jarvis.core.connection.HINGE_CLOSED
 import com.parallelarc.jarvis.core.media.LivePhase
 import com.parallelarc.jarvis.core.media.LiveProblem
 import com.parallelarc.jarvis.core.media.LiveWifi
@@ -76,27 +75,21 @@ import com.parallelarc.jarvis.core.media.localNetworkPermissions
 import com.parallelarc.jarvis.core.media.wifiDirectAllowed
 import com.parallelarc.jarvis.core.media.wifiDirectPermissions
 import com.parallelarc.jarvis.core.media.wifiIsOn
-import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.settings.ConfirmSheet
 import com.parallelarc.jarvis.settings.openAppPage
-import com.parallelarc.jarvis.stage.LocalStage
-import com.parallelarc.jarvis.stage.STAGE_ASPECT
-import com.parallelarc.jarvis.stage.stageSpot
 import com.parallelarc.jarvis.ui.rememberHaptics
 import kotlin.math.hypot
-import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** The glasses' camera, live: it blooms out of the lens; a tap steps back to the controls. [onClose] says whether a stream showed. */
+/** The glasses' camera, live: it opens from the centre; a tap steps back to the controls. [onClose] says whether a stream showed. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiveScreen(onClose: (streamed: Boolean) -> Unit, onSettings: () -> Unit, onOpen: () -> Unit, model: LiveViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val activity = LocalActivity.current as? ComponentActivity
     val haptics = rememberHaptics()
-    val stage = LocalStage.current
     val settings by model.settings.settings.collectAsStateWithLifecycle()
     val status by model.live.status.collectAsStateWithLifecycle()
     val running by model.live.running.collectAsStateWithLifecycle()
@@ -150,29 +143,20 @@ fun LiveScreen(onClose: (streamed: Boolean) -> Unit, onSettings: () -> Unit, onO
         video.onShown = { if (!shown) shown = true }
         onDispose { video.onShown = {} }
     }
-    // A failed start goes back to the glasses, and a new one blooms again.
+    // Show the connection steps again after a failed start.
     LaunchedEffect(status.phase) { if (status.phase == LivePhase.WIFI && !closing) shown = false }
 
     val bloom = remember { Animatable(if (alreadyLive) 1f else 0f) }
-    var lens by remember { mutableStateOf(Offset(0.62f, 0.45f)) }
     LaunchedEffect(shown) {
         if (closing) return@LaunchedEffect
         if (shown && bloom.value < 1f) {
-            stage.renderer.cameraOnScreen()?.let { (x, y) -> lens = Offset(x, y) }
             haptics.connected()
             bloom.animateTo(1f, tween(BLOOM_MS, easing = BLOOM))
         } else if (!shown) {
             bloom.snapTo(0f)
         }
     }
-    LaunchedEffect(status.phase) { if (status.phase == LivePhase.FAILED) { stage.light.flicker(); haptics.error() } }
-    // The temples as the glasses report them; streaming means open.
-    val glasses by model.connection.state.collectAsStateWithLifecycle()
-    val closed = when {
-        shown || status.phase == LivePhase.RUNNING || status.phase == LivePhase.RESTARTING -> false
-        glasses.link == LinkState.READY -> glasses.device?.hinge?.let { it == HINGE_CLOSED } ?: stage.lastFolded
-        else -> stage.lastFolded
-    }
+    LaunchedEffect(status.phase) { if (status.phase == LivePhase.FAILED) haptics.error() }
 
     var stepped by rememberSaveable { mutableStateOf(false) }
     var sheet by rememberSaveable { mutableStateOf(false) }
@@ -190,7 +174,6 @@ fun LiveScreen(onClose: (streamed: Boolean) -> Unit, onSettings: () -> Unit, onO
             model.stop()
             scope.launch {
                 if (bloom.value > 0f) {
-                    stage.renderer.cameraOnScreen()?.let { (x, y) -> lens = Offset(x, y) }
                     bloom.animateTo(0f, tween(LEAVE_MS, easing = LEAVE))
                 }
                 onClose(shown)
@@ -244,7 +227,6 @@ fun LiveScreen(onClose: (streamed: Boolean) -> Unit, onSettings: () -> Unit, onO
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
-            // The one stage shows through until the picture has bloomed over it.
             .drawBehind { drawRect(Color.Black.copy(alpha = bloom.value)) }
             .pointerInput(shown, pip) {
                 if (shown && !pip) detectTapGestures(onTap = { stepped = !stepped; haptics.tick(0.4f) })
@@ -263,27 +245,14 @@ fun LiveScreen(onClose: (streamed: Boolean) -> Unit, onSettings: () -> Unit, onO
         val visible = lerp(Rect(0f, 0f, w, h), window, step)
         val radius = with(density) { 26.dp.toPx() } * step
 
-        // The stage at the top: the pair grows into the camera and fades as the picture blooms.
-        val stageH = w / STAGE_ASPECT
-        stageSpot(closed, liveliness = 0.8f) {
-            val b = bloom.value
-            val dive = b * b * (3 - 2 * b)
-            this.top = 0f
-            this.height = h
-            this.scale = 1f + 5f * dive
-            this.pivotX = lens.x
-            this.pivotY = lens.y
-            this.shift = 0f
-            this.alpha = (1f - b * 1.5f).coerceIn(0f, 1f)
-        }
-        val lensPx = Offset(lens.x * w, lens.y * stageH)
-        val reach = max(max(hypot(lensPx.x, lensPx.y), hypot(w - lensPx.x, lensPx.y)), max(hypot(lensPx.x, h - lensPx.y), hypot(w - lensPx.x, h - lensPx.y)))
+        val center = Offset(w / 2, h / 2)
+        val reach = hypot(center.x, center.y)
 
         // Kept while the picture shows, so its colours are already settled when the window opens.
         if (shown) LiveGlow(glow, window, step)
         if (bloom.value < 1f) {
             Arrival(
-                status, settings.wifi, allowed, stageH, bloom.value, closing,
+                status, settings.wifi, allowed, bloom.value, closing,
                 onAllow = { if (refused) openAppPage(context) else ask.launch(neededPermissions(model.settings.settings.value.wifi)) },
                 onWifi = { runCatching { context.startActivity(Intent(Settings.Panel.ACTION_WIFI)) } },
                 onSettings = onSettings,
@@ -297,7 +266,7 @@ fun LiveScreen(onClose: (streamed: Boolean) -> Unit, onSettings: () -> Unit, onO
             placed = placed,
             visible = visible,
             radius = radius,
-            bloomCenter = lensPx,
+            bloomCenter = center,
             bloomRadius = if (bloom.value < 1f) reach * bloomReach(bloom.value) else -1f,
         )
         if (!pip && shown && !closing) {

@@ -141,9 +141,6 @@ import com.parallelarc.jarvis.stage.LocalStage
 import com.parallelarc.jarvis.stage.SETTLE_EASE
 import com.parallelarc.jarvis.stage.SHEET_RADIUS
 import com.parallelarc.jarvis.stage.StageHolder
-import com.parallelarc.jarvis.stage.StageLight
-import com.parallelarc.jarvis.stage.lookOf
-import com.parallelarc.jarvis.stage.moodAway
 import com.parallelarc.jarvis.stage.nod
 import com.parallelarc.jarvis.stage.shake
 import com.parallelarc.jarvis.ui.Haptics
@@ -211,18 +208,16 @@ class PageNotice {
     }
 }
 
-/** The frame under every settings screen: rows' host, light, write nods, notice and details; [seeThrough] leaves the canvas out. */
+/** The frame under every settings screen: rows, write feedback, notice and details. */
 @Composable
-fun SettingsHost(model: PageModel = hiltViewModel(), seeThrough: Boolean = false, engineering: Boolean = false, content: @Composable BoxScope.() -> Unit) {
+fun SettingsHost(model: PageModel = hiltViewModel(), stage: StageHolder? = null, engineering: Boolean = false, content: @Composable BoxScope.() -> Unit) {
     val colors = Jarvis.colors
-    val stage = LocalStage.current
     val haptics = rememberHaptics()
     val glasses by model.connection.state.collectAsStateWithLifecycle()
     val state by model.settings.state.collectAsStateWithLifecycle()
     val product = rememberProduct(model.settings, model.lastSeen)
     val ready = glasses.link == LinkState.READY
     ReadSettingsWhenReady(model.settings, ready)
-    StageLight(lookOf(moodAway(glasses, live = false, last = stage.mood), colors))
     Nods(model.settings, stage, haptics)
 
     val notice = remember { PageNotice() }
@@ -234,7 +229,7 @@ fun SettingsHost(model: PageModel = hiltViewModel(), seeThrough: Boolean = false
         }
     }
     CompositionLocalProvider(LocalHost provides host, LocalRowHost provides host) {
-        Box(if (seeThrough) Modifier.fillMaxSize() else Modifier.fillMaxSize().background(colors.canvas)) {
+        Box(Modifier.fillMaxSize().background(colors.canvas)) {
             content()
             val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             NoticePill(notice, Modifier.align(Alignment.BottomCenter).padding(bottom = bottom + 20.dp))
@@ -325,20 +320,20 @@ fun TopBar(title: String, modifier: Modifier = Modifier, showBack: Boolean = tru
 
 /** The pair nods when a write is kept and shakes its head when one is refused. */
 @Composable
-private fun Nods(settings: GlassesSettings, stage: StageHolder, haptics: Haptics) {
+private fun Nods(settings: GlassesSettings, stage: StageHolder?, haptics: Haptics) {
     LaunchedEffect(settings) {
         var before = settings.state.value
         settings.state.collect { now ->
             val settled = before.pending.keys - now.pending.keys - before.quiet
             val refused = now.kept - before.kept - now.quiet
             if (refused.isNotEmpty()) {
-                stage.light.flicker()
+                stage?.light?.flicker()
                 haptics.error()
-                launch { stage.pose.shake() }
+                if (stage != null) launch { stage.pose.shake() }
             } else if (settled.any { key -> key !in now.kept && same(settings.catalogue[key]?.kind, now.stored[key] ?: settings.catalogue[key]?.default, before.pending.getValue(key)) }) {
-                stage.light.pulse(0.55f)
+                stage?.light?.pulse(0.55f)
                 haptics.tick(0.35f)
-                launch { stage.pose.nod() }
+                if (stage != null) launch { stage.pose.nod() }
             }
             before = now
         }

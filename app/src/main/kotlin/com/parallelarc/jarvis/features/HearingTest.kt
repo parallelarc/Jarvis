@@ -16,7 +16,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -44,14 +43,7 @@ import com.parallelarc.jarvis.settings.RoundIcon
 import com.parallelarc.jarvis.settings.SettingsHost
 import com.parallelarc.jarvis.settings.StoryWords
 import com.parallelarc.jarvis.settings.WidePill
-import com.parallelarc.jarvis.stage.LightLook
-import com.parallelarc.jarvis.stage.LocalStage
-import com.parallelarc.jarvis.stage.Mood
-import com.parallelarc.jarvis.stage.StageCue
 import com.parallelarc.jarvis.stage.StoryPage
-import com.parallelarc.jarvis.stage.lookOf
-import com.parallelarc.jarvis.stage.nod
-import com.parallelarc.jarvis.stage.shake
 import com.parallelarc.jarvis.ui.JarvisIcons
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -241,61 +233,26 @@ class HearingTestModel @Inject constructor(private val hearing: Hearing, private
     }
 }
 
-/** The hearing test on the stage: the pair turns to the ear under test. */
+/** Hearing test with the current ear and level shown in the tone controls. */
 @Composable
-fun HearingTestScreen(model: HearingTestModel = hiltViewModel()) = SettingsHost(seeThrough = true) {
+fun HearingTestScreen(model: HearingTestModel = hiltViewModel()) = SettingsHost() {
     val step by model.step.collectAsStateWithLifecycle()
-    val stage = LocalStage.current
     val host = LocalHost.current
-    val colors = Jarvis.colors
     DisposableEffect(model) {
         model.enter()
         onDispose { model.leave() }
     }
 
-    val cue = remember { StageCue() }
-    val tone = step as? TestStep.Tone
-    val ear = tone?.let { if (it.index < HearingTestModel.TONES_PER_EAR) Ear.LEFT else Ear.RIGHT }
-    cue.yaw = when (ear) {
-        Ear.LEFT -> LEFT_EAR_YAW
-        Ear.RIGHT -> RIGHT_EAR_YAW
-        null -> 0f
-    }
-    cue.orbit = step == TestStep.Starting || step == TestStep.Fitting
-    cue.source = when (ear) {
-        Ear.LEFT -> "temple_l"
-        Ear.RIGHT -> "temple_r"
-        null -> null
-    }
-    cue.inward = false
-    cue.level = tone?.let { 0.3f + 0.7f * (it.level - Hearing.MIN_DBHL) / (Hearing.MAX_DBHL - Hearing.MIN_DBHL).toFloat() } ?: 0f
-    val look = when (step) {
-        is TestStep.Tone -> LightLook(colors.lightNeutral, colors.lightWarm, level = 0.9f, spread = 1f, breathSeconds = 1.6f, breathDepth = 0.3f)
-        TestStep.Starting, TestStep.Fitting -> lookOf(Mood.SEARCHING, colors).copy(breathSeconds = 2.2f)
-        is TestStep.Failed, is TestStep.Saved, is TestStep.NotFor -> lookOf(Mood.FAR, colors)
-        else -> lookOf(Mood.CONNECTED, colors)
-    }
-    val moment = step::class
-    LaunchedEffect(moment) {
+    LaunchedEffect(step::class) {
         when (step) {
-            TestStep.Done -> {
-                host.haptics.connected()
-                stage.light.flash()
-                delay(400)
-                stage.pose.nod()
-            }
-            is TestStep.Failed, is TestStep.Saved -> {
-                host.haptics.error()
-                stage.light.flicker()
-                stage.pose.shake()
-            }
+            TestStep.Done -> host.haptics.connected()
+            is TestStep.Failed, is TestStep.Saved -> host.haptics.error()
             else -> Unit
         }
     }
 
-    // During the tones the pair comes closer, so the temple and its sound fill the stage.
     StoryPage(
-        stringResource(R.string.hct_title), cue, look, if (tone != null) 1f else 0.8f, step,
+        stringResource(R.string.hct_title), step,
         key = { it::class to (it as? TestStep.Tone)?.index },
     ) { shown ->
         TestStepContent(shown, model)
@@ -373,7 +330,3 @@ private fun LevelDots(level: Int, modifier: Modifier) {
         }
     }
 }
-
-// The pair rests at -24 degrees; these show the left temple, then the right, to the viewer.
-private const val LEFT_EAR_YAW = -46f
-private const val RIGHT_EAR_YAW = 70f

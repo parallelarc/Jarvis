@@ -124,10 +124,6 @@ import com.parallelarc.jarvis.settings.SheetField
 import com.parallelarc.jarvis.settings.SheetTitle
 import com.parallelarc.jarvis.settings.Spinner
 import com.parallelarc.jarvis.settings.JarvisSheet
-import com.parallelarc.jarvis.stage.Mood
-import com.parallelarc.jarvis.stage.StageLight
-import com.parallelarc.jarvis.stage.lookOf
-import com.parallelarc.jarvis.stage.turnsThePair
 import com.parallelarc.jarvis.ui.JarvisIcons
 import com.parallelarc.jarvis.ui.animationsOff
 import com.parallelarc.jarvis.ui.asHeading
@@ -263,15 +259,12 @@ internal const val GLOW_H = 10
 private const val GLOW_PIXELS = GLOW_W * GLOW_H
 private const val GLOW_DRIFT_SECONDS = 0.7f
 
-// ---- Coming up out of the glasses ----
-
-/** Round the glasses while the stream comes up: where it has got to, or why it failed. */
+/** Connection progress and recovery actions before the first frame. */
 @Composable
 internal fun Arrival(
     status: LiveStatus,
     wifi: LiveWifi,
     allowed: Boolean,
-    stageHeight: Float,
     bloom: Float,
     leaving: Boolean,
     onAllow: () -> Unit,
@@ -281,23 +274,10 @@ internal fun Arrival(
     onClose: () -> Unit,
 ) {
     val colors = Jarvis.colors
-    val haptics = rememberHaptics()
     val failed = status.phase == LivePhase.FAILED || !allowed
-    StageLight(lookOf(if (leaving) Mood.CONNECTED else if (failed) Mood.FAR else Mood.GOING_LIVE, colors))
-    val density = LocalDensity.current
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = (1f - bloom * 1.5f).coerceIn(0f, 1f) }) {
-        // Where the pair stands: a drag turns it.
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(with(density) { stageHeight.toDp() })
-                .turnsThePair { haptics.tick(0.35f) },
-        )
         Column(
-            Modifier
-                .fillMaxWidth()
-                .offset { IntOffset(0, stageHeight.roundToInt()) }
-                .padding(horizontal = 32.dp),
+            Modifier.align(Alignment.Center).fillMaxWidth().padding(horizontal = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (!leaving) {

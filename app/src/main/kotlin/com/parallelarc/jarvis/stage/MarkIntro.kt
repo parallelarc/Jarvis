@@ -14,7 +14,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -24,14 +23,13 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.lerp
 import com.parallelarc.jarvis.core.design.Jarvis
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
-/** Jarvis Arc-HUD launch mark: lights the HUD ring & 'J' prism in electric cyan, then lifts into the 3D glasses stage. */
+/** Jarvis Arc-HUD launch mark: lights the HUD ring & 'J' prism in electric cyan, then fades in place. */
 @Stable
 class MarkIntro(armed: Boolean) {
     private var armed by mutableStateOf(armed)
@@ -88,7 +86,7 @@ fun MarkOverlay(stage: StageHolder) {
     ) {
         val going = SETTLE_EASE.transform(intro.gone.value)
         drawRect(canvas, alpha = 1f - intro.gone.value)
-        val centre = Offset(size.width / 2f, lerp(size.height / 2f, stage.onWindow(0.5f, 0.5f, size.width).y, going))
+        val centre = center
         // 108-unit adaptive grid scaled to 288 dp at launch
         val unit = SPLASH_GRID_DP.toPx() / 108f * (1f - 0.18f * going)
         fun gx(x: Float) = centre.x + (x - 54f) * unit

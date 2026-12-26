@@ -5,9 +5,15 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.view.TextureView
+import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -19,15 +25,28 @@ import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** The 3D pair from [LocalStage] over nothing, its pool drawn by [LightPool]; only [SharedStage] shows it. */
+/** The native renderer is created and released with the profile's 3D view. */
 @Composable
-internal fun GlassesStage(liveliness: Float, active: Boolean, modifier: Modifier = Modifier) {
+internal fun GlassesStage(liveliness: Float, yaw: Animatable<Float, *>, modifier: Modifier = Modifier) {
     val stage = LocalStage.current
     val light = stage.light
     val pose = stage.pose
-    val renderer = stage.renderer
-    // The tilt sensor listens only while the pair is on screen.
-    if (active) Tilt(light, pose, renderer)
+    val context = LocalContext.current.applicationContext
+    // Start Filament only after Compose commits this view, even during a cancelled back gesture.
+    var current by remember(stage) { mutableStateOf<GlassesRenderer?>(null) }
+    DisposableEffect(stage) {
+        val renderer = GlassesRenderer(context, light, pose)
+        current = renderer
+        onDispose { renderer.destroy() }
+    }
+    val renderer = current ?: return
+    LaunchedEffect(renderer, yaw) {
+        snapshotFlow { yaw.value }.collect {
+            pose.yawDegrees = it
+            renderer.invalidate()
+        }
+    }
+    Tilt(light, pose, renderer)
     Drift(light, pose, liveliness, renderer)
     AndroidView(factory = { TextureView(it).also(renderer::attach) }, modifier = modifier, onRelease = { renderer.detach(it) })
 }

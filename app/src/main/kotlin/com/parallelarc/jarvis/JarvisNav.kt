@@ -60,9 +60,6 @@ import com.parallelarc.jarvis.core.connection.GlassesTarget
 import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.core.identity.IdentityStore
 import com.parallelarc.jarvis.device.DeviceScreen
-import com.parallelarc.jarvis.display.CaptionsScreen
-import com.parallelarc.jarvis.display.DisplayTool
-import com.parallelarc.jarvis.display.GesturesScreen
 import com.parallelarc.jarvis.display.PrompterScreen
 import com.parallelarc.jarvis.features.ConversationFocusScreen
 import com.parallelarc.jarvis.features.HearingCorrectionScreen
@@ -79,7 +76,6 @@ import com.parallelarc.jarvis.log.RequestLogScreen
 import com.parallelarc.jarvis.login.NativeLoginPage
 import com.parallelarc.jarvis.media.LiveScreen
 import com.parallelarc.jarvis.media.LiveSettingsScreen
-import com.parallelarc.jarvis.media.MirrorScreen
 import com.parallelarc.jarvis.metaai.LiveSessionScreen
 import com.parallelarc.jarvis.metaai.MemoriesScreen
 import com.parallelarc.jarvis.metaai.MetaAiScreen
@@ -105,7 +101,6 @@ import com.parallelarc.jarvis.setup.OnboardingScreen
 import com.parallelarc.jarvis.stage.LocalStage
 import com.parallelarc.jarvis.stage.MarkOverlay
 import com.parallelarc.jarvis.stage.SETTLE_EASE
-import com.parallelarc.jarvis.stage.SharedStage
 import com.parallelarc.jarvis.stage.rememberStageHolder
 import com.parallelarc.jarvis.ui.JarvisIcons
 import com.parallelarc.jarvis.ui.rememberHaptics
@@ -277,9 +272,7 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
     CompositionLocalProvider(LocalStage provides stage, LocalBack provides back) {
-        // The one stage under every screen: those that show the pair leave it a hole and say where it goes.
         Box(Modifier.fillMaxSize().background(Jarvis.colors.canvas)) {
-            SharedStage(stage, shown = currentKey.let { it == HomeKey || it == SettingsKey || it == LiveKey || it == HearingTestKey || it == WakeWordKey || it is OnboardingKey })
             NavDisplay(
                 backStack = backStack,
                 onBack = back,
@@ -308,14 +301,7 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                                 homeReturn.toTop = true
                                 backStack.add(LiveKey)
                             },
-                            onDisplayTool = { tool ->
-                                when (tool) {
-                                    DisplayTool.TELEPROMPTER -> backStack.add(PrompterKey)
-                                    DisplayTool.CAPTIONS -> backStack.add(CaptionsKey)
-                                    DisplayTool.GESTURES -> backStack.add(GesturesKey)
-                                    DisplayTool.MIRROR -> backStack.add(MirrorKey)
-                                }
-                            },
+                            onPrompter = { backStack.add(PrompterKey) },
                         )
                     }
                     entry<JarvisChatKey>(metadata = crossFade(SETTINGS_FADE_MS)) {
@@ -367,8 +353,9 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                     entry<PhoneAccessKey> { PhoneAccessScreen() }
                     entry<NotifyAppsKey> { NotifyAppsScreen() }
                     entry<PrompterKey> { PrompterScreen() }
-                    entry<GesturesKey> { GesturesScreen(open) }
-                    entry<CaptionsKey> { CaptionsScreen() }
+                    // An Android saved back stack may still contain a retired screen.
+                    entry<GesturesKey> { LaunchedEffect(Unit) { back() } }
+                    entry<CaptionsKey> { LaunchedEffect(Unit) { back() } }
                     entry<WifiNetworksKey> { WifiNetworksScreen() }
                     entry<AccountsKey> { AccountsScreen() }
                     entry<MetaAiKey> {
@@ -391,7 +378,7 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                         )
                     }
                     entry<LiveSettingsKey> { LiveSettingsScreen() }
-                    entry<MirrorKey> { MirrorScreen() }
+                    entry<MirrorKey> { LaunchedEffect(Unit) { back() } }
                     entry<LanguageKey> { LanguageScreen() }
                     entry<FlagsKey> { FlagsScreen() }
                     entry<ConversationFocusKey> { ConversationFocusScreen() }

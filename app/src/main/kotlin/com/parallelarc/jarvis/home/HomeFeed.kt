@@ -98,17 +98,14 @@ fun rememberEntrance(firstVisit: Boolean): State<Float> {
     val stage = LocalStage.current
     val clock = remember { Animatable(if (firstVisit) 0f else ENTRANCE_MS) }
     LaunchedEffect(clock) {
+        if (!firstVisit) return@LaunchedEffect
         stage.intro.awaitLetGo()
         clock.animateTo(ENTRANCE_MS, tween(ENTRANCE_MS.toInt(), easing = LinearEasing))
     }
     return clock.asState()
 }
 
-/** How far in something that fades from [fromMs] over [durationMs] of the entrance is, eased. */
-fun entranceAlpha(entrance: State<Float>, fromMs: Float, durationMs: Float): Float =
-    SETTLE_EASE.transform(((entrance.value - fromMs) / durationMs).coerceIn(0f, 1f))
-
-/** Rises and fades in, [order] beats after the stage has lit. */
+/** Rises and fades in with the other items in the feed. */
 fun Modifier.appear(entrance: State<Float>, order: Int): Modifier = graphicsLayer {
     val local = ((entrance.value - FIRST_MS - order * STEP_MS) / RISE_MS).coerceIn(0f, 1f)
     val eased = SETTLE_EASE.transform(local)
@@ -145,9 +142,6 @@ fun StatusPill(
     onAllow: () -> Unit = {},
     onSetUp: () -> Unit = {},
     onChangeOwner: (address: String?) -> Unit,
-    // The Display's Neural Band, when Jarvis has read it.
-    band: Int? = null,
-    bandCharging: Boolean = false,
 ) {
     when {
         !allowed -> return ActionPill(stringResource(R.string.home_allow_bluetooth), onAllow, modifier)
@@ -188,10 +182,6 @@ fun StatusPill(
                 if (case != null) {
                     Spacer(Modifier.size(14.dp))
                     Level(JarvisIcons.Case, stringResource(R.string.glasses_case_label), case, critical = false, charging = caseCharging)
-                }
-                if (band != null) {
-                    Spacer(Modifier.size(14.dp))
-                    Level(JarvisIcons.Band, stringResource(R.string.topic_band), band, critical = band <= CRITICAL_PERCENT && !bandCharging, charging = bandCharging)
                 }
             }
         }

@@ -47,14 +47,7 @@ import com.parallelarc.jarvis.core.settings.asBool
 import com.parallelarc.jarvis.language.VOICE_KEY
 import com.parallelarc.jarvis.log.EventLog
 import com.parallelarc.jarvis.pairs.pairPrefs
-import com.parallelarc.jarvis.stage.LightLook
-import com.parallelarc.jarvis.stage.LocalStage
-import com.parallelarc.jarvis.stage.Mood
-import com.parallelarc.jarvis.stage.StageCue
 import com.parallelarc.jarvis.stage.StoryPage
-import com.parallelarc.jarvis.stage.lookOf
-import com.parallelarc.jarvis.stage.nod
-import com.parallelarc.jarvis.stage.shake
 import com.parallelarc.jarvis.ui.JarvisIcons
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -63,7 +56,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -251,35 +243,18 @@ class WakeWordModel @Inject constructor(
     }
 }
 
-/** The enrolment on the stage: the phrase, three takes, the glasses' answer. */
+/** Wake word enrolment: the phrase, three takes, the glasses' answer. */
 @Composable
-fun WakeWordScreen(model: WakeWordModel = hiltViewModel()) = SettingsHost(seeThrough = true) {
+fun WakeWordScreen(model: WakeWordModel = hiltViewModel()) = SettingsHost() {
     val step by model.step.collectAsStateWithLifecycle()
     val phrase by model.phrase.collectAsStateWithLifecycle()
-    val level by model.level.collectAsStateWithLifecycle()
-    val stage = LocalStage.current
     val host = LocalHost.current
-    val colors = Jarvis.colors
     var editing by remember { mutableStateOf(false) }
     DisposableEffect(model) {
         model.enter()
         onDispose { model.leave() }
     }
 
-    val cue = remember { StageCue() }
-    val take = step as? WakeStep.Take
-    val recording = take?.recording == true
-    cue.yaw = if (take != null) FRONT_YAW else 0f
-    cue.orbit = step == WakeStep.Enrolling
-    cue.source = if (recording) "front" else null
-    cue.inward = true
-    cue.level = if (recording) 0.25f + 0.75f * level else 0f
-    val look = when {
-        recording -> LightLook(colors.lightNeutral, colors.lightWarm, level = 0.85f, spread = 1f, breathSeconds = 2.4f, breathDepth = 0.15f)
-        step == WakeStep.Enrolling -> lookOf(Mood.SEARCHING, colors).copy(breathSeconds = 2.2f)
-        step is WakeStep.Failed -> lookOf(Mood.FAR, colors)
-        else -> lookOf(Mood.CONNECTED, colors)
-    }
     // A take that came back with nothing, a take that counted, the end either way.
     val beat = when (val s = step) {
         is WakeStep.Take -> if (s.missed) "missed-${s.index}" else "take-${s.index}"
@@ -288,33 +263,17 @@ fun WakeWordScreen(model: WakeWordModel = hiltViewModel()) = SettingsHost(seeThr
     LaunchedEffect(beat) {
         when (val s = step) {
             is WakeStep.Take -> when {
-                s.missed -> {
-                    host.haptics.error()
-                    stage.light.flicker()
-                    stage.pose.shake()
-                }
-                s.index > 0 && !s.recording -> {
-                    host.haptics.tick(0.7f)
-                    stage.pose.nod()
-                }
+                s.missed -> host.haptics.error()
+                s.index > 0 && !s.recording -> host.haptics.tick(0.7f)
             }
-            is WakeStep.Enrolled -> {
-                host.haptics.connected()
-                stage.light.flash()
-                delay(400)
-                stage.pose.nod()
-            }
-            is WakeStep.Failed -> {
-                host.haptics.error()
-                stage.light.flicker()
-                stage.pose.shake()
-            }
+            is WakeStep.Enrolled -> host.haptics.connected()
+            is WakeStep.Failed -> host.haptics.error()
             else -> Unit
         }
     }
 
     StoryPage(
-        stringResource(R.string.ww_title), cue, look, if (take != null) 1f else 0.85f, step,
+        stringResource(R.string.ww_title), step,
         key = { it::class to (it as? WakeStep.Take)?.index },
     ) { shown ->
         WakeStepContent(shown, phrase, model) { editing = true }
@@ -388,6 +347,10 @@ private fun WakeStepContent(step: WakeStep, phrase: String, model: WakeWordModel
             val live = (current as? WakeStep.Take)?.takeIf { it.index == step.index } ?: step
             val count = stringResource(R.string.ww_take_count, live.index + 1, WakeWordModel.TAKES)
             TakeDots(live.index, Modifier.padding(bottom = 14.dp).clearAndSetSemantics { contentDescription = count })
+            if (live.recording) {
+                val level by model.level.collectAsStateWithLifecycle()
+                ProgressBar(level, Modifier.padding(bottom = 12.dp))
+            }
             StoryWords(
                 stringResource(R.string.ww_take_title, phrase),
                 when {
@@ -419,9 +382,6 @@ private fun TakeDots(done: Int, modifier: Modifier) {
         }
     }
 }
-
-/** The pair faces the viewer square on while it listens: rest is -24 degrees. */
-private const val FRONT_YAW = 24f
 
 /**
  * The custom wake word's row on the Meta AI page. The glasses' own switch says whether there is one (they set it when

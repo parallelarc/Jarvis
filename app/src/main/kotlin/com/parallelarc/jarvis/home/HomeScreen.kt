@@ -7,18 +7,16 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.scrollable
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -28,14 +26,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,11 +39,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -56,15 +48,12 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import com.parallelarc.jarvis.R
-import com.parallelarc.jarvis.band.BandLink
-import com.parallelarc.jarvis.band.Bands
 import com.parallelarc.jarvis.connection.GlassesService
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.hasCamera
 import com.parallelarc.jarvis.core.connection.isDisplayBuild
 import com.parallelarc.jarvis.core.connection.isDisplayProduct
 import com.parallelarc.jarvis.core.connection.productId
-import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.core.identity.IdentityStore
 import com.parallelarc.jarvis.core.media.Albums
 import com.parallelarc.jarvis.core.media.Capture
@@ -73,7 +62,6 @@ import com.parallelarc.jarvis.core.media.MediaImport
 import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.core.transport.LeKeeper
 import com.parallelarc.jarvis.display.DisplayShelf
-import com.parallelarc.jarvis.display.DisplayTool
 import com.parallelarc.jarvis.gallery.rememberImportGate
 import com.parallelarc.jarvis.jarvis.JARVIS_BOTTOM_BAR_HEIGHT
 import com.parallelarc.jarvis.jarvis.JarvisBridge
@@ -83,27 +71,13 @@ import com.parallelarc.jarvis.settings.ActionPill
 import com.parallelarc.jarvis.settings.Need
 import com.parallelarc.jarvis.settings.TextSheet
 import com.parallelarc.jarvis.settings.openAppPage
-import com.parallelarc.jarvis.stage.Choreography
-import com.parallelarc.jarvis.stage.HOME_STRIP
-import com.parallelarc.jarvis.stage.HOME_STRIP_SCALE
+import com.parallelarc.jarvis.stage.DeviceHaptics
 import com.parallelarc.jarvis.stage.LocalStage
 import com.parallelarc.jarvis.stage.Mood
-import com.parallelarc.jarvis.stage.SHEET_RADIUS
-import com.parallelarc.jarvis.stage.STAGE_ASPECT
 import com.parallelarc.jarvis.stage.StageDebug
-import com.parallelarc.jarvis.stage.StageLight
-import com.parallelarc.jarvis.stage.closedOf
-import com.parallelarc.jarvis.stage.liveliness
-import com.parallelarc.jarvis.stage.lookOf
-import com.parallelarc.jarvis.stage.modelled
 import com.parallelarc.jarvis.stage.moodOf
-import com.parallelarc.jarvis.stage.sheetShape
-import com.parallelarc.jarvis.stage.stageSpot
-import com.parallelarc.jarvis.stage.turnsThePair
-import com.parallelarc.jarvis.stage.variantsOf
 import com.parallelarc.jarvis.ui.allows
 import com.parallelarc.jarvis.ui.rememberHaptics
-import com.parallelarc.jarvis.ui.rememberTrailingFold
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -136,8 +110,6 @@ class HomeViewModel @Inject constructor(
     keeper: LeKeeper,
     val looks: Looks,
     val lastSeen: LastSeen,
-    val band: BandLink,
-    val bands: Bands,
     val jarvis: JarvisBridge,
 ) : ViewModel() {
     /** The LE link is up: the glasses are right here, whatever RFCOMM says. */
@@ -216,13 +188,13 @@ suspend fun ownerFirstName(context: Context): String? = withContext(Dispatchers.
 class HomeReturn {
     /** The home has played its entrance in this process; coming back to it plays nothing. */
     var entered = false
-    /** The Live view left the pair where the open home has it: the home comes back scrolled to the top. */
+    /** Return to the top of the feed after Live. */
     var toTop = false
     /** A Live stream has just closed: the home counts the glasses as here while Bluetooth comes back. */
     var fromLive = false
 }
 
-/** The single paired glasses under their light, held at the top while the feed scrolls beneath them. */
+/** Device status and actions scroll with the feed. */
 @Composable
 fun HomeScreen(
     returning: HomeReturn,
@@ -230,7 +202,7 @@ fun HomeScreen(
     onChangeOwner: (address: String?) -> Unit,
     onMedia: () -> Unit,
     onLive: () -> Unit,
-    onDisplayTool: (DisplayTool) -> Unit = {},
+    onPrompter: () -> Unit = {},
     model: HomeViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -249,18 +221,13 @@ fun HomeScreen(
     val nearby by model.nearby.collectAsStateWithLifecycle()
     val paired by model.paired.collectAsStateWithLifecycle()
     val seen by model.lastSeen.seen.collectAsStateWithLifecycle()
-    val pictures by model.looks.pictures.collectAsStateWithLifecycle()
     val current by model.connection.pair.collectAsStateWithLifecycle()
     val selectedProduct by model.lastSeen.product.collectAsStateWithLifecycle()
-    val band by model.band.state.collectAsStateWithLifecycle()
-    val bands by model.bands.all.collectAsStateWithLifecycle()
     val serial = state.target?.serial ?: state.info?.serial ?: current
-    val ours = band.takeIf { b -> b.battery != null && bands.any { it.serial == b.serial && it.glasses == serial } }
     val currentSeen = serial?.let(seen::get)
     val lastFacts = currentSeen?.facts ?: GlassesFacts()
     var renaming by remember { mutableStateOf<String?>(null) }
     val forced by StageDebug.mood.collectAsStateWithLifecycle()
-    val variant by StageDebug.variant.collectAsStateWithLifecycle()
     val haptics = rememberHaptics()
     val stage = LocalStage.current
     // Only the launch gets an entrance: coming back from another screen, the home is simply there as it was.
@@ -342,20 +309,9 @@ fun HomeScreen(
         state.link != LinkState.READY && state.target != null && unanswered -> restingMood(lastPosture, nearby)
         else -> moodOf(state, live)
     }
-    val colors = Jarvis.colors
-    // At launch the light comes up from dark.
-    LaunchedEffect(stage) { if (firstVisit) stage.light.dark() }
-    StageLight(lookOf(mood, colors))
     val look by model.looks.look.collectAsStateWithLifecycle()
-    // The model is a Wayfarer: another frame shows as Meta pictures it, once Meta has.
-    val picture = serial?.takeIf { !modelled(look) }?.let(pictures::get)
-    SideEffect {
-        stage.pose.variants = variant?.let(::listOf) ?: variantsOf(look)
-        stage.picture = picture
-        stage.mood = mood
-        stage.lastFolded = lastPosture.folded
-    }
-    Choreography(state, mood, stage.light, stage.pose, haptics::connected, haptics::shutter)
+    SideEffect { stage.mood = mood }
+    DeviceHaptics(state, mood, haptics::connected, haptics::shutter)
 
     val list = rememberLazyListState()
     LaunchedEffect(Unit) {
@@ -364,52 +320,40 @@ fun HomeScreen(
             list.requestScrollToItem(0)
         }
     }
-    val density = LocalDensity.current
-    // The pair is the one stage's, under this screen: the home leaves it a hole at the top and says where it goes.
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val stageHeight = maxWidth / STAGE_ASPECT
-        val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val strip = top + HOME_STRIP
-        val fullPx = with(density) { stageHeight.toPx() }
-        val stripPx = with(density) { strip.toPx() }
-        val topPx = with(density) { top.toPx() }
-        val screenPx = with(density) { maxHeight.toPx() }
-        // How folded the stage is: it trails the feed and settles after it.
-        val fold by rememberTrailingFold(fullPx - stripPx) {
-            if (list.firstVisibleItemIndex == 0) list.firstVisibleItemScrollOffset.toFloat() else fullPx
-        }
-        // Folded, the pair sits small in the middle of the strip, clear of the camera cut-out; at launch it fades in.
-        val spot = stageSpot(
-            closed = closedOf(state, mood, lastPosture.folded),
-            liveliness = liveliness(mood),
-        ) {
-            folding(fullPx, stripPx, fold, HOME_STRIP_SCALE, topPx + (stripPx - topPx) / 2)
-            alpha = entranceAlpha(entrance, STAGE_FADE_FROM_MS, STAGE_FADE_MS)
-        }
+    BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding()) {
+        val previewHeight = (maxWidth * 0.78f).coerceIn(248.dp, 360.dp)
         val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val sheetTop = remember {
-            derivedStateOf {
-                list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "stage" }?.let { (it.offset + it.size).toFloat() } ?: Float.NEGATIVE_INFINITY
-            }
-        }
         LazyColumn(
             state = list,
-            // The sheet: its rounded top rides on the cards up to the stage, then docks under the stage's edge.
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val restTop = maxOf(sheetTop.value, fullPx - fold * (fullPx - stripPx))
-                    // Down while another screen has the pair, coming up as it comes back here.
-                    translationY = (1f - stage.shown(spot)) * (screenPx - restTop)
-                    clip = true
-                    shape = sheetShape(restTop, SHEET_RADIUS.toPx())
-                }
-                .drawBehind { drawRect(colors.surface) },
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = bottom + JARVIS_BOTTOM_BAR_HEIGHT + 24.dp),
         ) {
-            // The open stage's room as the first item, so the feed moves only with the finger, never with the fold.
-            item(key = "stage") { Spacer(Modifier.fillMaxWidth().height(stageHeight)) }
-            // At rest the moments and the four numbers fill the screen under the stage; the rest of the feed waits below.
+            item(key = "device") {
+                FlowRow(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp).appear(entrance, 0),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.padding(end = 12.dp)) {
+                        Greeting(firstName)
+                        if (serial != null && paired != false) {
+                            PairName(pairName(currentSeen, look), { renaming = serial }, Modifier.padding(top = 2.dp))
+                        }
+                    }
+                    if (disconnected) {
+                        ActionPill(stringResource(R.string.glasses_connect), {
+                            haptics.toggle()
+                            GlassesService.start(context)
+                        })
+                    } else {
+                        StatusPill(
+                            state, mood, lastBattery, paired = paired, allowed = allowed,
+                            onAllow = { ask.launch(Need.NEARBY.ask(context)) }, onSetUp = onSetUp, onChangeOwner = onChangeOwner,
+                        )
+                    }
+                }
+            }
             val memories = moments(shots)
             val waitingPage: (@Composable (Modifier) -> Unit)? = if (wantsWaiting || leaving) {
                 { m ->
@@ -422,21 +366,14 @@ fun HomeScreen(
                 val here = (ready && state.device != null) || importing
                 val lastCapture = listOfNotNull(shots.firstOrNull()?.takenAt, captures.mapNotNull { it.takenAtMillis }.maxOrNull()).maxOrNull()
                 val pages = memories.isNotEmpty() || waitingPage != null
-                // With no moments yet, the first waiting page grows the block to the screen; the last one going shrinks it back.
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .animateContentSize(spring(dampingRatio = 0.9f, stiffness = 220f))
-                        .then(if (pages) Modifier.height(maxHeight - stageHeight) else Modifier),
-                ) {
+                Column(Modifier.fillMaxWidth()) {
                     AnimatedVisibility(
                         visible = pages,
-                        modifier = Modifier.weight(1f, fill = false),
                         enter = fadeIn(tween(420, delayMillis = 120)) + expandVertically(spring(dampingRatio = 0.9f, stiffness = 220f)),
                         exit = fadeOut(tween(200)) + shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 220f)),
                     ) {
                         Memories(
-                            memories, onMedia, Modifier.fillMaxSize().padding(top = GAP).appear(entrance, 1), waitingPage,
+                            memories, onMedia, Modifier.fillMaxWidth().height(previewHeight).padding(top = GAP).appear(entrance, 1), waitingPage,
                             waitingCount = fresh.size, leaving = leaving, onLeft = { leaving = false },
                         )
                     }
@@ -453,68 +390,28 @@ fun HomeScreen(
             }
             // The Display's tools, for a Display: known by its build while connected, by what it last said while away.
             if (isDisplayBuild(state.info?.build) || isDisplayProduct(selectedProduct)) {
-                item(key = "display") { DisplayShelf(onDisplayTool, Modifier.padding(top = 4.dp, bottom = 8.dp).appear(entrance, 4)) }
+                item(key = "display") { DisplayShelf(onPrompter, Modifier.padding(top = 4.dp, bottom = 8.dp).appear(entrance, 4)) }
             }
             item(key = "places") {
                 val camera = hasCamera(productId(state.info?.build) ?: selectedProduct)
                 Places(onMedia, onLive, Modifier.appear(entrance, 5), camera = camera)
             }
         }
+    }
 
-        // Where the stage is: the feed's room above the sheet, where a drag scrolls the feed or turns the pair.
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .layout { measurable, constraints ->
-                    val h = (fullPx - fold * (fullPx - stripPx)).toInt()
-                    val placeable = measurable.measure(constraints.copy(minHeight = h, maxHeight = h))
-                    layout(placeable.width, h) { placeable.place(0, 0) }
-                }
-                .scrollable(list, Orientation.Vertical, reverseDirection = true)
-                .turnsThePair { haptics.tick(0.35f) },
-        ) {
-            val fade = Modifier.graphicsLayer { alpha = (1f - (fold * 2.5f).coerceIn(0f, 1f)) * stage.shown(spot) }
-            Column(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(horizontal = 24.dp, vertical = 12.dp).then(fade).appear(entrance, 0)) {
-                Greeting(firstName)
-                if (serial != null && paired != false) {
-                    PairName(pairName(currentSeen, look), { renaming = serial }, Modifier.padding(top = 2.dp))
-                }
-            }
-            Column(
-                Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp).then(fade).appear(entrance, 0),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                if (disconnected) {
-                    ActionPill(stringResource(R.string.glasses_connect), {
-                        haptics.toggle()
-                        GlassesService.start(context)
-                    })
-                } else {
-                    StatusPill(
-                        state, mood, lastBattery, paired = paired, allowed = allowed,
-                        onAllow = { ask.launch(Need.NEARBY.ask(context)) }, onSetUp = onSetUp, onChangeOwner = onChangeOwner,
-                        band = state.device?.bandBattery ?: ours?.battery,
-                        bandCharging = state.device?.bandCharging ?: (ours?.charging == true),
-                    )
-                }
-            }
-            renaming?.let { targetSerial ->
-                TextSheet(
-                    stringResource(R.string.glasses_name), seen[targetSerial]?.name.orEmpty(),
-                    onSave = { model.lastSeen.rename(targetSerial, it.trim()) },
-                    onDismiss = { renaming = null },
-                    hint = pairName(null, look),
-                    valid = { it.isNotBlank() },
-                    filter = { it.take(LastSeen.NAME_MAX) },
-                )
-            }
-        }
+    renaming?.let { targetSerial ->
+        TextSheet(
+            stringResource(R.string.glasses_name), seen[targetSerial]?.name.orEmpty(),
+            onSave = { model.lastSeen.rename(targetSerial, it.trim()) },
+            onDismiss = { renaming = null },
+            hint = pairName(null, look),
+            valid = { it.isNotBlank() },
+            filter = { it.take(LastSeen.NAME_MAX) },
+        )
     }
 }
 
-private const val STAGE_FADE_FROM_MS = 60f
-private const val STAGE_FADE_MS = 900f
-/** Space between blocks on the sheet. */
+/** Space between blocks in the feed. */
 private val GAP = 16.dp
 /** The air under the four numbers when they close the screen. */
 private val FOOT = 20.dp

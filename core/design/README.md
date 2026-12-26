@@ -19,5 +19,5 @@
 标题、正文、标签和数字读数选择 [Type.kt](src/main/kotlin/com/parallelarc/jarvis/core/design/Type.kt) 中对应的语义样式。Inter 可变字体随 [字体资源](src/main/res/font/inter.ttf) 分发，保留随包的 [OFL 许可证](src/main/assets/licenses/inter-ofl.txt)。
 
 - 按[场景 06](../../docs/SPEC.md#媒体与留存)设计手机历史中的阅读与回听。分清历史记录、眼镜连接与当前收音状态，回看内容不应触发新一轮问答。
-- 按[场景 12、15](../../docs/SPEC.md#设备与连接)区分设备设置、调试入口和面向佩戴者的操作。现有手机输入控件不作为新增交互的范例。3D 眼镜舞台可以保留，原生设置和整体布局另行审阅。
+- 按[场景 12、15](../../docs/SPEC.md#设备与连接)确定 3D 眼镜舞台的展示范围，区分设备设置、调试入口和面向佩戴者的操作。现有手机输入控件不作为新增交互的范例。
 - 手机预览和实际镜片的显示条件不同。镜片尺寸、换行和分页见[显示手册](../../docs/sdk/05-display-hud-and-virtual-band.md)。
