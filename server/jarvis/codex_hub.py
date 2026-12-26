@@ -27,7 +27,7 @@ _VISUAL_BRACKET_NOTE_RE = re.compile(rf"(?:^|\n)\s*\[{_VISUAL_NOTE_PREFIX}[\s\S]
 VOICE_DIRECT_NOTE = (
     "[系统语音直通：你正通过眼镜与佩戴者交谈。请听完整原声，允许停顿、改口和打断。"
     "音频分段不表示话已说完，结合前文判断是否继续听、回答或保持沉默。需要更多语音可调用 glasses_listen_again。"
-    "继续处理电脑任务时请结合新的原声要求。只问进度不改变任务。结束交谈不取消任务。"
+    "设备能力以 jarvis_glasses 当前工具为准。继续处理电脑任务时请结合新的原声要求。只问进度不改变任务。结束交谈不取消任务。"
     "拍摄或调取已拍内容由你按需决定。修改或发送内容前请先确认对象和内容，无法确认就暂停。]"
 )
 _VOICE_DIRECT_NOTE_RE = re.compile(r"^\s*\[系统语音直通[：:][\s\S]*?\]\s*")
@@ -233,6 +233,12 @@ class CodexDaemonConnection:
         finally:
             if self.voice_questions:
                 self.voice_questions.cancel()
+            # A clean socket EOF also ends pending calls and otherwise silent turn streams.
+            for fut in self._pending.values():
+                if not fut.done():
+                    fut.set_exception(ConnectionError("Codex 连接已断开，结果未知"))
+            for listener in list(self._listeners):
+                listener({"method": "jarvis/connectionClosed"})
 
     async def _handle_server_request(self, msg: dict[str, Any]) -> None:
         """Never fabricate a human decision. This bridge has no interactive approval UI."""
@@ -398,7 +404,7 @@ class CodexHub:
             pending.put_nowait(VoiceUpdate(text, local_audio_path, on_delta, on_activity, on_question, result))
             return await result
 
-        async with _turn_events(self, live_voice) as events:
+        async with _turn_events(self, bool(local_audio_path)) as events:
             info = await self.ensure_master_thread()
             tid = info["thread_id"]
             with contextlib.suppress(CodexRpcError):
@@ -442,7 +448,10 @@ class CodexHub:
                 last_agent_item_id: str = ""
                 need_paragraph_break = False
                 while True:
-                    msg = await asyncio.wait_for(events.get(), timeout=300.0)
+                    # A computer task can stay quiet for minutes. The socket reader signals EOF.
+                    msg = await events.get() if local_audio_path else await asyncio.wait_for(events.get(), timeout=300.0)
+                    if isinstance(msg, dict) and msg.get("method") == "jarvis/connectionClosed":
+                        raise ConnectionError("Codex 连接已断开，结果未知")
                     if isinstance(msg, VoiceUpdate):
                         if msg.result.cancelled():
                             continue
@@ -482,8 +491,8 @@ class CodexHub:
                         last_agent_item_id = ""
                         need_paragraph_break = False
                         continue
-                    if questions and isinstance(msg, Question):
-                        if await questions.handle(msg, turn_id, self.conn):
+                    if isinstance(msg, Question):
+                        if questions and await questions.handle(msg, turn_id, self.conn):
                             chunks.clear()
                             completed_agent_texts.clear()
                             last_agent_item_id = ""

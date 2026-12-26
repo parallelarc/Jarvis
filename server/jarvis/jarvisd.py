@@ -2970,8 +2970,12 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         state.last_playback = None
         state.cancel_question()
         state.device.update(voiceQuestions=False, assetTransfer=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
-        if old_ws is not None and state.phase in ("thinking", "speaking"):
-            await state.stop_presentation(notify=False)
+        if old_ws is not None:
+            for pending in state.pending_rpc.values():
+                if not pending.done():
+                    pending.set_exception(ConnectionError("Android bridge replaced"))
+            if state.phase in ("thinking", "speaking"):
+                await state.stop_presentation(notify=False)
         state.bridge_ws = ws
         state.device["phoneConnected"] = True
         state.device["updatedAt"] = time.time()

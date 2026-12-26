@@ -315,7 +315,10 @@ class CodexQuestionSocket:
 
     async def __aiter__(self):
         while True:
-            yield json.dumps(await self.messages.get())
+            msg = await self.messages.get()
+            if msg is None:
+                return
+            yield json.dumps(msg)
 
     def event(self, method, **params):
         self.messages.put_nowait({"method": method, "params": {"threadId": "master", **params}})
@@ -460,6 +463,36 @@ class VoiceQuestionTests(unittest.TestCase):
         self.assertNotEqual(steer["input"][1]["path"], self.peer.calls_for("turn/start")[0]["input"][1]["path"])
         self.ws.send_json({"type": "tts.done", "turnId": "update", "complete": True})
         self.assertIsNotNone(_idle_sync(self.log, "update"))
+
+    def test_daemon_eof_releases_voice_turn_without_replaying_it(self):
+        self.peer.native = False
+        self.ws.send_json(PHONE_DEVICE_STATE)
+        self.ws.send_json(_upload("started"))
+        self.assertTrue(self.peer.started.wait(2))
+        self.client.portal.call(self.peer.messages.put_nowait, None)
+        summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+        self.assertIn("结果未知", summary["answer"])
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+        self.assertIsNone(self.state.codex.active_turn_id)
+
+    def test_two_updates_share_one_turn_and_route_only_the_last_answer(self):
+        self.peer.native = False
+        self.ws.send_json(PHONE_DEVICE_STATE)
+        self.ws.send_json(_upload("first"))
+        self.assertTrue(self.peer.started.wait(2))
+        self.ws.send_json(_upload("middle"))
+        deadline = time.monotonic() + 2
+        while not self.peer.calls_for("turn/steer") and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(self.peer.calls_for("turn/steer")), 1)
+        self.peer.finish_on_update = True
+        self.ws.send_json(_upload("last"))
+        summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+        self.assertEqual((summary["turnId"], summary["answer"]), ("last", "已补查。"))
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+        self.assertEqual(len(self.peer.calls_for("turn/steer")), 2)
+        self.ws.send_json({"type": "tts.done", "turnId": "last", "complete": True})
+        self.assertIsNotNone(_idle_sync(self.log, "last"))
 
     def test_mid_task_steer_rejection_is_not_replayed(self):
         self.peer.native = False
