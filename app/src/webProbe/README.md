@@ -24,6 +24,14 @@ web_probe add --es url "$LAB_URL"
 3. 单独测试应用列表入口 `apps`。如需控制焦点，按佩戴者反馈逐步使用 `left`、`right`、`up`、`down` 或 `back`。只有确认当前选中实验应用后，才发送 `select --ez focusConfirmed true`。手动进入、借助手势和按标识直接调起分别记录。
 4. 页面请求只表示取得内容。页面在可见时经过两次动画帧回调上报 CSS 宽高、画布宽高、像素比乘一百、屏幕宽高与图案编号。佩戴者再确认四角数字、外圈白线、内圈青框和标题遮挡。不要把回执当作光学可见性证明。
 
+## 分步手势和镜像诊断
+
+- [手势脚本](band_open.py)仅在列表里只有实验条目、眼镜已佩戴且亮屏、语音和显示均空闲时发手势。运行 `python3 app/src/webProbe/band_open.py apps` 打开列表。确认高亮的是 Jarvis Lab 后才使用 `select --focus-confirmed`。确认网页在前台且没有系统菜单时才使用 `exit --page-confirmed`，它会分两次返回。脚本无法读取高亮项，遇到未知界面应停下。离线测试可运行 `python3 -m unittest discover -s app/src/webProbe`。
+- [镜像探针](kotlin/com/parallelarc/jarvis/connection/LensFeed.kt)一次只运行一种模式。`web_probe mirror` 使用当前链路，`web_probe mirror-wifi` 尝试为当前会话增加 Wi-Fi。单独的 `web_probe mirror-separate --ez allowPause true` 会临时中断蓝牙语音和虚拟手环，只在允许中断且已有镜像配置时用于对照。手机缓存的开关不保证眼镜服务已启动。
+- 用 `web_probe mirror-state` 检查状态、帧数和最近一帧的时间。管理服务无有效应答时，不能据此判断镜片内容。仅当处于 `streaming` 且有新帧时，才用 `python3 app/src/webProbe/band_open.py frame` 将最近一帧通过管道交给本地 PNG 查看器。此命令依赖 FFmpeg。网页的尺寸回执不能证明系统菜单没有遮挡页面。
+
 ## 清理
+
+如启用了镜像，先执行 `web_probe mirror-stop`，待临时 Wi-Fi 链路退出、蓝牙和虚拟手环恢复后再继续。
 
 退出网页，调用 `remove`，等读回确认条目消失。调用 `restore` 恢复开发者开关，若返回已请求写入，待回读后再次调用直到收到 restored。核对应用数量和开关值与初始记录一致。关闭隧道和测试服务，覆盖装回备份，检查配对、连接及原有语音偏好。
