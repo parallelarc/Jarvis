@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.jarvis
 
+import com.parallelarc.jarvis.band.VirtualGesture
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.awaitCancellation
@@ -15,6 +16,63 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LensImageTest {
+    @Test fun leaveQuickControlsOnceAndOpenWithoutSelectingAnything() = runBlocking {
+        val steps = mutableListOf<String>()
+        enterBriefing({ steps += "prepare" }, { false }, { steps += it.wireName }, { steps += "wait" })
+        assertEquals(listOf("prepare", "back", "wait", "scroll_up"), steps)
+    }
+
+    @Test fun backThatSleepsWakesOnlyOnceWithoutAnotherBack() = runBlocking {
+        val steps = mutableListOf<String>()
+        var asleep = true
+        enterBriefing({ steps += "prepare"; asleep = false }, { asleep }, { steps += it.wireName }, { asleep = true })
+        assertEquals(listOf("prepare", "back", "prepare", "scroll_up"), steps)
+    }
+
+    @Test fun sleepingDisplayDoesNotReceiveBlindGestures() = runBlocking {
+        val failure = runCatching {
+            enterBriefing({}, { true }, { error("unexpected gesture") }, {})
+        }.exceptionOrNull()
+        assertEquals("DISPLAY_CONTROL_UNAVAILABLE", (failure as ImageFailure).code)
+    }
+
+    @Test fun wakeBetweenBackAndSwipeCancelsTheRestOfNavigation() = runBlocking {
+        val display = LensImage()
+        val gestures = mutableListOf<VirtualGesture>()
+        val replies = mutableListOf<JSONObject>()
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            display.show({ LensPhoto(byteArrayOf(1), true) }, { null }, { image ->
+                image.submitted.complete(Unit)
+                image.transferred.complete(Unit)
+                enterBriefing({}, { false }, { gestures += it }, { awaitCancellation() })
+            }, { replies += it }, { error("stale restore") })
+        }
+        display.show({ LensPhoto(byteArrayOf(2), true) }, { null }, { error("unexpected replacement") },
+            { replies += it }, { error("stale restore") })
+        assertEquals("IMAGE_BUSY", replies.single().getString("error"))
+        display.dismiss()
+        job.join()
+        assertEquals(listOf(VirtualGesture.BACK), gestures)
+        assertEquals("IMAGE_CANCELLED", replies.last().getString("error"))
+        assertFalse(display.active)
+    }
+
+    @Test fun replacingAPrefetchedPictureAfterSleepReopensThePanel() = runBlocking {
+        val display = LensImage()
+        var opens = 0
+        val jobs = listOf(false, true).map { asleep ->
+            val image = LensPhoto(byteArrayOf(1), true)
+            image.submitted.complete(Unit)
+            image.transferred.complete(Unit)
+            launch(start = CoroutineStart.UNDISPATCHED) {
+                display.show({ image }, { null }, { opens++ }, { assertTrue(it.getBoolean("ok")) }, {}, { asleep })
+            }
+        }
+        assertEquals(2, opens)
+        display.dismiss()
+        jobs.forEach { it.join() }
+    }
+
     @Test fun scalesByTheLimitingSideWithoutCroppingOrUpscaling() {
         assertEquals(240 to 320, imageSize(3024, 4032))
         assertEquals(504 to 252, imageSize(2000, 1000))

@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import com.macedonga.visor.kit.protocol.KitInternal
 import com.macedonga.visor.kit.protocol.Layout
+import com.parallelarc.jarvis.band.VirtualGesture
 import com.parallelarc.jarvis.dat.BriefingCards
 import com.parallelarc.jarvis.dat.DatLayout
 import java.io.ByteArrayOutputStream
@@ -40,6 +41,26 @@ internal fun imageBlock(
     phase != JarvisPhase.IDLE && phase != JarvisPhase.THINKING -> "VOICE_BUSY"
     !bandReady -> "DISPLAY_CONTROL_UNAVAILABLE"
     else -> null
+}
+
+/**
+ * Closing the prompter restores the previous tab, which can be Quick Controls.
+ * Back once before going up. From home, Back can put the display to sleep.
+ * Never repeat Back or send a selection, even when a photo was prefetched.
+ */
+internal suspend fun enterBriefing(
+    prepare: suspend () -> Unit,
+    asleep: () -> Boolean,
+    send: suspend (VirtualGesture) -> Unit,
+    settle: suspend () -> Unit = { delay(650L) },
+) {
+    prepare()
+    if (asleep()) throw ImageFailure("DISPLAY_CONTROL_UNAVAILABLE")
+    send(VirtualGesture.BACK)
+    settle()
+    if (asleep()) prepare()
+    if (asleep()) throw ImageFailure("DISPLAY_CONTROL_UNAVAILABLE")
+    send(VirtualGesture.SCROLL_UP)
 }
 
 internal fun imageSize(width: Int, height: Int): Pair<Int, Int> {
@@ -100,7 +121,9 @@ internal fun imageReceipt(photo: LensPhoto?, error: String? = null): JSONObject 
 /** One ephemeral picture, shared by the panel and both on-device fetch transports. */
 @Singleton
 class LensImage @Inject constructor() {
-    private class Owner(val job: Job, val photo: LensPhoto)
+    private class Owner(val job: Job, val photo: LensPhoto) {
+        @Volatile var opened = false
+    }
     @Volatile private var owner: Owner? = null
     @Volatile private var generation = 0L
     internal val current: LensPhoto? get() = owner?.photo
@@ -119,7 +142,7 @@ class LensImage @Inject constructor() {
     private fun replace(next: Owner, expected: Long): Boolean {
         if (expected != generation) throw ImageFailure("IMAGE_CANCELLED")
         val old = owner
-        if (old != null && !old.photo.transferred.isCompleted) throw ImageFailure("IMAGE_BUSY")
+        if (old != null && !old.opened) throw ImageFailure("IMAGE_BUSY")
         generation++
         owner = next
         old?.job?.cancel()
@@ -139,6 +162,7 @@ class LensImage @Inject constructor() {
         openPanel: suspend (LensPhoto) -> Unit,
         reply: (JSONObject) -> Unit,
         restore: () -> Unit,
+        asleep: () -> Boolean = { false },
     ) {
         var photo: LensPhoto? = null
         var replied = false
@@ -156,9 +180,10 @@ class LensImage @Inject constructor() {
                 val replacing = replace(request, expected)
                 try {
                     val sent = withTimeoutOrNull(IMAGE_OPEN_MS) {
-                        // An open panel refreshes itself. Never swipe it to replace a picture.
-                        if (replacing) withTimeoutOrNull(6_000L) { image.submitted.await() }
-                        if (!replacing || !image.submitted.isCompleted) {
+                        // An awake panel can refresh in place. A sleeping display can still prefetch.
+                        val refresh = replacing && !asleep()
+                        if (refresh) withTimeoutOrNull(6_000L) { image.submitted.await() }
+                        if (!refresh || !image.submitted.isCompleted || asleep()) {
                             guardDisplay()
                             openPanel(image)
                         }
@@ -170,6 +195,7 @@ class LensImage @Inject constructor() {
                         if (image.submitted.isCompleted) "IMAGE_FETCH_TIMEOUT" else "DISPLAY_OPEN_TIMEOUT",
                     )
                     coroutineContext.ensureActive()
+                    request.opened = true
                     replied = true
                     reply(imageReceipt(image))
                     delay(IMAGE_HOLD_MS)

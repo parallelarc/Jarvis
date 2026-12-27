@@ -29,6 +29,7 @@ import com.parallelarc.jarvis.core.assistant.JarvisWakeInterceptor
 import com.parallelarc.jarvis.core.assistant.MediaControl
 import com.parallelarc.jarvis.core.connection.CAMERA_PHOTO_STARTED
 import com.parallelarc.jarvis.core.connection.CAMERA_PREVIEW_PHOTO_STARTED
+import com.parallelarc.jarvis.core.connection.CAMERA_VIDEO_STARTED
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.GlassesLink
 import com.parallelarc.jarvis.core.connection.PrompterLook
@@ -3668,6 +3669,9 @@ class JarvisBridge @Inject constructor(
         fun blocked(): String? {
             val state = _state.value
             if (socket !== ws || state.turnId != turn) return "IMAGE_CANCELLED"
+            when (connection.state.value.device?.camera) {
+                CAMERA_VIDEO_STARTED, "CAPTURE_PREVIEW_STARTED", "CAPTURE_READY_PREVIEW_ON" -> return "CAMERA_BUSY"
+            }
             val band = virtualBand.state.value
             return imageBlock(
                 isDisplay && hasGlasses() && connection.state.value.device?.mount == "DON" && _config.value.hudEnabled,
@@ -3679,27 +3683,36 @@ class JarvisBridge @Inject constructor(
             decode = { LensPhoto.decode(msg.optString("imageBase64")) },
             guard = ::blocked,
             openPanel = { photo ->
-                // Wake the screen without touching the conversation deck, microphone or playback clocks.
-                teleprompter.show(hint, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
-                delay(2_000L)
-                blocked()?.let { throw ImageFailure(it) }
-                val hud = teleprompter.state.value
-                if (hud.shown != hint || hud.refusal != null) throw ImageFailure("DISPLAY_UNAVAILABLE")
-                teleprompter.close()
-                // The home screen can fetch the full image before opening Briefing. Do not
-                // mistake that prefetch for foreground focus or swipe a closing prompter.
-                withTimeoutOrNull(1_800L) {
-                    teleprompter.state.first { it.phase != PrompterPhase.CLOSING }
-                } ?: throw ImageFailure("DISPLAY_CLOSE_TIMEOUT")
-                delay(300L)
-                blocked()?.let { throw ImageFailure(it) }
-                if (lensImage.current !== photo || teleprompter.state.value.phase != PrompterPhase.IDLE) {
-                    throw ImageFailure("IMAGE_CANCELLED")
+                fun checkOwner() {
+                    blocked()?.let { throw ImageFailure(it) }
+                    if (lensImage.current !== photo) throw ImageFailure("IMAGE_CANCELLED")
                 }
-                // triggerVirtualGesture also pages the conversation. Only send the display gesture here.
-                if (virtualBand.sendGesture(VirtualGesture.SCROLL_UP).isFailure)
-                    throw ImageFailure("DISPLAY_CONTROL_UNAVAILABLE")
+                enterBriefing(
+                    prepare = {
+                        checkOwner()
+                        teleprompter.show(hint, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
+                        delay(2_000L)
+                        checkOwner()
+                        val hud = teleprompter.state.value
+                        if (hud.shown != hint || hud.refusal != null) throw ImageFailure("DISPLAY_UNAVAILABLE")
+                        teleprompter.close()
+                        withTimeoutOrNull(1_800L) {
+                            teleprompter.state.first { it.phase != PrompterPhase.CLOSING }
+                        } ?: throw ImageFailure("DISPLAY_CLOSE_TIMEOUT")
+                        delay(300L)
+                    },
+                    asleep = { virtualBand.displayAsleep },
+                    send = { gesture ->
+                        checkOwner()
+                        if (teleprompter.state.value.phase != PrompterPhase.IDLE) throw ImageFailure("IMAGE_CANCELLED")
+                        // The public gesture handler would also turn or close the conversation page.
+                        if (virtualBand.sendGesture(gesture, readyOnly = true).isFailure) {
+                            throw ImageFailure("DISPLAY_CONTROL_UNAVAILABLE")
+                        }
+                    },
+                )
             },
+            asleep = { virtualBand.displayAsleep },
             reply = { sendRpcResult(ws, requestId, it) },
             restore = {
                 if (blocked() == null) {
