@@ -98,6 +98,14 @@ android {
         }
     }
 
+    // The shell-only Web App experiment is absent from every standard APK.
+    if (providers.gradleProperty("webProbe").orNull == "true") {
+        sourceSets.getByName("release") {
+            manifest.srcFile("src/webProbe/AndroidManifest.xml")
+            kotlin.directories.add("src/webProbe/kotlin")
+        }
+    }
+
     buildFeatures { buildConfig = true }
 
     // The glasses' model, stored uncompressed so the stage reads it without inflating.
