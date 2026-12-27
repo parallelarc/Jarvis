@@ -11,6 +11,7 @@ import com.parallelarc.jarvis.core.session.DataXConnection
 import com.parallelarc.jarvis.core.session.DataXMessage
 import com.parallelarc.jarvis.core.session.Responder
 import com.parallelarc.jarvis.dat.BriefingCards
+import com.parallelarc.jarvis.jarvis.LensImage
 import com.parallelarc.jarvis.log.EventLog
 import com.parallelarc.jarvis.log.responderScope
 import com.parallelarc.jarvis.login.MetaLogin
@@ -35,6 +36,7 @@ class Panels @Inject constructor(
     private val login: Provider<MetaLogin>,
     private val apps: BriefingCards,
     private val requests: RequestLog,
+    private val lens: LensImage,
     private val log: EventLog,
 ) : Responder {
     private val scope = responderScope(log, "Panels")
@@ -64,10 +66,12 @@ class Panels @Inject constructor(
     private suspend fun open(host: Host, reply: Int, mux: DataXConnection) {
         val id = requests.start("bloks://glanceables", RequestSource.META)
         val started = System.nanoTime()
+        val photo = lens.current
         try {
-            val ours = apps.all.value
-            // Meta's cards failing leaves the apps' ones.
-            val g = runCatching { metaCards(host) }.getOrElse { if (ours.isEmpty()) throw it else JSONObject() }
+            // A Jarvis picture lives only in memory. Leave account and installed app cards untouched.
+            val ours = if (photo == null) apps.all.value else listOf(photo.card) + apps.all.value
+            val g = if (photo != null) JSONObject() else
+                runCatching { metaCards(host) }.getOrElse { if (ours.isEmpty()) throw it else JSONObject() }
             val hashes = mutableMapOf<String, String>()
             val payloads = g.optJSONArray("l1_payload_list") ?: JSONArray()
             var bloks = ByteArray(0)
@@ -110,14 +114,24 @@ class Panels @Inject constructor(
             }
             // With apps' cards on it, the Display asks again within seconds, so an app's live card keeps up.
             val fresh = g.optLong("fresh_ttl", FRESH_S).let { if (ours.isEmpty()) it else minOf(it, APPS_FRESH_S) }
-            data += Wire.fieldVarint(3, fresh) + Wire.fieldVarint(4, g.optLong("ttl", TTL_S))
+            data += if (photo != null) Wire.fieldVarint(3, 4) + Wire.fieldVarint(4, 12)
+                else Wire.fieldVarint(3, fresh) + Wire.fieldVarint(4, g.optLong("ttl", TTL_S))
             val ms = (System.nanoTime() - started) / 1_000_000f
             val stats = Wire.fieldVarint(1, OS_ANDROID) + Wire.fieldFloat(3, ms)
             val command = Wire.fieldVarint(1, COMMAND_CREATE) + Wire.fieldVarint(2, WIDGET_DATAPAYLOAD) + Wire.fieldBytes(3, stats) + Wire.fieldBytes(10, data)
+            if (photo !== lens.current) return requests.finish(id, "superseded", failed = false)
             mux.send(reply, command, messageType = MT_OPEN)
-            requests.finish(id, "from Meta, ${payloads.length()} cards, and ${ours.size} of apps", failed = false, bytes = gz.size.toLong())
+            if (photo != null) {
+                photo.cardRequests.incrementAndGet()
+                if (host.cards.any { it.id == photo.card.key && it.hash == hashes[photo.card.key] }) {
+                    photo.matchingHashes.incrementAndGet()
+                }
+                photo.submitted.complete(Unit)
+            }
+            requests.finish(id, if (photo != null) "local image" else "from Meta, ${payloads.length()} cards, and ${ours.size} of apps", failed = false, bytes = gz.size.toLong())
         } catch (error: Exception) {
             requests.finish(id, "failed: ${error.message}", failed = true)
+            if (photo !== lens.current) return
             val details = Wire.fieldString(1, error.message ?: "failed")
             runCatching { mux.send(reply, Wire.fieldVarint(1, COMMAND_ERROR) + Wire.fieldBytes(11, details), messageType = MT_OPEN) }
         }

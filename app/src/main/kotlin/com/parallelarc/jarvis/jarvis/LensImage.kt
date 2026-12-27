@@ -2,125 +2,216 @@
 
 package com.parallelarc.jarvis.jarvis
 
-import android.graphics.BitmapFactory
-import com.macedonga.visor.kit.KitException
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
 import com.macedonga.visor.kit.protocol.KitInternal
 import com.macedonga.visor.kit.protocol.Layout
-import com.parallelarc.jarvis.BuildConfig
-import com.parallelarc.jarvis.dat.ToolkitProgress
-import com.parallelarc.jarvis.dat.ToolkitSession
+import com.parallelarc.jarvis.band.VirtualGesture
+import com.parallelarc.jarvis.dat.BriefingCards
+import com.parallelarc.jarvis.dat.DatLayout
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.nio.ByteBuffer
 import java.util.Base64
-import java.util.concurrent.atomic.AtomicReference
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
-import javax.inject.Provider
+import javax.inject.Singleton
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.merge
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
-// Includes first-use approval (120s), store installation and DAT session startup.
-internal const val IMAGE_OPEN_MS = 360_000L
+private const val IMAGE_OPEN_MS = 14_000L
+private const val IMAGE_HOLD_MS = 22_000L
+internal const val LENS_BASE = "https://jarvis-lens.invalid/"
 
-private class ImageOpenTimeout : Exception()
+internal class ImageFailure(val code: String) : Exception(code)
 
-internal fun imageError(error: Exception) = when (error) {
-    is ImageOpenTimeout -> "DISPLAY_OPEN_TIMEOUT"
-    is CancellationException -> "IMAGE_CANCELLED"
-    is IllegalArgumentException -> "INVALID_IMAGE"
-    is KitException -> when (error.reason) {
-        "setup_login" -> "DISPLAY_LOGIN_REQUIRED"
-        "setup_network" -> "DISPLAY_SETUP_NETWORK"
-        "setup_unavailable" -> "DISPLAY_COMPONENT_UNAVAILABLE"
-        "setup_declined" -> "DISPLAY_SETUP_DECLINED"
-        "setup_timeout" -> "DISPLAY_CONFIRMATION_TIMEOUT"
-        "setup_failed" -> "DISPLAY_SETUP_FAILED"
-        "session_failed" -> "DISPLAY_SESSION_FAILED"
-        "toolkit_app" -> "DISPLAY_COMPONENT_NOT_READY"
-        else -> "DISPLAY_REQUEST_FAILED"
-    }
-    else -> "DISPLAY_REQUEST_FAILED"
+internal fun imageBlock(
+    available: Boolean, manualReading: Boolean, phase: JarvisPhase, bandReady: Boolean,
+): String? = when {
+    !available -> "DISPLAY_UNAVAILABLE"
+    manualReading -> "MANUAL_READING"
+    phase != JarvisPhase.IDLE && phase != JarvisPhase.THINKING -> "VOICE_BUSY"
+    !bandReady -> "DISPLAY_CONTROL_UNAVAILABLE"
+    else -> null
 }
 
-/** A dismissal after the card was accepted must never send a second RPC result. */
-internal suspend fun imageRequest(reply: (JSONObject) -> Unit, show: suspend (submitted: () -> Unit) -> Unit) {
-    var sent = false
-    try {
-        show {
-            sent = true
-            reply(JSONObject().put("ok", true).put("submitted", true).put("displayed", JSONObject.NULL))
-        }
-    } catch (e: Exception) {
-        if (!sent) reply(JSONObject().put("ok", false).put("error", imageError(e))
-            .put("submitted", false).put("displayed", JSONObject.NULL))
-    }
+/**
+ * Closing the prompter restores the previous tab, which can be Quick Controls.
+ * Back once before going up. From home, Back can put the display to sleep.
+ * Never repeat Back or send a selection, even when a photo was prefetched.
+ */
+internal suspend fun enterBriefing(
+    prepare: suspend () -> Unit,
+    asleep: () -> Boolean,
+    send: suspend (VirtualGesture) -> Unit,
+    settle: suspend () -> Unit = { delay(650L) },
+) {
+    prepare()
+    if (asleep()) throw ImageFailure("DISPLAY_CONTROL_UNAVAILABLE")
+    send(VirtualGesture.BACK)
+    settle()
+    if (asleep()) prepare()
+    if (asleep()) throw ImageFailure("DISPLAY_CONTROL_UNAVAILABLE")
+    send(VirtualGesture.SCROLL_UP)
 }
 
-/** One in-memory response image. DAT fits data URIs to the display and preserves aspect ratio. */
-class LensImage @Inject constructor(private val toolkit: Provider<ToolkitSession>) {
-    private val owner = AtomicReference<Job?>(null)
-    val active: Boolean get() = owner.get() != null
+internal fun imageSize(width: Int, height: Int): Pair<Int, Int> {
+    require(width > 0 && height > 0)
+    val scale = minOf(504.0 / width, 320.0 / height, 1.0)
+    return maxOf(1, (width * scale).roundToInt()) to maxOf(1, (height * scale).roundToInt())
+}
 
-    fun setupStatus(): String = when (val status = toolkit.get().setupProgress) {
-        is ToolkitProgress.Asking -> "awaiting_confirmation"
-        is ToolkitProgress.Running -> status.step.name.lowercase()
-        is ToolkitProgress.Failed -> status.code
-        ToolkitProgress.Ready -> "ready"
-        ToolkitProgress.Idle -> "unknown"
-    }
+/** Decode at lens size, including EXIF orientation. Never send the original file or its metadata to the panel. */
+internal class LensPhoto(val bytes: ByteArray, val png: Boolean) {
+    val type = if (png) "image/png" else "image/jpeg"
+    // Both the card's content hash and the fetch URL change, even for A → B → A.
+    val url = LENS_BASE + UUID.randomUUID() + if (png) ".png" else ".jpg"
+    val card = BriefingCards.Card(
+        "jarvis", "picture", "Jarvis", "bell",
+        DatLayout.briefing(Layout {
+            gap = 6
+            text("Jarvis")
+            image(url) { height = 248 }
+        }), null,
+    )
+    val cardRequests = AtomicInteger()
+    val matchingHashes = AtomicInteger()
+    val submitted = CompletableDeferred<Unit>()
+    val transferred = CompletableDeferred<Unit>()
 
-    fun dismiss() {
-        owner.get()?.cancel()
-    }
-
-    suspend fun show(data: String, onSetup: (Boolean) -> Unit, submitted: () -> Unit, restore: () -> Unit) = coroutineScope {
-        require(data.length in 1..12_000_000)
-        val bytes = Base64.getDecoder().decode(data)
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        require(bounds.outWidth > 0 && bounds.outHeight > 0 && bounds.outMimeType in setOf("image/png", "image/jpeg"))
-        val card = Layout {
-            image("data:${bounds.outMimeType};base64,$data") { height = 440 }
-            buttons { button("return", "返回文字") }
-        }
-        val session = toolkit.get()
-        val app = BuildConfig.APPLICATION_ID
-        val job = coroutineContext[Job]!!
-        check(owner.compareAndSet(null, job))
-        var restoreText = false
-        try {
-            val close = async(start = CoroutineStart.UNDISPATCHED) {
-                merge(session.clicks(app).filter { it.id == "return" }.map { },
-                    session.state(app).drop(1).filter { !it.showing }.map { }).first()
+    companion object {
+        fun decode(data: String): LensPhoto {
+            require(data.length in 1..11_184_812)
+            val raw = Base64.getDecoder().decode(data)
+            require(raw.size in 1..8 * 1024 * 1024)
+            val source = ImageDecoder.createSource(ByteBuffer.wrap(raw))
+            val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                require(info.mimeType in setOf("image/png", "image/jpeg") && !info.isAnimated)
+                val (w, h) = imageSize(info.size.width, info.size.height)
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setTargetSize(w, h)
             }
-            try {
-                val accepted = withTimeoutOrNull(IMAGE_OPEN_MS) {
-                    session.show(app, card) { asking ->
-                        restoreText = true
-                        onSetup(asking)
-                    }
-                    true
-                }
-                if (accepted == null) throw ImageOpenTimeout()
-                submitted()
-                withTimeoutOrNull(60_000L) { close.await() }
-                restoreText = true
+            return try {
+                val stream = ByteArrayOutputStream()
+                val png = bitmap.hasAlpha()
+                val format = if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
+                require(bitmap.compress(format, 90, stream))
+                LensPhoto(stream.toByteArray(), png)
             } finally {
-                close.cancel()
+                bitmap.recycle()
             }
-        } finally {
-            withContext(NonCancellable) { runCatching { session.close(app) } }
-            owner.compareAndSet(job, null)
-            if (restoreText && job.isActive) restore()
+        }
+    }
+}
+
+internal fun imageReceipt(photo: LensPhoto?, error: String? = null): JSONObject = JSONObject()
+    .put("ok", error == null).put("error", error)
+    .put("submitted", photo?.submitted?.isCompleted == true)
+    .put("imageTransferred", photo?.transferred?.isCompleted == true)
+    .put("displayed", JSONObject.NULL).put("route", "briefing")
+
+/** One ephemeral picture, shared by the panel and both on-device fetch transports. */
+@Singleton
+class LensImage @Inject constructor() {
+    private class Owner(val job: Job, val photo: LensPhoto) {
+        @Volatile var opened = false
+    }
+    @Volatile private var owner: Owner? = null
+    @Volatile private var generation = 0L
+    internal val current: LensPhoto? get() = owner?.photo
+    val active: Boolean get() = owner != null
+    internal fun lookup(url: String) = current?.takeIf { it.url == url }
+
+    @Synchronized
+    fun dismiss() {
+        generation++
+        val old = owner
+        owner = null
+        old?.job?.cancel()
+    }
+
+    @Synchronized
+    private fun replace(next: Owner, expected: Long): Boolean {
+        if (expected != generation) throw ImageFailure("IMAGE_CANCELLED")
+        val old = owner
+        if (old != null && !old.opened) throw ImageFailure("IMAGE_BUSY")
+        generation++
+        owner = next
+        old?.job?.cancel()
+        return old != null
+    }
+
+    @Synchronized
+    private fun finish(request: Owner, restore: () -> Unit) {
+        if (owner !== request) return
+        owner = null
+        if (request.job.isActive) restore()
+    }
+
+    internal suspend fun show(
+        decode: () -> LensPhoto,
+        guard: () -> String?,
+        openPanel: suspend (LensPhoto) -> Unit,
+        reply: (JSONObject) -> Unit,
+        restore: () -> Unit,
+        asleep: () -> Boolean = { false },
+    ) {
+        var photo: LensPhoto? = null
+        var replied = false
+        fun guardDisplay() {
+            guard()?.let { throw ImageFailure(it) }
+        }
+        try {
+            val expected = generation
+            guardDisplay()
+            val image = decode()
+            photo = image
+            coroutineScope {
+                guardDisplay()
+                val request = Owner(coroutineContext[Job]!!, image)
+                val replacing = replace(request, expected)
+                try {
+                    val sent = withTimeoutOrNull(IMAGE_OPEN_MS) {
+                        // An awake panel can refresh in place. A sleeping display can still prefetch.
+                        val refresh = replacing && !asleep()
+                        if (refresh) withTimeoutOrNull(6_000L) { image.submitted.await() }
+                        if (!refresh || !image.submitted.isCompleted || asleep()) {
+                            guardDisplay()
+                            openPanel(image)
+                        }
+                        image.submitted.await()
+                        image.transferred.await()
+                        true
+                    }
+                    if (sent != true) throw ImageFailure(
+                        if (image.submitted.isCompleted) "IMAGE_FETCH_TIMEOUT" else "DISPLAY_OPEN_TIMEOUT",
+                    )
+                    coroutineContext.ensureActive()
+                    request.opened = true
+                    replied = true
+                    reply(imageReceipt(image))
+                    delay(IMAGE_HOLD_MS)
+                } finally {
+                    finish(request, restore)
+                }
+            }
+        } catch (e: Exception) {
+            val code = when (e) {
+                is ImageFailure -> e.code
+                is CancellationException -> "IMAGE_CANCELLED"
+                is IllegalArgumentException, is IOException -> "INVALID_IMAGE"
+                else -> "DISPLAY_REQUEST_FAILED"
+            }
+            if (!replied) reply(imageReceipt(photo, code))
+            if (e is CancellationException) throw e
         }
     }
 }

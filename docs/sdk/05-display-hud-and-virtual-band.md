@@ -48,13 +48,14 @@
 
 [DisplayCards.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/phone/DisplayCards.kt) 有天气、日历等专用卡片。`openUrl` 能请求打开网页。两者都不能证明任意一张 Codex 回答中的图片已正确显示。验收须在镜片上核对目标图片和关联文字，手机预览、环境字幕与网页启动回执均不足以通过。
 
-[场景 15](../SPEC.md#设备与连接)走 `glasses_show_image`，要求 Mac 上可读的 PNG 或 JPEG 绝对路径，输入上限 8 MiB。手机通过 [LensImage](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/LensImage.kt) 打开眼镜卡片，[DatLayout](../../app/src/main/kotlin/com/parallelarc/jarvis/dat/DatLayout.kt) 等比适配图片。`submitted = true` 表示工具包已接受请求，`displayed = null` 表示没有像素显示证明。手动阅读、显示关闭、设备不支持和图片占用时均应核对反馈。
+[场景 15](../SPEC.md#设备与连接)使用 [glasses_show_image](../../server/jarvis/device_mcp/glasses/display.py)。输入为 Mac 上可读的静态 PNG 或 JPEG 绝对路径，文件上限 8 MiB。无需登录 Meta、安装 Toolkit 或在手机上确认。其他应用的 Toolkit 设置与此路径独立。
 
-[首次配置](../../app/src/main/kotlin/com/parallelarc/jarvis/dat/Toolkit.kt)需要佩戴者在手机上确认时，镜片显示操作提示。确认窗口为 120 秒。已配置的设备可复用现有设置，缺少显示组件时才向 Meta 获取。手机打开图片的总预算为 360 秒，覆盖确认、安装与显示会话启动。外层桥接和 HTTP 等待时间逐级留出余量。拒绝、超时和取消都要退出设置中状态。收到提交回执后单独等待返回文字或自动关闭，不能再给同一请求发第二份结果。
-
-`glasses_status` 的 `runtime.imageSetup` 表示手机当前设置页状态。`unknown` 表示没有正在显示的结果，不能据此判断是否装过组件。复测使用可辨认的测试图，分别核对首次确认、拒绝后重试、已配置直达和返回原文字页。
-
-验收时用带可辨标记的截图或图表，检查镜片内容、缩放、「返回文字」、退出与超时后的文稿。再验证新唤醒、翻页或摘下时旧卡片不抢屏。
+- [LensImage](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/LensImage.kt) 在手机按方向和比例缩放至简报卡片可用区域，内存只保留当前图片。每次投送都使用新地址，即使再次显示同一文件，卡片内容和缓存标识也会变。临时地址只由 [DataFetcher](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/DataFetcher.kt) 或 [PhoneHttpRelay](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/PhoneHttpRelay.kt) 在手机上响应，旧地址不返回新图。
+- [手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 只在已佩戴、显示控制就绪、空闲或思考中且未手动阅读时接受投图。录像、取景期间不切换页面。收音、播报、手动阅读和新文稿优先，取消旧图后不得迟到翻页或恢复旧文字。未被接管时，计时结束后恢复可用的当前文稿。
+- **打开[简报](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/Panels.kt)**　提示页关闭后可能仍停在快捷设置。首次进入先发一次返回，等页面切换后再上滑。若返回后收到休眠信号，只再用提示页唤屏一次。每步检查交互和连接是否仍然有效，不点选设置、不重连补发。手势直接发送给[虚拟手环](../../app/src/main/kotlin/com/parallelarc/jarvis/band/VirtualBand.kt)，避免改变文字页码。
+- **连续换图**　主页可能预取卡片甚至图片。即使图片已传完，首次导航完成前仍不允许新图替换。已打开且未休眠时先等简报刷新，同页换图不重复手势。休眠或未收到刷新请求时，重新走打开流程。
+- 每次调用等待卡片请求和独立图片请求。回执的 `submitted` 表示手机已发送卡片，`imageTransferred` 表示手机已完成该地址的图片传输，`displayed = null` 表示没有像素证明。分别检查未打开卡片、图片获取超时和被新交互取消。`glasses_status` 的 `runtime.imageSetup = briefing` 标明图片路径，`imageActive` 表示手机正在处理或持有临时图。`imageDelivery` 中的请求次数和缓存命中次数只用于定位传输问题。
+- 验收时从音量亮度页和普通文稿分别进入，连续投两张容易辨认的不同照片，最后换回第一张。逐张比对佩戴者看到的顺序、方向和裁切，再核对回到文字及语音追问。只收到卡片回执、显示旧图或手机预览均不足以通过。
 
 ## 3. 虚拟手环（`VirtualBand` · `svc52822`）
 

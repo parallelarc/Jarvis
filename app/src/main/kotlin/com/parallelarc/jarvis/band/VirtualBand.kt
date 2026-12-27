@@ -192,6 +192,7 @@ class VirtualBand @Inject constructor(
         put(24, 1L)
     }
     @Volatile private var bandPowerMode: Long = 2L
+    internal val displayAsleep: Boolean get() = bandPowerMode == 1L
     private val connectGate = Any()
     @Volatile private var inFlightConnect: Deferred<Result<VirtualBandState>>? = null
     @Volatile private var lastFailedConnectAtMs: Long = 0L
@@ -428,8 +429,12 @@ class VirtualBand @Inject constructor(
     }
 
     /** Inject a single gesture (or sequence) into the Display over `svc52822`. */
-    suspend fun sendGesture(gesture: VirtualGesture, repeatCount: Int = 1): Result<JSONObject> {
+    suspend fun sendGesture(gesture: VirtualGesture, repeatCount: Int = 1, readyOnly: Boolean = false): Result<JSONObject> {
+        if (readyOnly && (displayAsleep || !_state.value.gesturesSubscribed || gestureStreamChannel == null)) {
+            return Result.failure(IllegalStateException("DISPLAY_CONTROL_UNAVAILABLE"))
+        }
         if (!_state.value.ready) {
+            if (readyOnly) return Result.failure(IllegalStateException("DISPLAY_CONTROL_UNAVAILABLE"))
             val sinceFail = SystemClock.elapsedRealtime() - lastFailedConnectAtMs
             if (inFlightConnect?.isActive == true || sinceFail >= GESTURE_RECONNECT_COOLDOWN_MS) {
                 val conn = connect()
@@ -442,7 +447,7 @@ class VirtualBand @Inject constructor(
         if (activeSession == null || !_state.value.ready) {
             return Result.failure(IllegalStateException(_state.value.lastNote.ifBlank { "虚拟手环未就绪，请佩戴眼镜后点击重连" }))
         }
-        if (gestureStreamChannel == null && bandReplyChannel == null) {
+        if (!readyOnly && gestureStreamChannel == null && bandReplyChannel == null) {
             withTimeoutOrNull(1_500L) {
                 while (gestureStreamChannel == null && bandReplyChannel == null && _state.value.ready) {
                     delay(40L)

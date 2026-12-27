@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Jarvis Lab</title>
+<style>
+  html,body,canvas{margin:0;background:#000;width:100%;height:100%;display:block;overflow:hidden}
+</style>
+<canvas aria-label="镜片边界测试"></canvas>
+<script>
+'use strict';
+const canvas=document.querySelector("canvas");
+const ctx=canvas.getContext("2d");
+let revision=0, alternate=false;
+function render(){
+  const turn=++revision, dpr=window.devicePixelRatio||1;
+  const w=canvas.clientWidth, h=canvas.clientHeight;
+  if(!w||!h)return;
+  const x=canvas.width=Math.round(w*dpr), y=canvas.height=Math.round(h*dpr);
+  const u=Math.min(x,y)/600;
+  ctx.fillStyle="#000";
+  ctx.fillRect(0,0,x,y);
+  // Align the outer hairline with physical pixels. The inner frame survives edge clipping.
+  for(const [pad,size,color] of [[0,1,"#fff"],[6,4,"#27deff"]]){
+    ctx.strokeStyle=color;
+    ctx.lineWidth=size;
+    ctx.strokeRect(pad+size/2,pad+size/2,x-2*pad-size,y-2*pad-size);
+  }
+  function text(s,cx,cy,px,color="#fff"){
+    ctx.fillStyle=color;
+    ctx.font="bold "+Math.round(px*u)+"px sans-serif";
+    ctx.textAlign="center";
+    ctx.textBaseline="middle";
+    ctx.fillText(s,cx,cy);
+  }
+  const t=46*u;
+  for(const [s,a,b,color] of [["1",t,t,"#5afaff"],["2",x-t,t,"#ffda47"],["3",x-t,y-t,"#ff70aa"],["4",t,y-t,"#8cff7c"]]){
+    text(s,a,b,42,color);
+  }
+  ctx.save();
+  ctx.translate(x/2,y/2);
+  ctx.scale(u,u);
+  ctx.lineWidth=12;
+  ctx.strokeStyle=alternate?"#76ff93":"#ffda47";
+  ctx.beginPath();
+  if(alternate)ctx.rect(-68,-68,136,136);
+  else ctx.arc(0,0,76,0,Math.PI*2);
+  ctx.stroke();
+  ctx.restore();
+  text("J A R V I S",x/2,y/2-157*u,38,"#79eeff");
+  text(alternate?"B":"A",x/2,y/2,62);
+  text(w+" × "+h,x/2,y/2+145*u,51);
+  text("DPR "+dpr.toFixed(2),x/2,y/2+205*u,25,"#79eeff");
+  requestAnimationFrame(()=>requestAnimationFrame(()=>{
+    if(turn!==revision||document.visibilityState!=="visible")return;
+    const values=[w,h,x,y,Math.round(dpr*100),window.screen.width,window.screen.height,alternate?1:0];
+    fetch("./frame/"+values.join("-"),{cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"}).catch(()=>{});
+  }));
+}
+document.addEventListener("keydown",e=>{
+  if(["Enter","ArrowLeft","ArrowRight"," "].includes(e.key)&&!e.repeat){
+    e.preventDefault();
+    alternate=!alternate;
+    render();
+  }
+});
+window.addEventListener("resize",render);
+document.addEventListener("visibilitychange",render);
+window.addEventListener("pageshow",render);
+render();
+</script>
+</html>

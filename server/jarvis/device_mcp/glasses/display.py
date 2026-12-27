@@ -9,18 +9,20 @@ import httpx
 from . import service
 from ..client import post_json
 
-# Leave room for Android first-use approval, install and display startup.
-_IMAGE_RPC_SECONDS = 375
+# Allow for sending the file and Android's bounded wait for both card and image requests.
+_IMAGE_RPC_SECONDS = 32
 _IMAGE_GUIDANCE = {
-    "DISPLAY_LOGIN_REQUIRED": "请在手机 Jarvis 的「我的 → 眼镜 → Meta 账户」检查登录，登录后重新请求显示图片。",
-    "DISPLAY_SETUP_NETWORK": "显示组件无法连接 Meta，请检查手机网络后重试。",
-    "DISPLAY_COMPONENT_UNAVAILABLE": "Meta 未向当前账户和眼镜提供显示组件。",
-    "DISPLAY_SETUP_DECLINED": "用户未允许设置，停止本次投图。",
-    "DISPLAY_CONFIRMATION_TIMEOUT": "手机确认超时。重新请求时，请在手机上确认首次设置。",
-    "DISPLAY_SETUP_FAILED": "图片显示设置失败，请查看手机提示并检查眼镜连接。",
-    "DISPLAY_OPEN_TIMEOUT": "图片显示请求超时，未确认画面。",
-    "DISPLAY_SESSION_FAILED": "未能连接眼镜显示组件，请检查佩戴和连接。",
-    "DISPLAY_COMPONENT_NOT_READY": "眼镜显示组件尚未就绪。",
+    "DISPLAY_UNAVAILABLE": "请确认已佩戴显示眼镜，连接正常且已开启镜片显示。",
+    "DISPLAY_CONTROL_UNAVAILABLE": "眼镜的显示控制尚未就绪，稍后再试。",
+    "VOICE_BUSY": "正在收音或播报，未切换镜片。不要打断当前对话。",
+    "MANUAL_READING": "用户正在手动阅读，请保留当前页。",
+    "IMAGE_BUSY": "上一张图片仍在传送，请按顺序投送。",
+    "IMAGE_CANCELLED": "投图已中止，不要自动重试。",
+    "INVALID_IMAGE": "图片无法解码，请使用有效的静态 PNG 或 JPEG。",
+    "DISPLAY_CLOSE_TIMEOUT": "眼镜尚未收起文字页，未发送翻动手势。",
+    "DISPLAY_OPEN_TIMEOUT": "眼镜未及时请求图片卡片，未确认显示。",
+    "IMAGE_FETCH_TIMEOUT": "卡片已发送，图片数据未确认送达。",
+    "DISPLAY_LOGIN_REQUIRED": "手机仍在使用旧版显示组件，请更新 Jarvis 手机端。",
     "DISPLAY_UNCONFIRMED": "未收到投图结果，不能确认镜片已显示。",
 }
 
@@ -52,7 +54,7 @@ async def glasses_hud_page(action: str = "next", page: int = 0) -> str:
 
 @service.tool("direct")
 async def glasses_show_image(path: str) -> str:
-    """将 Mac 上指定的 PNG 或 JPEG 结果图送到镜片，使用绝对路径。首次设置可能需要佩戴者在手机上确认。返回文字按钮可关闭图片。displayed 为空表示未确认实际显示。"""
+    """将 Mac 上指定的 PNG 或 JPEG 结果图送到镜片，使用绝对路径。无需登录 Meta。连续换图请逐张调用，等上一张返回后再发下一张。正常对话或投送文字可切回文稿。submitted 表示卡片已发送，imageTransferred 表示手机完成图片传输，displayed 为空时不能声称用户已看到。"""
     file = Path(path)
     try:
         if not file.is_absolute() or not file.is_file():

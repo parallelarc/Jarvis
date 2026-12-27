@@ -3,6 +3,8 @@ package com.parallelarc.jarvis.connection
 import com.parallelarc.jarvis.core.protocol.Wire
 import com.parallelarc.jarvis.core.session.DataXConnection
 import com.parallelarc.jarvis.core.session.DataXMessage
+import com.parallelarc.jarvis.jarvis.LENS_BASE
+import com.parallelarc.jarvis.jarvis.LensImage
 import com.parallelarc.jarvis.log.EventLog
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -25,6 +27,7 @@ import kotlinx.coroutines.launch
 @Singleton
 class PhoneHttpRelay @Inject constructor(
     private val requests: RequestLog,
+    private val lens: LensImage,
     private val log: EventLog,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> log.add("Internet: a request failed: $e") })
@@ -63,6 +66,27 @@ class PhoneHttpRelay @Inject constructor(
         val reply = DataXConnection.mirror(channel)
         var conn: HttpURLConnection? = null
         try {
+            if (request.url.startsWith(LENS_BASE)) {
+                val photo = lens.lookup(request.url)
+                if (photo == null || request.method != "GET") {
+                    requests.finish(id, "image unavailable", failed = true)
+                    return failed(channel, mux)
+                }
+                val bytes = photo.bytes
+                fun header(name: String, value: String) = Wire.fieldBytes(3, Wire.fieldString(1, name) + Wire.fieldString(2, value))
+                val out = Wire.fieldVarint(1, 200) + Wire.fieldString(2, "OK") +
+                    header("Content-Type", photo.type) + header("Content-Length", bytes.size.toString()) +
+                    header("Cache-Control", "no-store")
+                mux.send(reply, out, messageType = MT_RESPONSE)
+                for (i in bytes.indices step CHUNK) {
+                    check(lens.current === photo) { "image expired" }
+                    mux.send(reply, bytes.copyOfRange(i, minOf(i + CHUNK, bytes.size)), messageType = MT_BODY)
+                }
+                mux.send(reply, Wire.fieldVarint(4, END_OK), messageType = MT_END)
+                photo.transferred.complete(Unit)
+                requests.finish(id, "local image", failed = false, bytes = bytes.size.toLong())
+                return
+            }
             val url = URL(request.url)
             require(url.protocol == "http" || url.protocol == "https") { "not an http link" }
             conn = url.openConnection() as HttpURLConnection
