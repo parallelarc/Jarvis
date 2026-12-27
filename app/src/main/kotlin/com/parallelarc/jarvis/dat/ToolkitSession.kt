@@ -237,17 +237,19 @@ class ToolkitSession @Inject constructor(
      * Shows [layout] for [app], in place of the one shown before, which goes with the reason `replaced`. A layout with a
      * video is that video alone, as on DAT: the toolkit app fetches the URL and plays it.
      */
-    suspend fun show(app: String, layout: Layout) {
+    internal val setupProgress get() = toolkit.progress.value
+
+    suspend fun show(app: String, layout: Layout, onSetup: (Boolean) -> Unit = {}) {
         val video = layout.root.all().firstOrNull { it.type == LayoutType.VIDEO }?.let { node ->
             node.url?.takeIf { it.startsWith("https://") || it.startsWith("http://") }
                 ?: throw KitException(ErrorCode.INVALID_PARAMS, "A video needs an https:// URL.", reason = "invalid_url")
         }
-        val session = acquire(app)
+        val session = acquire(app, onSetup)
         try {
             if (Dat.DISPLAY !in session.capabilities) session.add(Dat.DISPLAY)
             if (showingVideo && video == null) session.request(Dat.DISPLAY, Dat.videoStop())
             session.request(Dat.DISPLAY, if (video != null) Dat.videoView(video) else Dat.displayContent(DatLayout.payload(layout)))
-        } catch (e: KitException) {
+        } catch (e: Exception) {
             release(session)
             throw e
         }
@@ -287,23 +289,29 @@ class ToolkitSession @Inject constructor(
     fun state(app: String): Flow<LayoutState> =
         states.filter { it.first == app }.map { it.second }.onStart { emit(LayoutState(showing = owner.value == app, time = now())) }
 
-    private suspend fun acquire(app: String): Live = opening.withLock {
+    private suspend fun acquire(app: String, onSetup: (Boolean) -> Unit = {}): Live = opening.withLock {
         closing?.cancel()
         live?.takeIf { !it.ended.isCompleted && it.dam }?.let { it.users++; return it }
         // A session without the toolkit app cannot draw: it gives way to one with it, which forwards gestures too.
         live?.takeIf { !it.ended.isCompleted }?.stop()
-        val session = openSession(app, dam = true)
+        val session = openSession(app, dam = true, onSetup = onSetup)
         session.users++
         session
     }
 
     // Under [opening].
-    private suspend fun openSession(app: String, dam: Boolean): Live {
-        val ready = toolkit.ready(grants.labelOf(app))
+    private suspend fun openSession(app: String, dam: Boolean, onSetup: (Boolean) -> Unit = {}): Live {
+        val ready = toolkit.ready(grants.labelOf(app), onSetup)
         val session = Live(open(ready), dam)
         live = session
-        session.start()
-        return session
+        try {
+            session.start()
+            return session
+        } catch (e: Exception) {
+            live = null
+            if (!session.ended.isCompleted) session.stop()
+            throw e
+        }
     }
 
     private fun release(session: Live) {

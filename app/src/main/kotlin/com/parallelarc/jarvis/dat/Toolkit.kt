@@ -13,6 +13,7 @@ import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.GlassesLink
 import com.parallelarc.jarvis.core.identity.appstore.fetchEntitlements
 import com.parallelarc.jarvis.core.identity.appstore.grantEntitlement
+import com.parallelarc.jarvis.core.identity.token.withToken
 import com.parallelarc.jarvis.core.media.AirshipReceiver
 import com.parallelarc.jarvis.core.media.AppInstall
 import com.parallelarc.jarvis.core.session.LinkState
@@ -56,7 +57,7 @@ sealed interface ToolkitProgress {
     /** At [step]; [fraction] while the toolkit app downloads. */
     data class Running(val step: ToolkitStep, val fraction: Float? = null) : ToolkitProgress
     data object Ready : ToolkitProgress
-    data class Failed(val step: ToolkitStep?, val reason: String) : ToolkitProgress
+    data class Failed(val step: ToolkitStep?, val reason: String, val code: String) : ToolkitProgress
 }
 
 /** A pair set up for the toolkit: what an app link to it needs. */
@@ -86,7 +87,7 @@ class Toolkit @Inject constructor(
     private var answer: CompletableDeferred<Boolean>? = null
 
     /** The active pair, set up, or a [KitException] saying why not. [app] is the name the request shows. */
-    suspend fun ready(app: String): ToolkitReady = setup.withLock {
+    suspend fun ready(app: String, onSetup: (asking: Boolean) -> Unit = {}): ToolkitReady = setup.withLock {
         val info = connection.state.value.info
         val address = (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address
         if (connection.state.value.link != LinkState.READY || info == null || address == null) {
@@ -97,25 +98,25 @@ class Toolkit @Inject constructor(
         if (current != null && current.granted && current.format == MANIFEST_FORMAT && manifests.devices(info.serial, address, info.build).map { it.publicKey.toHexString() }.toSet() == current.devices) {
             return ToolkitReady(address, appKey, appPublic, current.version, current.salt)
         }
-        // Asked once; after that the setup only shows how far it has come.
-        if (store.allowed) {
-            step(ToolkitStep.KEY)
-            open()
-        } else if (!ask(app)) {
-            throw KitException(ErrorCode.REFUSED, "The person did not allow Jarvis to set the glasses up for apps.", reason = "setup_declined")
-        }
-        store.allowed = true
         try {
-            val pair = run(info.serial, address, info.build, info.wearablesRelease)
-            _progress.value = ToolkitProgress.Ready
+            runToolkitSetup(_progress, context::getString) {
+                if (!store.allowed) {
+                    onSetup(true)
+                    ask(app)
+                    store.allowed = true
+                } else {
+                    step(ToolkitStep.KEY)
+                    open()
+                }
+                onSetup(false)
+                val pair = run(info.serial, address, info.build, info.wearablesRelease)
+                ToolkitReady(address, appKey, appPublic, pair.version, pair.salt)
+            }
+        } finally {
             notification(null)
-            ToolkitReady(address, appKey, appPublic, pair.version, pair.salt)
-        } catch (e: KitException) {
-            val step = (_progress.value as? ToolkitProgress.Running)?.step
-            _progress.value = ToolkitProgress.Failed(step, e.message.orEmpty())
-            notification(null)
-            log.add("Toolkit: setup failed at $step: ${e.message}")
-            throw e
+            (_progress.value as? ToolkitProgress.Failed)?.let {
+                log.add("Toolkit: setup failed at ${it.step}: ${it.code}")
+            }
         }
     }
 
@@ -129,13 +130,18 @@ class Toolkit @Inject constructor(
         if (_progress.value is ToolkitProgress.Ready || _progress.value is ToolkitProgress.Failed) _progress.value = ToolkitProgress.Idle
     }
 
-    private suspend fun ask(app: String): Boolean {
+    private suspend fun ask(app: String) {
         val waiting = CompletableDeferred<Boolean>().also { answer = it }
-        _progress.value = ToolkitProgress.Asking(app)
-        open()
-        val allowed = withTimeoutOrNull(ASK_MS) { waiting.await() } ?: false
-        if (!allowed) _progress.value = ToolkitProgress.Idle
-        return allowed
+        try {
+            _progress.value = ToolkitProgress.Asking(app)
+            open()
+            val allowed = withTimeoutOrNull(ASK_MS) { waiting.await() }
+                ?: throw KitException(ErrorCode.TIMEOUT, "Setup confirmation timed out.", reason = "setup_timeout")
+            if (!allowed) throw KitException(ErrorCode.REFUSED, "Setup declined.", reason = "setup_declined")
+        } finally {
+            answer = null
+            waiting.cancel()
+        }
     }
 
     // Jarvis's companion device association lets it open its screen from the background.
@@ -163,11 +169,13 @@ class Toolkit @Inject constructor(
         val install = AppInstall(connection, airship)
         if ("installed=true" in install.query(TOOLKIT_APP)) return
         // The store lists the toolkit app only once the account holds it; the Meta app grants it on its first install.
-        var held = withContext(Dispatchers.IO) { fetchEntitlements(login.source.get(), serial, release) }
+        suspend fun offers() = withContext(Dispatchers.IO) {
+            login.source.withToken { fetchEntitlements(it, serial, release) }
+        }
+        var held = offers()
         if (held.none { it.packageName == TOOLKIT_APP }) {
-            val granted = withContext(Dispatchers.IO) { runCatching { grantEntitlement(login.source.get(), TOOLKIT_APP_ID) } }
-            log.add("Toolkit: asked Meta for the toolkit app: ${granted.getOrElse { "failed, ${it.message}" } ?: "no package named"}")
-            held = withContext(Dispatchers.IO) { fetchEntitlements(login.source.get(), serial, release) }
+            withContext(Dispatchers.IO) { login.source.withToken { grantEntitlement(it, TOOLKIT_APP_ID) } }
+            held = offers()
         }
         val offer = held.firstOrNull { it.packageName == TOOLKIT_APP }
         if (offer == null) {

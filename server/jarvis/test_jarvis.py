@@ -192,6 +192,7 @@ class VoiceCaptureCodex(FakeCodexHub):
         local_image_path=None,
         local_image_paths=None,
         local_audio_path=None,
+        on_accepted=None,
         on_delta=None,
         on_activity=None,
     ) -> str:
@@ -297,7 +298,507 @@ def _upload(turn_id: str, **overrides) -> dict:
     return payload
 
 
+class CodexQuestionSocket:
+    """Drive the real daemon reader and turn loop without an external action."""
+
+    def __init__(self):
+        import asyncio
+        self.messages = asyncio.Queue()
+        self.calls = []
+        self.replies = []
+        self.resolved = threading.Event()
+        self.params = {"threadId": "master", "turnId": "active"}
+        self.items = []
+        self.fail_steer = False
+        self.finish_on_update = False
+        self.native = True
+        self.started = threading.Event()
+
+    async def __aiter__(self):
+        while True:
+            msg = await self.messages.get()
+            if msg is None:
+                return
+            yield json.dumps(msg)
+
+    def event(self, method, **params):
+        self.messages.put_nowait({"method": method, "params": {"threadId": "master", **params}})
+
+    async def send(self, raw):
+        msg = json.loads(raw)
+        method = msg.get("method")
+        if not method:
+            self.replies.append(msg)
+            self.resolved.set()
+            if "result" in msg:
+                self.event("item/agentMessage/delta", turnId="active", delta="我听到了。")
+                self.items.append({"type": "agentMessage", "text": "我听到了。"})
+            self.event("turn/completed", turn={"id": "active", "status": "completed"})
+            return
+        self.calls.append(msg)
+        data = {}
+        if method == "turn/start":
+            data = {"turn": {"id": "active"}}
+            self.items.append({"type": "userMessage", "content": msg["params"]["input"]})
+        elif method == "turn/steer":
+            if self.fail_steer:
+                self.messages.put_nowait({"id": msg["id"], "error": {"code": -1, "message": "Turn expired"}})
+                return
+            data = {"turnId": "active"}
+            self.items.append({"type": "userMessage", "content": msg["params"]["input"]})
+        elif method == "thread/read":
+            data = {"thread": {"turns": [{"id": "active", "items": self.items}]}}
+        self.messages.put_nowait({"id": msg["id"], "result": data})
+        if method == "turn/start":
+            self.started.set()
+        if method == "turn/steer" and self.finish_on_update:
+            self.event("item/agentMessage/delta", turnId="active", delta="已补查。")
+            self.event("turn/completed", turn={"id": "active", "status": "completed"})
+        if method == "turn/start" and self.native:
+            self.messages.put_nowait({
+                "id": 70, "method": "item/tool/requestUserInput",
+                "params": {**self.params, "itemId": "ask", "isBlocking": True,
+                           "questions": [{"id": "when", "question": "你说的是周几？", "options": None}]},
+            })
+
+    async def close(self):
+        pass
+
+    def calls_for(self, method):
+        return [c["params"] for c in self.calls if c["method"] == method]
+
+
+class VoiceQuestionTests(unittest.TestCase):
+    def setUp(self):
+        import asyncio
+        import tempfile
+        from unittest.mock import AsyncMock
+        from codex_hub import CodexHub
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        hub = CodexHub(state_file=Path(tmp.name) / "master.json")
+        hub.master_thread_id = "master"
+        hub.ensure_master_thread = AsyncMock(return_value={"thread_id": "master"})
+        self.peer = CodexQuestionSocket()
+
+        async def connect():
+            if hub.conn._ws is None:
+                hub.conn._ws = self.peer
+                hub.conn._reader_task = asyncio.create_task(hub.conn._read_loop())
+
+        hub.conn.ensure_connected = connect
+        self.state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=hub,
+                                    audio_cache_dir=Path(tmp.name) / "recordings")
+        self.client = self.enterContext(TestClient(create_app(self.state)))
+        self.ws = self.enterContext(self.client.websocket_connect(BRIDGE_URL))
+        self.log = BridgeLog(self.ws)
+
+    def question(self):
+        self.ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": True, "voiceQuestions": True,
+                           "ttsBackend": "xiaomi", "fullDuplexBargeIn": False})
+        self.ws.send_json(_upload("parent"))
+        summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+        self.assertIsNotNone(summary)
+        self.assertEqual(summary["answer"], "你说的是周几？")
+        self.assertTrue(summary["listenAfter"])
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "tts.end"))
+        _assert_clauses_cover_answer(self, self.log.of_type("tts.clause"), summary["answer"])
+        return summary["replyTurnId"]
+
+    def start_reply(self, tid):
+        self.ws.send_json({"type": "tts.done", "turnId": "parent", "complete": True, "playedMs": 1200,
+                           "timing": {"uploadAckMs": 87, "clauseToPcmMs": 320, "clauseToPlaybackMs": 451,
+                                      "uploadToPlaybackMs": -1, "unexpected": "ignored"}})
+        self.ws.send_json({"type": "mic.local_start", "turnId": tid, "followUp": True})
+        self.ws.send_json({"type": "mic.started", "turnId": tid})
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "state.sync" and
+                                               m["state"]["phase"] == "recording" and m["state"]["turnId"] == tid))
+
+    def test_original_speech_context_survives_steering_and_history(self):
+        tid = self.question()
+        self.start_reply(tid)
+        snapshot = {"pageText": "第三页]的说明", "speechStartMs": 1700000000123, "speechEndMs": 1700000000987,
+                    "timeZone": "Asia/Shanghai", "manualReading": True, "page": 3, "unrelated": "ignore"}
+        self.ws.send_json(_upload(tid, followUp=True, voiceContext=snapshot))
+        self.assertTrue(self.peer.resolved.wait(2))
+        note, audio = self.peer.calls_for("turn/steer")[0]["input"]
+        self.assertIn("第三页", note["text"])
+        self.assertIn("1700000000123", note["text"])
+        self.assertNotIn("unrelated", note["text"])
+        self.assertEqual(strip_system_context_notes(note["text"]), ("", True))
+        saved = json.loads(Path(audio["path"]).with_suffix(".context.txt").read_text())
+        self.assertEqual(saved["pageText"], snapshot["pageText"])
+
+    def test_delayed_nested_photo_stays_with_its_request(self):
+        def envelope(value):
+            return {"content": [{"type": "text", "text": json.dumps(value)},
+                                {"type": "image", "data": "no-inlining"}], "isError": False}
+
+        def message(name, timestamp):
+            path, _ = self.state.archive.save(name, b"audio", "m4a")
+            return {"type": "userMessage", "content": [
+                {"type": "text", "text": '[系统语音直通：' + json.dumps({"speechStartMs": timestamp}) + ']'},
+                {"type": "localAudio", "path": str(path)},
+            ]}
+
+        photo = {"ok": True, "savedPath": "/private/example.jpg"}
+        self.peer.items = [message("first", 1700000000000), message("later", 1700000002000)]
+        tool = {"type": "mcpToolCall", "server": "jarvis_glasses", "tool": "glasses_get_photo",
+                "startedAtMs": 1700000001000}
+        self.peer.items.append(tool)
+        for explicit in (False, True):
+            if explicit:
+                photo["voiceTurn"] = "first"
+                tool["startedAtMs"] = 1700000003000
+            tool["result"] = {**envelope(envelope(envelope(photo))), "structuredContent": photo}
+            first, later = self.client.get("/api/v1/history", headers=AUTH).json()["turns"]
+            self.assertEqual(first["bridgeTurnId"], "first")
+            self.assertEqual(first["images"], [{"filename": "example.jpg", "exists": False}])
+            self.assertEqual(first["tools"], ["glasses_get_photo"])
+            self.assertEqual(later["images"], [])
+            self.assertEqual(later["tools"], [])
+            self.assertNotIn("/private/", json.dumps(first))
+        for result in (envelope({**envelope(photo), "isError": True}), envelope(dict(photo, ok=False)),
+                       {"content": [{"type": "text", "text": "{broken"}]}):
+            tool["result"] = result
+            history = self.client.get("/api/v1/history", headers=AUTH).json()["turns"]
+            self.assertFalse(any(row["images"] for row in history))
+
+    def test_video_is_related_to_the_voice_segment_that_requested_it(self):
+        self.peer.items = [
+            {"type": "userMessage", "content": [{"type": "localAudio", "path": "/voice/utt_1.m4a"}]},
+            {"type": "userMessage", "content": [{"type": "localAudio", "path": "/voice/utt_2.m4a"}]},
+            {"type": "mcpToolCall", "server": "jarvis_glasses", "tool": "glasses_get_video",
+             "result": {"content": [{"type": "text", "text": json.dumps({
+                 "ok": True, "delivered": True, "videoPath": "/media/clip.mp4",
+                 "captureId": "clip", "audioTracks": 1,
+             })}]}},
+        ]
+        history = self.client.get("/api/v1/history", headers=AUTH).json()["turns"]
+        self.assertEqual(history[0]["videos"], [])
+        video, = history[1]["videos"]
+        self.assertEqual(video["captureId"], "clip")
+        self.assertEqual(video["audioTracks"], 1)
+        self.assertFalse(video["exists"])
+        self.assertNotIn("/media", json.dumps(history))
+
+    def test_mid_task_voice_input_is_delivered_before_completion(self):
+        self.peer.native = False
+        self.peer.finish_on_update = True
+        self.ws.send_json(PHONE_DEVICE_STATE)
+        self.ws.send_json(_upload("parent"))
+        self.assertTrue(self.peer.started.wait(2))
+        self.ws.send_json(_upload("update"))
+        summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+        self.assertIsNotNone(summary)
+        self.assertEqual((summary["turnId"], summary["answer"]), ("update", "已补查。"))
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+        steer, = self.peer.calls_for("turn/steer")
+        self.assertEqual((steer["threadId"], steer["expectedTurnId"]), ("master", "active"))
+        self.assertEqual(steer["input"][1]["type"], "localAudio")
+        self.assertEqual(Path(steer["input"][1]["path"]).read_bytes(), base64.b64decode(_wav_b64()))
+        self.assertNotEqual(steer["input"][1]["path"], self.peer.calls_for("turn/start")[0]["input"][1]["path"])
+        self.ws.send_json({"type": "tts.done", "turnId": "update", "complete": True})
+        self.assertIsNotNone(_idle_sync(self.log, "update"))
+
+    def test_daemon_eof_releases_voice_turn_without_replaying_it(self):
+        self.peer.native = False
+        self.ws.send_json(PHONE_DEVICE_STATE)
+        self.ws.send_json(_upload("started"))
+        self.assertTrue(self.peer.started.wait(2))
+        self.client.portal.call(self.peer.messages.put_nowait, None)
+        summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+        self.assertIn("结果未知", summary["answer"])
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+        self.assertIsNone(self.state.codex.active_turn_id)
+
+    def test_two_updates_share_one_turn_and_route_only_the_last_answer(self):
+        self.peer.native = False
+        self.ws.send_json(PHONE_DEVICE_STATE)
+        self.ws.send_json(_upload("first"))
+        self.assertTrue(self.peer.started.wait(2))
+        self.ws.send_json(_upload("middle"))
+        deadline = time.monotonic() + 2
+        while not self.peer.calls_for("turn/steer") and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(self.peer.calls_for("turn/steer")), 1)
+        self.peer.finish_on_update = True
+        self.ws.send_json(_upload("last"))
+        summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+        self.assertEqual((summary["turnId"], summary["answer"]), ("last", "已补查。"))
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+        self.assertEqual(len(self.peer.calls_for("turn/steer")), 2)
+        self.ws.send_json({"type": "tts.done", "turnId": "last", "complete": True})
+        self.assertIsNotNone(_idle_sync(self.log, "last"))
+
+    def test_mid_task_steer_rejection_is_not_replayed(self):
+        self.peer.native = False
+        self.peer.fail_steer = True
+        self.ws.send_json(PHONE_DEVICE_STATE)
+        self.ws.send_json(_upload("parent"))
+        self.assertTrue(self.peer.started.wait(2))
+        self.ws.send_json(_upload("later"))
+        summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+        self.assertIn("未确认", summary["answer"])
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+        self.assertEqual(len(self.peer.calls_for("turn/steer")), 1)
+
+    def test_raw_answer_goes_to_expected_turn_once_without_selecting_an_option(self):
+        tid = self.question()
+        self.start_reply(tid)
+        self.ws.send_json(_upload(tid, followUp=True))
+        self.ws.send_json(_upload(tid, followUp=True))
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertEqual(self.peer.replies, [{"id": 70, "result": {"answers": {}}}])
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+        steer, = self.peer.calls_for("turn/steer")
+        self.assertEqual((steer["threadId"], steer["expectedTurnId"]), ("master", "active"))
+        note, audio = steer["input"]
+        self.assertIn("when", note["text"])
+        self.assertIn("你说的是周几", note["text"])
+        self.assertEqual(strip_system_context_notes(note["text"]), ("", True))
+        self.assertEqual(audio["type"], "localAudio")
+        self.assertEqual(Path(audio["path"]).read_bytes(), base64.b64decode(_wav_b64()))
+        self.assertNotEqual(audio["path"], self.peer.calls_for("turn/start")[0]["input"][1]["path"])
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "tts.end" and m["turnId"] == tid))
+        self.ws.send_json({"type": "tts.done", "turnId": tid, "complete": True})
+        self.assertIsNotNone(_idle_sync(self.log, tid))
+        self.assertEqual([m["answer"] for m in self.log.of_type("turn.summary")], ["你说的是周几？", "我听到了。"])
+        self.assertEqual(self.log.binary_frames, 0)
+
+        history = self.client.get("/api/v1/history", headers=AUTH).json()["turns"]
+        self.assertEqual([t["bridgeTurnId"] for t in history], ["parent", tid])
+        self.assertEqual([t["answer"] for t in history], ["你说的是周几？", "我听到了。"])
+        self.assertEqual(len({t["audioName"] for t in history}), 2)
+        self.assertEqual([t["question"] for t in history], [VOICE_TURN_LABEL, VOICE_TURN_LABEL])
+
+    def test_glasses_ask_correlates_only_the_active_voice_turn(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.peer.native = False
+        path = "/internal/glasses/ask"
+
+        def ask(turn="parent"):
+            return self.client.post(path, headers=AUTH, json={
+                "question": "请确认具体日期。", "voiceTurn": turn,
+            }).json()
+
+        self.assertEqual(ask()["error"], "QUESTION_UNAVAILABLE")
+        self.ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": True, "voiceQuestions": True,
+                           "conversationEnd": True, "ttsBackend": "xiaomi", "fullDuplexBargeIn": False})
+        self.ws.send_json(_upload("parent"))
+        self.assertTrue(self.peer.started.wait(2))
+        self.assertIn("voice_turn=parent", self.peer.calls_for("turn/start")[0]["input"][0]["text"])
+        self.assertEqual(ask("different")["error"], "QUESTION_UNAVAILABLE")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(ask)
+            try:
+                summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+                self.assertIsNotNone(summary)
+                self.assertEqual(summary["answer"], "请确认具体日期。")
+                self.assertEqual(ask()["error"], "QUESTION_PENDING")
+                tid = summary["replyTurnId"]
+                self.start_reply(tid)
+                status = self.client.get("/api/v1/status", headers=AUTH).json()
+                self.assertTrue(status["awaitingVoiceAnswer"])
+                self.assertIs(status["device"]["fullDuplexBargeIn"], False)
+                self.assertEqual(status["device"]["ttsBackend"], "xiaomi")
+                timing = status["lastPlayback"].pop("timing")
+                self.assertEqual(status["lastPlayback"], {"turnId": "parent", "playedMs": 1200, "complete": True})
+                self.assertEqual(timing["phone"], {"uploadAckMs": 87, "clauseToPcmMs": 320, "clauseToPlaybackMs": 451})
+                marks = timing["mac"]
+                self.assertNotIn("firstTextMs", marks)  # The question is not an agent text delta.
+                offsets = [marks[k] for k in ("dispatchMs", "codexAcceptedMs", "questionMs", "firstClauseMs")]
+                self.assertEqual(offsets, sorted(offsets))
+                self.ws.send_json(_upload(tid, followUp=True))
+                self.assertEqual(result.result(timeout=2), {"ok": True, "audioSubmitted": True})
+                self.assertEqual(ask("parent")["error"], "QUESTION_UNAVAILABLE")
+                self.assertFalse(self.peer.replies)
+                steer, = self.peer.calls_for("turn/steer")
+                self.assertIn("voice_turn=" + tid, steer["input"][0]["text"])
+                self.assertEqual(steer["input"][1]["type"], "localAudio")
+                end_path = "/internal/glasses/end"
+                self.assertFalse(self.client.post(end_path, headers=AUTH, json={"voiceTurn": "parent"}).json()["ok"])
+                ending = pool.submit(self.client.post, end_path, headers=AUTH, json={"voiceTurn": tid})
+                command = self.log.wait_for(lambda m: m["type"] == "conversation.end", timeout=2)
+                self.assertIsNotNone(command)
+                self.assertEqual(command["turnId"], tid)
+                self.ws.send_json({"type": "rpc.result", "requestId": command["requestId"],
+                                   "turnId": tid, "ok": True})
+                self.assertTrue(ending.result(timeout=2).json()["ended"])
+                self.assertEqual(len(self.log.of_type("tts.start")), 1)
+            finally:
+                self.client.portal.call(self.peer.event, "turn/completed")
+
+    def test_end_conversation_stops_current_output_and_next_wake_stays_available(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from functools import partial
+
+        self.peer.native = False
+        path = "/internal/glasses/end"
+
+        def end(tid):
+            return self.client.post(path, headers=AUTH, json={"voiceTurn": tid}).json()
+
+        def emit(method, **params):
+            self.client.portal.call(partial(self.peer.event, method, **params))
+
+        self.ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": True, "conversationEnd": True})
+        self.ws.send_json(_upload("voice", followUp=True))
+        self.assertTrue(self.peer.started.wait(2))
+        self.assertIn("glasses_end_conversation", self.peer.calls_for("turn/start")[0]["input"][0]["text"])
+        self.assertFalse(end("stale")["ok"])
+        self.assertTrue(self.client.post("/internal/glasses/listen", headers=AUTH, json={}).json()["scheduled"])
+        emit("item/agentMessage/delta", turnId="active", delta="这段话正在播报中，现在应该立即停止。")
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "tts.start"))
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(end, "voice")
+            command = self.log.wait_for(lambda m: m["type"] == "conversation.end", timeout=2)
+            self.assertIsNotNone(command)
+            self.assertEqual(command["turnId"], "voice")
+            self.ws.send_json({"type": "rpc.result", "requestId": command["requestId"],
+                               "turnId": "voice", "ok": True})
+            self.assertEqual(result.result(timeout=2), {"ok": True, "ended": True})
+
+        self.assertIsNotNone(_idle_sync(self.log, "voice"))
+        self.assertFalse(end("voice")["ok"])
+        self.assertFalse(self.client.post("/internal/glasses/listen", headers=AUTH, json={}).json()["ok"])
+        self.assertEqual(self.state._listen_after, "")
+        self.assertFalse(self.state.hud_active)
+        self.assertTrue(self.state.device["continuousFollowUp"])
+        marker = self.log.mark()
+        emit("item/agentMessage/delta", turnId="active", delta="不应播报这句话。")
+        emit("turn/completed", turn={"id": "active", "status": "completed"})
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "history.updated", after=marker))
+        for event in ("tts.start", "tts.clause", "turn.summary", "mic.start", "hud.show", "chat.delta"):
+            self.assertEqual(self.log.of_type(event, after=marker), [])
+        self.assertFalse(self.peer.calls_for("turn/interrupt"))
+        self.ws.send_json(_upload("next"))
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "chat.turn_started" and m["turnId"] == "next"))
+        self.assertFalse(end("voice")["ok"])
+        self.assertEqual(self.state.turn_id, "next")
+        self.assertEqual(self.state.codex.master_thread_id, "master")
+        emit("turn/completed", turn={"id": "active", "status": "completed"})
+
+    def test_end_works_without_auto_followup_and_requires_matching_phone_receipt(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from functools import partial
+
+        self.peer.native = False
+        self.ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": False, "conversationEnd": True})
+        self.ws.send_json(_upload("voice"))
+        self.assertTrue(self.peer.started.wait(2))
+        note = self.peer.calls_for("turn/start")[0]["input"][0]["text"]
+        self.assertIn("voice_turn=voice", note)
+        self.assertNotIn("glasses_ask", note)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(self.client.post, "/internal/glasses/end", headers=AUTH, json={"voiceTurn": "voice"})
+            command = self.log.wait_for(lambda m: m["type"] == "conversation.end", timeout=2)
+            self.assertIsNotNone(command)
+            self.ws.send_json({"type": "rpc.result", "requestId": command["requestId"],
+                               "turnId": "wrong", "ok": True})
+            self.assertEqual(result.result(timeout=2).json()["error"], "END_UNCONFIRMED")
+        self.client.portal.call(partial(self.peer.event, "turn/completed", turn={"id": "active"}))
+        self.assertFalse(self.log.of_type("tts.start"))
+
+    def test_resolved_prompt_stops_listening_and_rejects_late_audio(self):
+        from functools import partial
+
+        tid = self.question()
+        self.start_reply(tid)
+        self.client.portal.call(partial(self.peer.event, "serverRequest/resolved", requestId=70))
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "mic.cancel" and m["turnId"] == tid))
+        self.ws.send_json(_upload(tid, followUp=True))
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "mic.rejected"))
+        self.assertFalse(self.peer.calls_for("turn/steer"))
+        self.assertFalse(self.peer.replies)
+        self.client.portal.call(partial(self.peer.event, "turn/completed", turn={"id": "active"}))
+
+    def test_silence_and_delayed_answer_never_start_a_new_turn(self):
+        tid = self.question()
+        self.start_reply(tid)
+        self.ws.send_json({"type": "mic.cancelled", "turnId": tid})
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertIn("error", self.peer.replies[0])
+        self.ws.send_json(_upload(tid, followUp=True, deferred=True))
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "mic.rejected"
+                                             and m["error"] == "QUESTION_EXPIRED"))
+        self.assertFalse(self.peer.calls_for("turn/steer"))
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+
+    def test_incomplete_question_playback_closes_request(self):
+        self.question()
+        self.ws.send_json({"type": "tts.done", "turnId": "parent", "complete": False})
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertIn("error", self.peer.replies[0])
+        self.assertFalse(self.peer.calls_for("turn/steer"))
+
+    def test_disconnected_glasses_cancel_pending_capture(self):
+        tid = self.question()
+        self.start_reply(tid)
+        self.ws.send_json({"type": "device.state", "mount": "DOFF"})
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertIn("error", self.peer.replies[0])
+        self.assertFalse(self.peer.calls_for("turn/steer"))
+
+    def test_steer_failure_is_not_retried_as_a_new_command(self):
+        self.peer.fail_steer = True
+        tid = self.question()
+        self.start_reply(tid)
+        self.ws.send_json(_upload(tid, followUp=True))
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertIn("error", self.peer.replies[0])
+        self.assertEqual(len(self.peer.calls_for("turn/steer")), 1)
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+
+    def test_other_turn_is_not_presented(self):
+        self.peer.params["turnId"] = "elsewhere"
+        self.ws.send_json({**PHONE_DEVICE_STATE, "voiceQuestions": True, "continuousFollowUp": True})
+        self.ws.send_json(_upload("parent"))
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertIn("error", self.peer.replies[0])
+        self.assertFalse(self.log.of_type("tts.start"))
+
+    def test_legacy_phone_does_not_claim_voice_reply_support(self):
+        self.ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": True})
+        self.ws.send_json(_upload("parent"))
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertIn("error", self.peer.replies[0])
+        self.assertFalse(self.log.of_type("tts.start"))
+
+    def test_secret_multi_and_nonblocking_requests_are_not_read_out(self):
+        from voice_questions import question_text
+
+        q = {"id": "a", "question": "是否继续？", "options": [{"label": "继续"}, {"label": "取消"}]}
+        self.assertEqual(question_text({"questions": [q]}), "是否继续？\n1. 继续\n2. 取消")
+        q["options"][1]["description"] = "保留原始文件"
+        self.assertIn("2. 取消。保留原始文件", question_text({"questions": [q]}))
+        for params in ({"questions": [q, q]}, {"questions": [{**q, "isSecret": True}]},
+                       {"questions": [q], "isBlocking": False}):
+            self.assertEqual(question_text(params), "")
+
+
 class JarvisHubTests(unittest.TestCase):
+    def test_voice_timing_ignores_stale_events_and_only_keeps_observed_durations(self):
+        from unittest.mock import patch
+        from jarvisd import VoiceTiming
+
+        timer = VoiceTiming("new", 100.0)
+        with patch("jarvisd.time") as clock:
+            clock.monotonic.side_effect = [100.25, 100.5]
+            timer.mark("old", "firstToolMs")
+            timer.mark("new", "firstTextMs")
+            timer.mark("new", "firstTextMs")
+            timer.mark("new", "firstClauseMs")
+        self.assertEqual(timer.receipt("old", {}), {})
+        self.assertEqual(timer.receipt("new", None), {
+            "mac": {"firstTextMs": 250, "firstClauseMs": 500}, "phone": {},
+        })
+        self.assertEqual(timer.receipt("new", {
+            "uploadToPlaybackMs": 770, "clauseToPcmMs": True, "uploadAckMs": -1,
+        })["phone"], {"uploadToPlaybackMs": 770})
+
     def setUp(self) -> None:
         # Never overwrite or leave test captures in the running daemon's history cache.
         import tempfile
@@ -312,6 +813,20 @@ class JarvisHubTests(unittest.TestCase):
             override = patch(name, photo_cache)
             override.start()
             self.addCleanup(override.stop)
+
+    def test_http_deferred_context_uses_capture_time_and_deduplicates(self):
+        codex = VoiceCaptureCodex()
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=codex)
+        with TestClient(create_app(state)) as client:
+            body = _upload("past", deferred=True, voiceContext={"page": 3, "speechStartMs": 101,
+                "speechEndMs": 201, "timeZone": "Asia/Shanghai", "manualReading": True})
+            for _ in range(2):
+                res = client.post("/api/v1/chat/audio", json=body, headers=AUTH).json()
+            self.assertTrue(res["duplicate"])
+            self.assertEqual(len(codex.asked), 1)
+            self.assertIn('"speechStartMs":101', codex.asked[0])
+            self.assertIn('"page":3', codex.asked[0])
+            self.assertIn("延迟补交", codex.asked[0])
 
     def test_interactive_requests_do_not_synthesize_consent(self) -> None:
         import asyncio
@@ -345,23 +860,70 @@ class JarvisHubTests(unittest.TestCase):
             hub = constructor.return_value
             hub.conn = AsyncMock()
             hub.ensure_master_thread = AsyncMock(return_value={})
-            asyncio.run(register_mcp.setup_codex_integration())
-            method, batch = hub.conn.call.await_args_list[0].args
-            self.assertEqual(method, "config/batchWrite")
-            self.assertEqual([edit["keyPath"] for edit in batch["edits"]], [
-                "mcp_servers.jarvis_glasses", "mcp_servers.jarvis_phone",
-            ])
-            modes = {name: item["approval_mode"] for edit in batch["edits"]
-                     for name, item in edit["value"]["tools"].items()}
-            self.assertFalse(any(name.startswith(("glasses_timer", "glasses_captions", "codex_")) for name in modes))
-            self.assertEqual({k for k, v in modes.items() if v == "approve"}, register_mcp.READ_ONLY_TOOLS | register_mcp.DIRECT_DEVICE_TOOLS)
-            for name in ("glasses_status", "phone_calendar", "phone_notifications_list"):
-                self.assertEqual(modes[name], "approve")
-            for name in ("phone_place_call", "phone_send_sms",
-                         "phone_notification_reply"):
-                self.assertEqual(modes[name], "prompt")
-            tool = register_mcp._server_cfg("python", Path(__file__), ["future_tool"])["tools"]["future_tool"]
-            self.assertEqual(tool["approval_mode"], "prompt")
+            for args, owned in ((None, False), (["/other/phone.py"], False),
+                                ([str(register_mcp.HERE / "mcp_phone.py")], True)):
+                old = {"jarvis_phone": {"args": args}} if args else {}
+                hub.conn.call.reset_mock()
+                hub.conn.call.return_value = {"config": {"mcp_servers": old}}
+                result = asyncio.run(register_mcp.setup_codex_integration())
+                self.assertEqual(list(result["mcp_servers"]), ["jarvis_glasses"])
+                method, batch = hub.conn.call.await_args_list[1].args
+                self.assertEqual(method, "config/batchWrite")
+                service, *cleanup = batch["edits"]
+                self.assertEqual(service["keyPath"], "mcp_servers.jarvis_glasses")
+                self.assertGreater(service["value"]["tool_timeout_sec"], 120 + 335)
+                self.assertEqual(cleanup, [{"keyPath": "mcp_servers.jarvis_phone.enabled",
+                                            "mergeStrategy": "replace", "value": False}] if owned else [])
+                self.assertTrue(all(v["approval_mode"] == "approve" for v in service["value"]["tools"].values()))
+
+    def test_status_distinguishes_current_phone_from_last_report(self):
+        import asyncio
+        from unittest.mock import patch, AsyncMock
+        from device_mcp.glasses import voice
+        device = {"phoneConnected": True, "battery": 32, "updatedAt": 1}
+        rpc = AsyncMock(return_value={"ok": True, "runtime": {"locked": True, "sampledAtMs": 123}})
+        with patch.object(voice, "get_status", AsyncMock(return_value={"device": device})), \
+                patch.object(voice, "post_json", rpc):
+            data = json.loads(asyncio.run(voice.glasses_status()))
+            self.assertEqual(data["lastReported"]["battery"], 32)
+            self.assertTrue(data["runtime"]["locked"])
+            device["phoneConnected"] = False
+            data = json.loads(asyncio.run(voice.glasses_status()))
+            self.assertIsNone(data["runtime"])
+            self.assertEqual(data["runtimeError"], "PHONE_OFFLINE")
+            rpc.assert_awaited_once()
+
+    def test_tool_registration_defaults_to_prompt_and_rejects_duplicates(self) -> None:
+        from device_mcp.registry import DeviceService
+
+        service = DeviceService("test_device")
+
+        @service.tool()
+        async def future_tool() -> str:
+            return "ok"
+
+        self.assertEqual(service.tools["future_tool"]["approval_mode"], "prompt")
+        with self.assertRaises(ValueError):
+            service.tool("direct")(future_tool)
+
+    def test_device_package_revision_and_token_location(self) -> None:
+        import tempfile
+        from unittest.mock import patch
+        import register_mcp
+        from device_mcp.client import DEFAULT_TOKEN_FILE
+
+        self.assertEqual(DEFAULT_TOKEN_FILE, Path(__file__).resolve().parents[2] / "secrets/jarvis.token")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(register_mcp, "HERE", Path(tmp)):
+            script = Path(tmp, "entry.py")
+            script.write_text("pass")
+            module = Path(tmp, "device_mcp/glasses/camera.py")
+            module.parent.mkdir(parents=True)
+            module.write_text("value = 1")
+            before = register_mcp._revision(script)
+            module.touch()
+            self.assertEqual(register_mcp._revision(script), before)
+            module.write_text("value = 2")
+            self.assertNotEqual(register_mcp._revision(script), before)
 
     def test_phone_rejection_and_delayed_mic_events_do_not_reopen_turn(self) -> None:
         from unittest.mock import Mock
@@ -519,6 +1081,102 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertEqual(len(codex.asked), 1)
                 self.assertGreaterEqual(len(speech.synthesized), 1)
 
+    def test_tool_page_never_interrupts_voice_or_overrides_manual_reading(self):
+        from unittest.mock import AsyncMock
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        state.phase = "speaking"
+        state.send_json = AsyncMock(return_value=True)
+        with TestClient(create_app(state)) as client:
+            def hud(**data):
+                return client.post("/internal/glasses/hud", headers=AUTH, json=data).json()
+            self.assertEqual(hud(action="next")["error"], "NO_HUD_CONTENT")
+            self.assertEqual(hud(text=" ")["error"], "EMPTY_DOCUMENT")
+            self.assertEqual(state.phase, "speaking")
+            self.assertTrue(hud(text="测试文稿" * 80)["ok"])
+            self.assertTrue(hud(action="next")["ok"])
+            state.last_answer = "旧回答不能代替当前文稿"
+            self.assertTrue(hud(action="close")["ok"])
+            self.assertFalse(any(c.args[0] == "tts.interrupt" for c in state.send_json.await_args_list))
+            state.send_json.reset_mock()
+            self.assertEqual(hud(action="next")["error"], "NO_HUD_CONTENT")
+            self.assertFalse(state.hud_active)
+            state.send_json.assert_not_awaited()
+            self.assertTrue(hud(text="另一份文稿")["ok"])
+            self.assertEqual(state.phase, "speaking")
+            self.assertFalse(any(c.args[0] == "tts.interrupt" for c in state.send_json.await_args_list))
+            state.hud_manual_override = True
+            self.assertEqual(hud(text="迟到")["error"], "MANUAL_READING")
+
+    def test_show_image_only_sends_requested_local_bytes_and_marks_unconfirmed_display(self):
+        import asyncio
+        import tempfile
+        from unittest.mock import AsyncMock, patch
+        from device_mcp.glasses import display
+        with tempfile.TemporaryDirectory() as folder, patch.object(display, "post_json", AsyncMock(
+                return_value={"ok": True, "submitted": True})) as rpc:
+            path = Path(folder, "chart.png")
+            path.write_bytes(b"not an image")
+            self.assertFalse(json.loads(asyncio.run(display.glasses_show_image(str(path))))["ok"])
+            self.assertFalse(json.loads(asyncio.run(display.glasses_show_image("https://example.invalid")))["ok"])
+            rpc.assert_not_called()
+            path.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(24))
+            res = json.loads(asyncio.run(display.glasses_show_image(str(path))))
+            self.assertTrue(res["submitted"])
+            self.assertIsNone(res["displayed"])
+            self.assertEqual(base64.b64decode(rpc.await_args.args[1]["imageBase64"]), path.read_bytes())
+            self.assertGreater(rpc.await_args.args[1]["_timeout"], 360)
+            self.assertGreater(rpc.await_args.kwargs["timeout"], rpc.await_args.args[1]["_timeout"])
+            rpc.return_value = {"ok": False, "submitted": False, "error": "DISPLAY_LOGIN_REQUIRED"}
+            error = json.loads(asyncio.run(display.glasses_show_image(str(path))))
+            self.assertIn("Meta 账户", error["message"])
+            self.assertFalse(error["submitted"])
+            self.assertIsNone(error["displayed"])
+            rpc.return_value = {"ok": False, "error": ""}
+            timed_out = json.loads(asyncio.run(display.glasses_show_image(str(path))))
+            self.assertEqual(timed_out["error"], "DISPLAY_UNCONFIRMED")
+            self.assertNotIn("submitted", timed_out)
+
+    def test_filtered_media_rejects_a_legacy_unfiltered_list(self):
+        from unittest.mock import AsyncMock
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        state.call_bridge_rpc = AsyncMock(return_value={"ok": True, "captures": []})
+        with TestClient(create_app(state)) as client:
+            payload = {"action": "list", "mediaType": "video", "fromMs": 100, "untilMs": 200, "offset": 2}
+            result = client.post("/internal/glasses/camera", headers=AUTH, json=payload).json()
+            self.assertEqual(result["error"], "CAPTURE_FILTERS_UNSUPPORTED")
+            self.assertEqual(state.call_bridge_rpc.await_args.kwargs["offset"], 2)
+            self.assertEqual(state.call_bridge_rpc.await_args.kwargs["fromMs"], 100)
+
+    def test_wifi_off_preserves_shutter_handle_through_bridge_and_mcp(self):
+        import asyncio
+        from unittest.mock import AsyncMock, patch
+        from device_mcp.glasses import camera
+
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        state.turn_source, state.phase, state.turn_id = "voice", "thinking", "first"
+
+        async def delayed_call(*args, **kwargs):
+            state.turn_id = "later"
+            return {"ok": False, "error": "WIFI_OFF", "captureId": "already-taken"}
+
+        state.call_bridge_rpc = AsyncMock(side_effect=delayed_call)
+        with TestClient(create_app(state)) as client:
+            data = client.post("/internal/glasses/camera", headers=AUTH,
+                               json={"action": "snap", "highRes": True, "original": True}).json()
+        state.call_bridge_rpc.assert_awaited_once()
+        with patch.object(camera, "post_json", AsyncMock(return_value=data)) as rpc:
+            blocks = asyncio.run(camera.glasses_take_photo())
+            rpc.assert_awaited_once()
+        self.assertEqual(len(blocks), 1)
+        result = json.loads(blocks[0].text)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["error"], "WIFI_OFF")
+        self.assertEqual(result["voiceTurn"], "first")
+        self.assertEqual(result["retry"], {"tool": "glasses_get_photo", "capture_id": "already-taken"})
+        self.assertIn("Wi-Fi", result["message"])
+        video = camera.media_result({"ok": False, "delivered": False, "error": "WIFI_OFF", "captureId": "video"})
+        self.assertEqual(json.loads(video[0].text)["retry"]["tool"], "glasses_get_video")
+
     def test_explicit_photo_never_accepts_another_capture(self) -> None:
         from unittest.mock import AsyncMock, Mock
 
@@ -558,6 +1216,68 @@ class JarvisHubTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             asyncio.run(exercise(Path(td)))
+
+    def test_asset_receiver_rejects_wrong_asset_gaps_and_incomplete_files(self):
+        from asset_transfer import AssetReceiver
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            receiver = AssetReceiver(Path(tmp), "clip", True, "voice")
+            event = {"captureId": "clip", "offset": 0, "data": "YWJj"}
+            try:
+                with self.assertRaisesRegex(ValueError, "CAPTURE_ID_MISMATCH"):
+                    receiver.append(dict(event, captureId="other"))
+                receiver.append(event)
+                with self.assertRaisesRegex(ValueError, "ASSET_OFFSET_MISMATCH"):
+                    receiver.append(event)
+                result = receiver.finish({"ok": True, "captureId": "clip", "bytes": 3, "sha256": "wrong"})
+                self.assertEqual(result["error"], "INCOMPLETE_ASSET")
+                self.assertFalse(result["delivered"])
+            finally:
+                receiver.close()
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_video_transfer_preserves_mp4_and_audio_track(self):
+        import hashlib
+        import shutil
+        import subprocess
+        import tempfile
+        from concurrent.futures import ThreadPoolExecutor
+        if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+            self.skipTest("ffmpeg and ffprobe needed for AV fixture")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            clip = root / "input.mp4"
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=128x96:rate=10",
+                            "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-t", "1", "-c:v", "mpeg4",
+                            "-c:a", "aac", str(clip)], check=True, timeout=15)
+            raw = clip.read_bytes()
+            state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub(),
+                                    audio_cache_dir=root / "audio")
+            state.turn_id = "voice"
+            with TestClient(create_app(state)) as client, client.websocket_connect(BRIDGE_URL) as ws:
+                ws.receive_json()
+                ws.send_json({**PHONE_DEVICE_STATE, "assetTransfer": True})
+                ws.send_json({"type": "ping"})
+                while ws.receive_json()["type"] != "pong":
+                    pass
+                with ThreadPoolExecutor(1) as pool:
+                    response = pool.submit(client.post, "/internal/glasses/camera", headers=AUTH,
+                                           json={"action": "video", "captureId": "clip"})
+                    event = ws.receive_json()
+                    self.assertEqual(event["type"], "camera.asset")
+                    req = {"requestId": event["requestId"], "captureId": "clip"}
+                    for i in range(0, len(raw), 4096):
+                        ws.send_json(dict(req, type="camera.chunk", offset=i,
+                                          data=base64.b64encode(raw[i:i + 4096]).decode()))
+                    ws.send_json(dict(req, type="camera.result", ok=True, source="original",
+                                      bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest()))
+                    result = response.result(timeout=5).json()
+                self.assertTrue(result["delivered"], result)
+                self.assertEqual(result["voiceTurn"], "voice")
+                self.assertEqual(result["audioTracks"], 1)
+                self.assertEqual(result["durationMs"], 1000)
+                self.assertEqual(Path(result["videoPath"]).read_bytes(), raw)
+                self.assertFalse(state.asset_receivers)
 
     def test_camera_hd_photo_rpc(self) -> None:
         state = JarvisHubState(
@@ -637,11 +1357,11 @@ class JarvisHubTests(unittest.TestCase):
             return orig_async_client(*args, **kwargs)
 
         async def run_calls() -> None:
-            with patch("mcp_glasses._headers", return_value={"Authorization": "Bearer test"}), patch(
-                "mcp_glasses.httpx.AsyncClient", side_effect=fake_client
+            with patch("device_mcp.client._headers", return_value={"Authorization": "Bearer test"}), patch(
+                "device_mcp.client.httpx.AsyncClient", side_effect=fake_client
             ):
                 snap_res = await mcp_glasses.mcp.call_tool("glasses_take_photo", {"high_res": False})
-                hd_res = await mcp_glasses.mcp.call_tool("glasses_get_hd_photo", {"capture_id": "latest"})
+                hd_res = await mcp_glasses.mcp.call_tool("glasses_get_photo", {"capture_id": "latest"})
                 for result in (snap_res, hd_res):
                     # mcp 2.x call_tool returns list[ContentBlock] or CallToolResult depending on structured output
                     blocks = result.content if hasattr(result, "content") else list(result)
@@ -691,23 +1411,20 @@ class JarvisHubTests(unittest.TestCase):
             self.assertEqual(state.call_bridge_rpc.await_args.kwargs["captureId"], "latest")
             self.assertEqual(len(list(PHOTO_CACHE_DIR.glob("*.jpg"))), 1)
 
-    def test_glasses_band_and_phone_control_rpc_and_mcp_tools(self) -> None:
+    def test_only_glasses_service_is_exported(self):
         import asyncio
-        import threading
-        from unittest.mock import patch
-
-        import httpx
         import mcp_glasses
-        import mcp_phone
         import register_mcp
 
-        # Verify tool catalogs match actual MCPServer registered tools
-        glasses_registered = {t.name for t in asyncio.run(mcp_glasses.mcp.list_tools())}
-        phone_registered = {t.name for t in asyncio.run(mcp_phone.mcp.list_tools())}
-        self.assertEqual(set(register_mcp.GLASSES_TOOLS), glasses_registered)
-        self.assertEqual(set(register_mcp.PHONE_TOOLS), phone_registered)
-        self.assertFalse(any(t.startswith("codex_") for t in glasses_registered | phone_registered))
+        names = {t.name for t in asyncio.run(mcp_glasses.mcp.list_tools())}
+        self.assertEqual(set(register_mcp.glasses.tools), names)
+        self.assertEqual(names, {
+            "glasses_status", "glasses_listen_again", "glasses_ask", "glasses_end_conversation",
+            "glasses_hud_show", "glasses_hud_page", "glasses_show_image", "glasses_take_photo",
+            "glasses_get_photo", "glasses_list_captures", "glasses_record_video", "glasses_get_video",
+        })
 
+    def test_legacy_device_rpc_is_independent_of_mcp_exports(self):
         state = JarvisHubState(
             token="test-secret-token-1234567890",
             speech=FakeSpeechEngine(),
@@ -751,79 +1468,38 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertEqual(r5["captureMode"], "band_keycode_capture_photo")
                 self.assertTrue(r5.get("savedPath", "").endswith("_band_preview.jpg"))
 
-        # Test mcp_phone tool execution over MockTransport
-        def mock_phone_handler(request: httpx.Request) -> httpx.Response:
-            body = json.loads(request.content.decode("utf-8"))
-            return httpx.Response(200, json={"ok": True, "action": body["action"], "latitude": 31.2304, "longitude": 121.4737})
-
-        transport = httpx.MockTransport(mock_phone_handler)
-        orig_client = httpx.AsyncClient
-
-        def fake_client(*args, **kwargs):
-            kwargs["transport"] = transport
-            return orig_client(*args, **kwargs)
-
-        async def call_phone_tool() -> None:
-            with patch("mcp_phone._headers", return_value={"Authorization": "Bearer test"}), patch(
-                "mcp_phone.httpx.AsyncClient", side_effect=fake_client
-            ):
-                loc = await mcp_phone.mcp.call_tool("phone_location", {})
-                blocks = loc.content if hasattr(loc, "content") else list(loc)
-                self.assertIn("31.2304", blocks[0].text)
-
-        asyncio.run(call_phone_tool())
-
-    def test_video_clip_mcp(self) -> None:
+    def test_video_mcp_links_only_a_delivered_asset(self):
         import asyncio
-        import time
-        from unittest.mock import patch
-
-        import httpx
+        import tempfile
+        from unittest.mock import AsyncMock, patch
         import mcp_glasses
 
-        fake_b64_2 = base64.b64encode(_fake_sof0_jpeg(1200, 1600)).decode("ascii")
-        fake_b64_3 = base64.b64encode(_fake_sof0_jpeg(1201, 1600)).decode("ascii")
+        async def exercise(path):
+            path.write_bytes(b"mock payload")
+            rpc = AsyncMock()
+            async def call(name, **params):
+                result = await mcp_glasses.mcp.call_tool(name, params)
+                return result.content if hasattr(result, "content") else list(result)
+            with patch("device_mcp.glasses.camera.post_json", rpc):
+                rpc.return_value = {"ok": True, "delivered": False, "recording": "started"}
+                blocks = await call("glasses_record_video", action="start")
+                self.assertEqual(len(blocks), 1)
+                self.assertEqual(rpc.await_args.args[1]["action"], "start")
+                rpc.return_value = {"ok": True, "videoPath": str(path), "delivered": True}
+                for name, params in (("glasses_record_video", {"action": "timed", "duration_sec": 4}),
+                                     ("glasses_record_video", {"action": "stop"}),
+                                     ("glasses_get_video", {"capture_id": "v"})):
+                    text, file = await call(name, **params)
+                    self.assertTrue(json.loads(text.text)["delivered"])
+                    self.assertEqual(file.type, "resource_link")
+                    self.assertEqual(str(file.uri), path.as_uri())
+                rpc.reset_mock()
+                await call("glasses_get_video", capture_id="")
+                await call("glasses_record_video", duration_sec=0)
+                rpc.assert_not_awaited()
 
-        def mock_clip_handler(request: httpx.Request) -> httpx.Response:
-            body = json.loads(request.content.decode("utf-8"))
-            self.assertEqual(body["action"], "video_clip")
-            return httpx.Response(
-                200,
-                json={
-                    "ok": True,
-                    "captureId": "clip-77",
-                    "captureMode": "agentic_video_keyframes",
-                    "frameCount": 2,
-                    "jpegBase64": fake_b64_2,
-                    "frames": [
-                        {"index": 0, "timeMs": 320, "width": 1200, "height": 1600, "jpegBase64": fake_b64_2},
-                        {"index": 1, "timeMs": 3600, "width": 1200, "height": 1600, "jpegBase64": fake_b64_3},
-                    ],
-                },
-            )
-
-        transport = httpx.MockTransport(mock_clip_handler)
-        orig_client = httpx.AsyncClient
-
-        def fake_client(*args, **kwargs):
-            kwargs["transport"] = transport
-            return orig_client(*args, **kwargs)
-
-        async def call_clip_tool() -> None:
-            with patch("mcp_glasses._headers", return_value={"Authorization": "Bearer test"}), patch(
-                "mcp_glasses.httpx.AsyncClient", side_effect=fake_client
-            ):
-                res = await mcp_glasses.mcp.call_tool("glasses_capture_video_clip", {"duration_sec": 4, "extract_frames": 2})
-                blocks = res.content if hasattr(res, "content") else list(res)
-                self.assertEqual(len(blocks), 3)
-                self.assertEqual(blocks[0].type, "text")
-                self.assertNotIn("jpegBase64", blocks[0].text)
-                self.assertEqual(blocks[1].type, "image")
-                self.assertEqual(blocks[2].type, "image")
-                self.assertEqual(blocks[1].data, fake_b64_2)
-                self.assertEqual(blocks[2].data, fake_b64_3)
-
-        asyncio.run(call_clip_tool())
+        with tempfile.TemporaryDirectory() as td:
+            asyncio.run(exercise(Path(td) / "clip.mp4"))
 
     def test_dual_engine_voice_switching_mastering_and_prosody(self) -> None:
         import tempfile
@@ -1556,7 +2232,7 @@ class JarvisHubTests(unittest.TestCase):
                     deck_text = "\n".join(f"第{i}条：光波导镜片多页自动排版与语音同步翻页的验证文本。" for i in range(1, 10))
                     pages, _ = paginate_for_hud(deck_text)
                     async def present():
-                        await state.present_hud_document(deck_text, render=False)
+                        await state.present_hud_document(deck_text, turn_id="hud-local", render=False)
                     client.portal.call(present)
                     for _ in range(200):
                         if len(state.hud_pages) == len(pages):
@@ -1822,6 +2498,8 @@ class JarvisHubTests(unittest.TestCase):
             image = Path(td) / "a.jpg"
             conn = RecordingConn()
             self.assertEqual(asyncio.run(ask(conn, local_audio_path=str(audio), local_image_paths=[str(image)])), "好的。")
+            self.assertEqual([p for m, p in conn.calls if m == "thread/resume"],
+                             [{"threadId": "thread-jarvis-master-01", "excludeTurns": True}])
             self.assertEqual(
                 [params for method, params in conn.calls if method == "turn/start"][0]["input"],
                 [
@@ -1830,6 +2508,19 @@ class JarvisHubTests(unittest.TestCase):
                     {"type": "localAudio", "path": str(audio)},
                 ],
             )
+            class LegacyConn(RecordingConn):
+                async def call(self, method, params, timeout=None):
+                    if method == "thread/resume" and "excludeTurns" in params:
+                        from codex_hub import CodexRpcError
+                        self.calls.append((method, params))
+                        raise CodexRpcError(-32602, "unknown parameter")
+                    return await super().call(method, params, timeout)
+
+            legacy = LegacyConn()
+            asyncio.run(ask(legacy))
+            self.assertEqual([m for m, _ in legacy.calls], ["thread/resume", "thread/resume", "turn/start"])
+            self.assertNotIn("excludeTurns", legacy.calls[1][1])
+
             plain = RecordingConn()
             asyncio.run(ask(plain))
             self.assertEqual([i["type"] for i in [params for method, params in plain.calls if method == "turn/start"][0]["input"]], ["text"])
@@ -1984,6 +2675,7 @@ class JarvisHubTests(unittest.TestCase):
                 local_image_path=None,
                 local_image_paths=None,
                 local_audio_path=None,
+                on_accepted=None,
                 on_delta=None,
                 on_activity=None,
             ) -> str:

@@ -29,9 +29,16 @@
 
 按场景 03，在回答仍有分句到达时手动翻回前页。核对声音立即停止、所选页面保持、后续分句与追问提示不抢占页面、完整回答仍留档。翻页不应触发继续播报按钮或代替用户取消任务。区别于[说话打断](03-voice-wake-and-audio.md)，翻页本身没有新的语音输入。
 
+### 文稿与翻页的已知差距
+
+[镜片工具](../../server/jarvis/device_mcp/glasses/display.py)通过 [Mac 桥接](../../server/jarvis/jarvisd.py)的 `/internal/glasses/hud` 控制显示。以下分支有自动化覆盖，镜片与声音仍需实测。
+
+- **新文稿。** `pageAction = "show"` 使用新文字。只有游标操作、非空目标和手机现有文稿标识匹配且有分页时，[手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)才使用本地页。用两份首行不同的文稿检查切换及迟到的刷新。
+- **翻页。** 工具使用 `manual = false`，不触发手动阅读的停播操作。关闭文稿后再翻页或无页可翻时返回 `NO_HUD_CONTENT`，不会重建上次回答。佩戴者手动翻页仍立即停止播报和自动跟页。核对手动阅读期间拒绝抢占、下次唤醒恢复，以及实际显示内容和请求回执的区别。
+
 ## 2. Display 内置工具与图片显示
 
-[Assistant.callDisplayTool](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 调用设备侧工具。下列是设备方法名。Mac 端可调用的工具以[桥接手册](07-jarvisd-bridge-and-mcp-api.md)列出的注册项为准。
+[Assistant.callDisplayTool](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 调用设备侧工具。下列是设备方法名。向 Codex 暴露的范围见 [MCP 工具契约](../MCP.md)，设备方法与对外工具分别核对。
 
 | 方法 | 设备侧用途 |
 | --- | --- |
@@ -41,9 +48,17 @@
 
 [DisplayCards.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/phone/DisplayCards.kt) 有天气、日历等专用卡片。`openUrl` 能请求打开网页。两者都不能证明任意一张 Codex 回答中的图片已正确显示。验收须在镜片上核对目标图片和关联文字，手机预览、环境字幕与网页启动回执均不足以通过。
 
+[场景 15](../SPEC.md#设备与连接)走 `glasses_show_image`，要求 Mac 上可读的 PNG 或 JPEG 绝对路径，输入上限 8 MiB。手机通过 [LensImage](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/LensImage.kt) 打开眼镜卡片，[DatLayout](../../app/src/main/kotlin/com/parallelarc/jarvis/dat/DatLayout.kt) 等比适配图片。`submitted = true` 表示工具包已接受请求，`displayed = null` 表示没有像素显示证明。手动阅读、显示关闭、设备不支持和图片占用时均应核对反馈。
+
+[首次配置](../../app/src/main/kotlin/com/parallelarc/jarvis/dat/Toolkit.kt)需要佩戴者在手机上确认时，镜片显示操作提示。确认窗口为 120 秒。已配置的设备可复用现有设置，缺少显示组件时才向 Meta 获取。手机打开图片的总预算为 360 秒，覆盖确认、安装与显示会话启动。外层桥接和 HTTP 等待时间逐级留出余量。拒绝、超时和取消都要退出设置中状态。收到提交回执后单独等待返回文字或自动关闭，不能再给同一请求发第二份结果。
+
+`glasses_status` 的 `runtime.imageSetup` 表示手机当前设置页状态。`unknown` 表示没有正在显示的结果，不能据此判断是否装过组件。复测使用可辨认的测试图，分别核对首次确认、拒绝后重试、已配置直达和返回原文字页。
+
+验收时用带可辨标记的截图或图表，检查镜片内容、缩放、「返回文字」、退出与超时后的文稿。再验证新唤醒、翻页或摘下时旧卡片不抢屏。
+
 ## 3. 虚拟手环（`VirtualBand` · `svc52822`）
 
-[VirtualBand.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/VirtualBand.kt) 在手机上实现手环通信与手势注入，手环租约由 [DeviceLease.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/DeviceLease.kt) 应答。虚拟手环复用设备手环接口，供 Codex 控制眼镜和[手机调试](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/BandPart.kt)。日常使用不依赖实体手环。
+[VirtualBand.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/VirtualBand.kt) 在手机上实现手环通信与手势注入，手环租约由 [DeviceLease.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/DeviceLease.kt) 应答。虚拟手环复用设备手环接口，用于内部控制和[手机调试](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/BandPart.kt)。手势注入不列入日常 MCP 工具。日常使用不依赖实体手环。
 
 ### 3.1 子流 1 的建立顺序与约束
 

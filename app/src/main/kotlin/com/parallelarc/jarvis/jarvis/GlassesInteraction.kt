@@ -18,8 +18,25 @@ internal class GlassesPresentation {
     @Synchronized
     fun allows(turnId: String): Boolean = turnId.isNotBlank() && turnId !in stopped
 
+    fun canEndConversation(eventTurn: String, activeTurn: String, phase: JarvisPhase): Boolean =
+        targetsCurrent(eventTurn, activeTurn) && allows(eventTurn) &&
+            (phase == JarvisPhase.THINKING || phase == JarvisPhase.SPEAKING)
+
     fun targetsCurrent(eventTurn: String, activeTurn: String): Boolean =
         eventTurn.isNotBlank() && eventTurn == activeTurn
+}
+
+/** A structured question names exactly one recording. Never reuse it for a later wake. */
+internal data class VoiceFollowUp(val afterTurn: String, val replyTurnId: String) {
+    fun recordingId(newId: () -> String): String? = when {
+        replyTurnId.isEmpty() -> newId()
+        replyTurnId != afterTurn && QUESTION_REPLY.matches(replyTurnId) -> replyTurnId
+        else -> null
+    }
+
+    private companion object {
+        val QUESTION_REPLY = Regex("qa_[0-9a-f]{32}")
+    }
 }
 
 /** Codex can request thinking time independently of the normal hands-free window. */

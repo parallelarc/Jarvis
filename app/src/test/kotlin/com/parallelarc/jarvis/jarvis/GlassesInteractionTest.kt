@@ -35,6 +35,33 @@ class GlassesInteractionTest {
     }
 
     @Test
+    fun questionRecordingHasItsOwnIdAndCannotBecomeAnUnrelatedTurn() {
+        val id = "qa_" + "b".repeat(32)
+        assertEquals(id, VoiceFollowUp("original", id).recordingId { error("expected assigned id") })
+        assertEquals("ordinary", VoiceFollowUp("original", "").recordingId { "ordinary" })
+        for (invalid in listOf("previous", "qa_short", "qa_" + "x".repeat(32))) {
+            assertEquals(null, VoiceFollowUp("original", invalid).recordingId { "ordinary" })
+        }
+        assertEquals(null, VoiceFollowUp(id, id).recordingId { "ordinary" })
+    }
+
+    @Test
+    fun endingAnExchangeBlocksLatePlaybackAndOnlyTheNextWakeMayStartAgain() {
+        val output = GlassesPresentation()
+        assertFalse(output.canEndConversation("", "", JarvisPhase.THINKING))
+        assertFalse(output.canEndConversation("old", "new", JarvisPhase.SPEAKING))
+        for (phase in listOf(JarvisPhase.STARTING, JarvisPhase.RECORDING, JarvisPhase.IDLE)) {
+            assertFalse(output.canEndConversation("voice", "voice", phase))
+        }
+        assertTrue(output.canEndConversation("voice", "voice", JarvisPhase.THINKING))
+        assertTrue(output.canEndConversation("voice", "voice", JarvisPhase.SPEAKING))
+        output.stop("voice")
+        assertFalse(output.allows("voice"))
+        assertFalse(output.canEndConversation("voice", "voice", JarvisPhase.SPEAKING))
+        assertTrue(output.allows("next"))
+    }
+
+    @Test
     fun notificationReplyRequiresOneExactKey() {
         val keys = listOf("chat-1", "chat-10")
         assertEquals("chat-1", exactReplyTarget("chat-1", keys) { it })

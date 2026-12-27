@@ -19,6 +19,60 @@ import org.junit.Test
 
 class JarvisBridgeTest {
     @Test
+    fun videoHistoryDoesNotImplyMissingFilesCanPlay() {
+        val labels = videoHistoryLabels(org.json.JSONArray().put(org.json.JSONObject()
+            .put("takenAt", 1700000000000L).put("durationMs", 5200).put("exists", false)))
+        assertTrue(labels.single().endsWith("5 秒 · 文件不可用"))
+        assertTrue(videoHistoryLabels(null).isEmpty())
+    }
+
+    @Test
+    fun assetChunksPreserveOrderLengthAndWholeFile() = runBlocking {
+        val bytes = ByteArray(ASSET_CHUNK_BYTES * 2 + 7) { (it % 251).toByte() }
+        val output = java.io.ByteArrayOutputStream()
+        val receipt = streamAsset(bytes.inputStream(), org.json.JSONObject()) { offset, data ->
+            assertEquals(output.size().toLong(), offset)
+            output.write(java.util.Base64.getDecoder().decode(data))
+        }
+        assertArrayEquals(bytes, output.toByteArray())
+        assertEquals(bytes.size.toLong(), receipt.getLong("bytes"))
+        assertEquals(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) }, receipt.getString("sha256"))
+    }
+
+    @Test
+    fun capturesAreFilteredBeforePagingAndTiesAreStable() {
+        fun item(id: String, type: String, time: Long) = org.json.JSONObject()
+            .put("captureId", id).put("type", type).put("takenAt", time)
+        val items = listOf(item("end", "VIDEO", 200), item("b", "VIDEO", 100),
+            item("a", "VIDEO", 100), item("photo", "PHOTO", 150), item("unknown", "VIDEO", 0))
+        val query = org.json.JSONObject().put("mediaType", "video").put("fromMs", 100).put("untilMs", 200)
+        assertEquals(listOf("a", "b"), filterCaptures(items, query).map { it.getString("captureId") })
+        assertEquals(5, filterCaptures(items, org.json.JSONObject()).size)
+    }
+
+    @Test
+    fun newDocumentNeverUsesPreviousLocalPages() {
+        assertFalse(useLocalPage("show", "", "old", 3))
+        assertFalse(useLocalPage("show", "old", "old", 3))
+        assertFalse(useLocalPage("next", "stale", "now", 3))
+        assertTrue(useLocalPage("next", "now", "now", 3))
+    }
+
+    @Test
+    fun speechTimestampsExcludeLeadingAndTrailingSilence() {
+        val detector = PhoneAudioTurnRecorder()
+        val quiet = ByteArray(640)
+        val speech = ByteArray(640) { 32 }
+        repeat(5) { detector.onPcm16(quiet, 100L) }
+        assertNull(detector.firstVoiceMs)
+        repeat(15) { detector.onPcm16(speech, 200L) }
+        repeat(10) { detector.onPcm16(quiet, 500L) }
+        assertEquals(100L, detector.firstVoiceMs)
+        assertEquals(400L, detector.lastVoiceMs)
+    }
+
+    @Test
     fun rejectInvalidServiceAddressesBeforeConnecting() {
         for (url in listOf("bad host", "localhost:99999", "host:0", "http://user@host", "host?token=example", "ftp://host")) {
             assertFalse(url, JarvisConfig(serverUrl = url, token = "example").configured)

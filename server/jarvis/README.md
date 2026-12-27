@@ -20,14 +20,14 @@
 | `server/jarvis/jarvis.sh restart` | 先停止再启动，会中断连接并重新注册工具。 |
 | `server/jarvis/jarvis.sh logs` | 跟踪本机服务日志。对外提供排查信息前先脱敏。 |
 
-启动和重启只更新 `jarvis_glasses` 和 `jarvis_phone`。从旧环境升级时核对本机是否残留指向本仓库已移除脚本的 `codex_orchestrator` 配置。注册脚本不会自动删除其他配置。工具注册与 Codex 的实际确认流程见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#5-交互缺口与验证)。
+启动和重启会更新 [`jarvis_glasses`](../../docs/MCP.md)。注册脚本检查旧 `jarvis_phone` 的启动参数，仅当路径明确指向本仓库旧入口时才将其停用。其他位置的旧注册和旧调度服务需另行核对。迁移条件见[注册手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#4-现有-mcp-注册清单)。
 
-原始语音、转写、回答和按需取回的图像保存在仓库外的应用支持目录。录音不按条数轮换，需要留意可用空间。后台转写需要离线识别模型，解码使用 `ffmpeg`，未安装时尝试系统 `afconvert`。转写失败时原始语音仍可用于主对话。
+原始语音、开口时的上下文、转写、回答和按需取回的媒体保存在仓库外的应用支持目录。`assets` 保存完整视频和可用的 HEIC 原件。若服务环境能找到 `ffprobe`，视频回执还会给出流检查结果与音轨数。详见[媒体交付](../../docs/sdk/04-camera-and-media-pipeline.md#22-短视频)。录音不按条数轮换，需要留意可用空间。后台转写需要离线识别模型，解码使用 `ffmpeg`，未安装时尝试系统 `afconvert`。转写失败时原始语音仍可用于主对话。
 
 ## 验证与重新加载
 
 1. 按[开发指南](../../CONTRIBUTING.md)运行 Mac 测试。独立测试进程不会更新常驻进程。
-2. 修改 `server/jarvis/*.py` 后，要使常驻服务加载新代码，必须执行 `server/jarvis/jarvis.sh restart`。重启前查看状态与当前轮次，避免打断正在进行的对话。
+2. 修改 Mac 服务或[设备工具包](device_mcp/)后，要使常驻服务加载新代码，必须执行 `server/jarvis/jarvis.sh restart`。重启前查看状态与当前轮次，避免打断正在进行的对话。
 3. 比对重启前后的进程号。等待启动完成，再检查健康接口的 `ok` 和 `phase`。脚本退出并不保证服务已经就绪。
 
 ```sh

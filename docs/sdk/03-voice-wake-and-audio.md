@@ -60,6 +60,8 @@ sequenceDiagram
 - 手机优先把整段语音编码为 AAC-LC（M4A），编码不可用时用 WAV。只提交一个 `mic.audio` 文件，桥接连接不可用时通过 `POST /api/v1/chat/audio` 补交。沿用原 `turnId`，处理拒绝、取消和超时时只结束对应轮次。
 - [Mac 服务](../../server/jarvis/jarvisd.py) 将录音作为 `localAudio` 交给 [Codex 主对话](../../server/jarvis/codex_hub.py)。[留档与异步转写](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)独立进行，历史先显示占位文字，成功后按录音名更新。
 
+**采集时间与页面。** `durationMs` 是整段录音时长。`PhoneAudioTurnRecorder` 按超过静音阈值的首尾帧估算人声起止时间，以第一帧的手机时钟和样本偏移换算。插话计入起始缓冲。人声判断受噪声与采集延迟影响。页面与播报状态在唤醒、开启追问或插话切换时记录，早于收音提示。特别验证等待追问期间发生翻页、打断或延迟补交的情况。字段与验证见[语音上下文](07-jarvisd-bridge-and-mcp-api.md#语音上下文)。
+
 ### 合成、播放与翻页
 
 - `tts.start(mode = "phone")` 开始播报，`tts.clause` 携带文本与原文偏移，`tts.end` 表示服务端已发完。[PhoneNeuralTts.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/PhoneNeuralTts.kt) 中的 `PhoneClauseSpeaker` 按顺序播放，允许下一句合成与当前句播放重叠。
@@ -70,6 +72,7 @@ sequenceDiagram
 - 设置中的「试听」由用户主动触发，复用回答的合成和眼镜播放路径，不开启插话监听。日常问答仍按插话开关处理。试听完整不代表同时收音时也能听到全句。
 - `bindGlasses` 要求眼镜可用、匹配 A2DP 设备且首选设备设置成功，监听路由变化并在丢失目标时暂停和清空缓冲。根据播放头和文本偏移估计[镜片页码](05-display-hud-and-virtual-band.md)。流式播放由应用预缓冲，短句无需等到硬件缓冲区写满。
 - 日常与兼容路径都由 `awaitStreamingTrackDrain` 在播放中读取进度。正常播完后为蓝牙传输留出余量，再调用 `stop()` 并释放播放器。提前停止会重置播放头，随后清空缓冲可能丢弃尚未播放的音频。等待上限按剩余时长加启动余量计算。用户插话、翻页或眼镜断开时仍立即停止。
+- 分段测量提问等待时，用相同问题分别记录普通回答和工具询问的 `lastPlayback.timing`。手机以约 20 毫秒间隔取样至播放头首次前进。上传确认包含网络往返和服务端接收处理，播放头前进后还有蓝牙与眼镜侧延迟。不要把两端时间戳相减或把叠加的区间重复求和。
 - [`tts.done` 回执](07-jarvisd-bridge-and-mcp-api.md)报告手机观测到的播放进度。日常路径发生合成失败、写入失败或播放超时时，手机提示播报异常，跳过本轮自动续听。
 
 [现有测试](../../app/src/test/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridgeTest.kt)中 `clauseSpeakerSkipsFailedClauseAndStillFinishes` 覆盖了跳过失败句后仍然结束的行为。验收还须核对普通句是否漏读、[手动翻页](05-display-hud-and-virtual-band.md#手动阅读)是否立即停止播报、眼镜断开后是否发生手机外放或重连续播。优先选择 A2DP 无法单独保证输出设备。
@@ -83,7 +86,9 @@ sequenceDiagram
 | 播报中 | 开启插话时，`startBargeInMonitor` 从眼镜连续采集。`promoteLocalBarge` 停止旧播报，保留最近 14 帧并沿用同一麦克风流。能量检测不能识别说话人。实测时核对回声、旁人声音和插话首字。 |
 | 播报后 | 开启 `continuousFollowUp` 后，`scheduleContinuousFollowUp` 会检查能否重开麦。普通追问无声等待 8 秒，Codex 通过 `glasses_listen_again` 请求的续听等待 16 秒。具体数值为实现参数。 |
 
-插话按完整语音提交，附带插话标记和可用的上一轮播放位置。核对旧播报何时停止、新输入是否完整，以及 Codex 选择沉默时能否继续收听。普通续听不承担结构化权限询问。
+插话按完整语音提交，附带插话标记和可用的上一轮播放位置。核对旧播报何时停止、新输入是否完整，以及 Codex 选择沉默时能否继续收听。[等待具体问题的回答](07-jarvisd-bridge-and-mcp-api.md#codex-询问与执行)沿用较长的追问窗口，并用指定的录音标识传回原声。续听与回话都不能替代授权。Codex 可[结束本次交谈](07-jarvisd-bridge-and-mcp-api.md#结束本次眼镜交谈)，只取消这一次的播报和后续开麦。
+
+若用户在电脑任务执行中追加要求，还要检查[主对话何时收到输入](07-jarvisd-bridge-and-mcp-api.md#长任务期间的输入)。麦克风录到声音、旧播报被打断和 Codex 已收到补充要求是三个独立结果。
 
 ## 4. 旧桥兼容路径
 

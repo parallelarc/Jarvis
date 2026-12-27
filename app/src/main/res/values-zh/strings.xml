@@ -1226,6 +1226,10 @@
     <string name="toolkit_allow">设置</string>
     <string name="toolkit_deny">以后再说</string>
     <string name="toolkit_ready">眼镜已准备好</string>
+    <string name="toolkit_login_required">请在 Jarvis 的「我的 → 眼镜 → Meta 账户」检查登录状态，登录后重新请求显示图片。</string>
+    <string name="toolkit_check_network">无法连接 Meta。请检查手机网络后重试。</string>
+    <string name="toolkit_unavailable">Meta 未向当前账户和眼镜提供所需的显示组件。</string>
+    <string name="toolkit_retry">请确认眼镜已连接并保持佩戴，然后重试。</string>
     <string name="toolkit_failed">设置已停止</string>
     <string name="toolkit_close">关闭</string>
     <string name="toolkit_step_key">正在检查眼镜</string>

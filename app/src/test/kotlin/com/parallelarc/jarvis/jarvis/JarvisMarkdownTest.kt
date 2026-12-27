@@ -60,6 +60,17 @@ class JarvisMarkdownTest {
     }
 
     @Test
+    fun eachGlassesActionHasADistinctChineseHistoryLabel() {
+        val labels = listOf(
+            "status", "listen_again", "ask", "end_conversation", "hud_show", "hud_page",
+            "show_image", "take_photo", "get_photo", "list_captures", "record_video", "get_video",
+        ).map { humanizeToolName("glasses_$it") }
+        assertEquals(12, labels.distinct().size)
+        assertTrue(labels.all { label -> label.any { it in '一'..'鿿' } })
+        assertEquals("录制短视频关键帧", humanizeToolName("glasses_capture_video_clip"))
+    }
+
+    @Test
     fun humanizesMcpToolIdentifiersCleanly() {
         assertEquals("拍摄第一视角照片", humanizeToolName("glasses_take_photo"))
         assertEquals("查看电脑 Codex 会话", humanizeToolName("codex_list_sessions"))
