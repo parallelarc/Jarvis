@@ -10,6 +10,11 @@ import com.parallelarc.jarvis.core.assistant.Assistant
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.PrompterPhase
 import com.parallelarc.jarvis.core.connection.Teleprompter
+import com.parallelarc.jarvis.core.media.Screencast
+import com.parallelarc.jarvis.core.media.GlassesConfig
+import com.parallelarc.jarvis.core.media.SCREENCAST_FLAG
+import com.parallelarc.jarvis.core.media.LiveStream
+import com.parallelarc.jarvis.core.media.MediaImport
 import com.parallelarc.jarvis.core.protocol.Wire
 import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.core.settings.GlassesSettings
@@ -43,6 +48,10 @@ class WebProbeReceiver : BroadcastReceiver() {
     @Inject lateinit var login: MetaLogin
     @Inject lateinit var lens: LensImage
     @Inject lateinit var prompter: Teleprompter
+    @Inject lateinit var screen: Screencast
+    @Inject lateinit var config: GlassesConfig
+    @Inject lateinit var live: LiveStream
+    @Inject lateinit var imports: MediaImport
 
     override fun onReceive(context: Context, intent: Intent) {
         val result = goAsync()
@@ -53,7 +62,7 @@ class WebProbeReceiver : BroadcastReceiver() {
                     intent.getStringExtra("op") == "status" -> status(prefs)
                     !gate.tryLock() -> "busy"
                     else -> try {
-                        withTimeoutOrNull(8_500) { runProbe(prefs, intent) } ?: "timed out"
+                        withTimeoutOrNull(8_500) { runProbe(context.applicationContext, prefs, intent) } ?: "timed out"
                     } finally {
                         gate.unlock()
                     }
@@ -86,8 +95,10 @@ class WebProbeReceiver : BroadcastReceiver() {
             g.device?.camera !in setOf("CAPTURE_VIDEO_STARTED", "CAPTURE_PREVIEW_STARTED", "CAPTURE_READY_PREVIEW_ON")
     }
 
-    private suspend fun runProbe(prefs: SharedPreferences, intent: Intent): String {
+    private suspend fun runProbe(context: Context, prefs: SharedPreferences, intent: Intent): String {
         val op = intent.getStringExtra("op")
+        if (op == "mirror-stop") return LensFeed.stop()
+        if (op == "mirror-state") return LensFeed.status() + " addedWifi=" + glasses.onAddedWifi
         if (!idle()) return "busy or offline"
         val s = settings.state.value
         if (s.readAt == null || s.unserved || s.reading || LIST in s.pending || DEV in s.pending) return "wait for settings"
@@ -123,6 +134,17 @@ class WebProbeReceiver : BroadcastReceiver() {
         }
         if (glasses.state.value.device?.mount != "DON") return "not worn"
         return when (op) {
+            "mirror-separate" -> {
+                val cfg = config.state.value
+                if (!intent.getBooleanExtra("allowPause", false)) return "pause not authorized"
+                if (cfg.busy != null || SCREENCAST_FLAG !in cfg.params || cfg.values[SCREENCAST_FLAG] != true) {
+                    return "not enabled"
+                }
+                if (glasses.onWifi || live.running.value || imports.importing.value) return "media busy"
+                LensFeed.separate(screen)
+            }
+            "mirror", "mirror-wifi" -> LensFeed.start(glasses, screen, bridge, lens,
+                live, imports, context.takeIf { op == "mirror-wifi" })
             "url" -> {
                 val response = assistant.callDisplayTool("openUrl", JSONObject().put("url", url), timeoutMs = 3_000L)
                 when {
