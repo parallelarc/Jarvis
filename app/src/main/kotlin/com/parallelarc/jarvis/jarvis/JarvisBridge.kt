@@ -47,6 +47,8 @@ import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.core.settings.GlassesSettings
 import com.parallelarc.jarvis.gallery.AutoImport
 import com.parallelarc.jarvis.gallery.ImportChoice
+import com.parallelarc.jarvis.connection.InternetProbe
+import com.parallelarc.jarvis.connection.InteractionPower
 import com.parallelarc.jarvis.log.EventLog
 import com.parallelarc.jarvis.outside.ROBUSTA
 import com.parallelarc.jarvis.pairs.pairPrefs
@@ -259,6 +261,8 @@ class JarvisBridge @Inject constructor(
     private val phoneLine: PhoneLine,
     private val phonePosition: PhonePosition,
     private val eventLog: EventLog,
+    private val interactionPower: InteractionPower,
+    private val internetProbes: Set<@JvmSuppressWildcards InternetProbe>,
 ) {
     private val prefs = context.getSharedPreferences("jarvis_bridge_v2", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -328,6 +332,8 @@ class JarvisBridge @Inject constructor(
 
     @Volatile private var loopJob: Job? = null
     @Volatile private var socket: WebSocket? = null
+    @Volatile private var connectedBase: String? = null
+    @Volatile private var networkHints: BridgeSignals? = null
     @Volatile private var micJob: Job? = null
     @Volatile private var closingMicJob: Job? = null
     @Volatile private var autoEndpointFiredTurnId: String = ""
@@ -409,21 +415,14 @@ class JarvisBridge @Inject constructor(
         )
     }
 
+    private fun routes(cfg: JarvisConfig) = bridgeRoutes(
+        cfg, prefs.getString("last_tailscale_url", null), prefs.getString("last_lan_url", null), ::onLocalWifi,
+    )
+
     private fun candidateHttpBases(): List<String> {
-        val cfg = _config.value
-        val hasToken = cfg.token.isNotBlank()
-        return buildList {
-            if (cfg.serverUrl.isNotBlank()) runCatching { normalizeHttpBaseUrl(cfg.serverUrl) }.getOrNull()?.let(::add)
-            if (hasToken) add("http://127.0.0.1:18768")
-            prefs.getString("last_tailscale_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                runCatching { normalizeHttpBaseUrl(it) }.getOrNull()?.let(::add)
-            }
-            if (hasToken) {
-                prefs.getString("last_lan_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                    runCatching { normalizeHttpBaseUrl(it) }.getOrNull()?.let(::add)
-                }
-            }
-        }.distinct()
+        val known = routes(_config.value)
+        val live = connectedBase
+        return if (live != null && live in known) listOf(live) + (known - live) else known
     }
 
     /** Keep the last successful conversation view readable when the Mac or Codex is unavailable. */
@@ -975,6 +974,7 @@ class JarvisBridge @Inject constructor(
         loopJob?.cancel()
         socket?.cancel()
         socket = null
+        connectedBase = null
         val cfg = _config.value
         if (!cfg.enabled || !cfg.configured) {
             _state.update { it.copy(connected = false, phase = JarvisPhase.IDLE) }
@@ -1082,117 +1082,145 @@ class JarvisBridge @Inject constructor(
         "v" + java.util.UUID.randomUUID().toString().replace("-", "")
 
     private suspend fun maintainWebSocket() {
+        val hints = BridgeSignals(context)
+        val owner = kotlinx.coroutines.currentCoroutineContext()[Job]!!
+        synchronized(this) {
+            if (!owner.isActive) return
+            networkHints = hints
+        }
+        hints.start()
+        try {
+            reconnectLoop(hints)
+        } finally {
+            hints.close()
+            synchronized(this) { if (networkHints === hints) networkHints = null }
+        }
+    }
+
+    private suspend fun reconnectLoop(linkSignals: BridgeSignals) {
         var backoffMs = 1_000L
         var candidateIndex = 0
-        while (scope.isActive) {
+        val owner = kotlinx.coroutines.currentCoroutineContext()[Job]!!
+        while (owner.isActive) {
             val cfg = _config.value
-            if (!cfg.enabled || !cfg.configured) {
-                _state.update { it.copy(connected = false) }
-                return
+            if (!cfg.enabled) return
+            val candidates = routes(cfg)
+            if (candidates.isEmpty()) return
+            val base = candidates[candidateIndex % candidates.size]
+            val path = when {
+                isTailscaleServerUrl(base) -> "tailnet"
+                base.startsWith("http://127.0.0.1:") -> "loopback"
+                else -> "configured"
             }
-            val onWifi = hasLocalWifiIpv4()
-            val primary = cfg.serverUrl.trim()
-            val hasToken = cfg.token.isNotBlank()
-            val candidates = buildList {
-                add(primary)
-                prefs.getString("last_tailscale_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-                if (onWifi && hasToken) {
-                    prefs.getString("last_lan_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-                }
-                if (hasToken && (onWifi || !isTailscaleServerUrl(primary))) {
-                    add("http://127.0.0.1:18768")
-                }
-            }.distinct()
-            val chosenBase = candidates[candidateIndex % candidates.size]
-            if (!isValidJarvisServerUrl(chosenBase)) {
-                candidateIndex++
-                continue
-            }
+            val hello = kotlinx.coroutines.CompletableDeferred<Boolean>()
             val closed = kotlinx.coroutines.CompletableDeferred<Unit>()
-            var opened = false
-            val wsUrl = runCatching { normalizeBridgeWsUrl(chosenBase) }.getOrElse {
-                candidateIndex++
-                if (candidateIndex >= candidates.size) {
-                    _state.update { s -> s.copy(connected = false, lastError = "地址格式无效") }
-                    return
-                }
-                continue
-            }
-            val req = Request.Builder()
-                .url(wsUrl)
-                .applyJarvisClientAuth(cfg.token)
-                .build()
-            val owner = kotlinx.coroutines.currentCoroutineContext()[Job]!!
+            val health = BridgeHealth()
+            val req = Request.Builder().url(normalizeBridgeWsUrl(base)).applyJarvisClientAuth(cfg.token).build()
             val ws = http.newWebSocket(req, object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (!owner.isActive) {
-                        webSocket.cancel()
-                        return
-                    }
-                    opened = true
-                    socket = webSocket
-                    backoffMs = 1_000L
-                    _state.update { it.copy(connected = true, lastError = "") }
-                    pushDeviceState(webSocket)
-                    flushOutbox(webSocket)
-                    refreshHistory()
-                }
-
+                // Only a welcome from jarvisd authorizes flushing pending voice turns.
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (owner.isActive && socket === webSocket) runCatching { handleServerJson(webSocket, JSONObject(text)) }
+                    if (!owner.isActive || closed.isCompleted) return
+                    val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
+                    if (socket !== webSocket) {
+                        if (msg.optString("type") != "bridge.welcome") return
+                        synchronized(this@JarvisBridge) {
+                            if (!owner.isActive || closed.isCompleted || hello.isCompleted) return
+                            socket = webSocket
+                            connectedBase = base
+                            hello.complete(true)
+                            internetProbes.forEach { it.online(webSocket, msg.optBoolean("lensPortal")) }
+                            _state.update { it.copy(connected = true, lastError = "") }
+                        }
+                        eventLog.add("Bridge: ready via $path")
+                        pushDeviceState(webSocket)
+                        flushOutbox(webSocket)
+                        refreshHistory()
+                    }
+                    health.received()
+                    if (socket === webSocket) runCatching { handleServerJson(webSocket, msg) }
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    speakerQueue?.trySend(decodeTtsWireFrame(bytes.toByteArray()))
+                    if (owner.isActive && socket === webSocket) {
+                        health.received()
+                        speakerQueue?.trySend(decodeTtsWireFrame(bytes.toByteArray()))
+                    }
+                }
+
+                private fun finish() {
+                    hello.complete(false)
+                    if (closed.complete(Unit) && owner.isActive && socket != null) linkSignals.notifyChange()
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     webSocket.close(code, null)
-                    closed.complete(Unit)
+                    finish()
                 }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    closed.complete(Unit)
-                }
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finish()
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    val err = if (response?.code == 401 || response?.code == 403) "Token 校验失败" else ""
-                    if (err.isNotEmpty()) _state.update { it.copy(lastError = err) }
-                    closed.complete(Unit)
+                    if (owner.isActive && !closed.isCompleted && (response?.code == 401 || response?.code == 403)) {
+                        _state.update { it.copy(lastError = "Token 校验失败") }
+                    }
+                    finish()
                 }
             })
+            var opened = false
             try {
-                closed.await()
-            } finally {
-                if (socket === ws) {
-                    lensImage.dismiss()
-                    socket = null
-                    if (_state.value.phase == JarvisPhase.SPEAKING) stopPresentation(_state.value.turnId, notify = false)
+                withTimeoutOrNull(9_000L) { hello.await() }
+                synchronized(this) {
+                    opened = socket === ws
+                    if (!opened) closed.complete(Unit)
                 }
+                while (opened && !closed.isCompleted && owner.isActive) {
+                    val changed = linkSignals.await(health.delayMs())
+                    if (closed.isCompleted) break
+                    val active = _state.value.active || interactionPower.lease.active()
+                    when (health.check(changed, active, ws.queueSize() > 0L)) {
+                        BridgeHealth.Action.WAIT -> Unit
+                        BridgeHealth.Action.PING -> if (!ws.send("""{"type":"ping"}""")) break
+                        BridgeHealth.Action.RECONNECT -> {
+                            eventLog.add("Bridge: no replies via $path")
+                            break
+                        }
+                    }
+                }
+            } finally {
+                synchronized(this) {
+                    closed.complete(Unit)
+                    if (socket === ws) {
+                        socket = null
+                        connectedBase = null
+                        lensImage.dismiss()
+                        if (_state.value.phase == JarvisPhase.SPEAKING) stopPresentation(_state.value.turnId, notify = false)
+                    }
+                }
+                internetProbes.forEach { it.offline(ws) }
                 ws.cancel()
                 owner.ensureActive()
-                // A phone-owned voice turn keeps recording across a tunnel flap: the finished utterance is retried over
-                // HTTP. Only jarvisd-driven playback is bound to this socket.
-                speakerQueue?.close()
-                _state.update {
-                    val recording = it.phase == JarvisPhase.STARTING || it.phase == JarvisPhase.RECORDING
-                    val uploading = it.phase == JarvisPhase.THINKING && pendingVoiceUpload?.turnId == it.turnId
-                    val playing = speakerJob?.isActive == true || phoneSpeech != null
-                    it.copy(
-                        connected = false,
-                        phase = if (recording || uploading || playing) it.phase else JarvisPhase.IDLE,
-                    )
+                if (opened) {
+                    // A phone-owned recording survives a tunnel flap. Never replay the last presentation.
+                    speakerQueue?.close()
+                    _state.update {
+                        val recording = it.phase == JarvisPhase.STARTING || it.phase == JarvisPhase.RECORDING
+                        val uploading = it.phase == JarvisPhase.THINKING && pendingVoiceUpload?.turnId == it.turnId
+                        val playing = speakerJob?.isActive == true || phoneSpeech != null
+                        it.copy(connected = false, phase = if (recording || uploading || playing) it.phase else JarvisPhase.IDLE)
+                    }
+                    retryUnacknowledgedVoiceUpload()
                 }
-                retryUnacknowledgedVoiceUpload()
             }
-            if (!opened) {
-                candidateIndex++
-                delay(if (candidateIndex % candidates.size != 0) 250L else backoffMs)
-                if (candidateIndex % candidates.size == 0) {
-                    backoffMs = minOf(backoffMs * 2, 6_000L)
-                }
+            if (opened) {
+                backoffMs = 1_000L
+                candidateIndex = 0
+                delay(300L)
             } else {
-                delay(1_000L)
+                candidateIndex++
+                if (candidateIndex % candidates.size == 0) {
+                    if (linkSignals.await(backoffMs)) backoffMs = 1_000L
+                    else backoffMs = minOf(backoffMs * 2, 6_000L)
+                }
             }
         }
     }
@@ -1242,6 +1270,7 @@ class JarvisBridge @Inject constructor(
             return
         }
         when (type) {
+            "lens.portal" -> internetProbes.forEach { it.receive(ws, msg) }
             "conversation.end" -> endConversation(ws, msg)
             "history.updated" -> refreshHistory()
             "mic.accepted" -> {
@@ -2209,6 +2238,7 @@ class JarvisBridge @Inject constructor(
     private fun handleHardwareWakeDetected(interactionId: String, customWakePhrase: String?) {
         if (!hasGlasses() || !_config.value.enabled || !_config.value.configured) return
         cancelScheduledFollowUp()
+        networkHints?.notifyChange()
         wakeContext = openingContext("wake")
         lensImage.dismiss()
         if (socket == null && loopJob?.isActive != true) restartConnection()

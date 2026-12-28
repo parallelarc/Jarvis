@@ -47,6 +47,7 @@ import com.parallelarc.jarvis.features.Features
 import com.parallelarc.jarvis.features.keepFocusOnWear
 import com.parallelarc.jarvis.jarvis.JarvisBridge
 import com.parallelarc.jarvis.jarvis.JarvisPhase
+import com.parallelarc.jarvis.jarvis.glassesAvailable
 import com.parallelarc.jarvis.language.keepAssistantConfig
 import com.parallelarc.jarvis.log.EventLog
 import com.parallelarc.jarvis.notify.PhoneContacts
@@ -153,6 +154,9 @@ class GlassesService : Service() {
     @Inject
     lateinit var jarvis: JarvisBridge
 
+    @Inject
+    lateinit var interactionPower: InteractionPower
+
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     private var started = false
@@ -217,6 +221,18 @@ class GlassesService : Service() {
             media.steadyOnPhone = { steady.on.value }
             media.keepOnGlasses = { keepOnGlasses.on.value }
             jarvis.ensureStarted()
+            scope.launch {
+                try {
+                    combine(connection.state, jarvis.state) { g, j ->
+                        val worn = glassesAvailable(g.link == LinkState.READY, g.device?.mount, g.device?.hinge)
+                        Triple(worn, j.phase, j.turnId)
+                    }.distinctUntilChanged().collect { (worn, phase, _) ->
+                        interactionPower.lease.voice(worn, phase)
+                    }
+                } finally {
+                    interactionPower.lease.voice(false, JarvisPhase.IDLE)
+                }
+            }
             notifications = scope.launch {
                 var shown: Shown? = null
                 combine(connection.state, liveNow(), outside.glimpse, jarvis.state) { state, now, glimpse, jState ->
