@@ -33,6 +33,7 @@ import uvicorn
 from codex_hub import APP_SUPPORT, VOICE_DIRECT_NOTE, VOICE_TURN_LABEL, CodexHub, resolve_jarvis_version
 from voice_archive import VoiceArchive, voice_context
 from asset_transfer import AssetReceiver
+from portal_probe import PortalProbe
 from voice_questions import QUESTION_HINT, PendingRecording
 from speech_engine import (
     SpeechEngine,
@@ -3019,7 +3020,14 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             with contextlib.suppress(Exception):
                 await old_ws.close(code=1000)
 
-        await state.send_json("bridge.welcome", state=state.snapshot())
+        await state.send_json("bridge.welcome", state=state.snapshot(), lensPortal=True)
+
+        async def probe_reply(kind: str, **fields: Any) -> bool:
+            if ws is not state.bridge_ws:
+                return False
+            return await state.send_json(kind, **fields)
+
+        portal = PortalProbe(probe_reply)
         try:
             while True:
                 message = await ws.receive()
@@ -3039,6 +3047,9 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                 if not isinstance(ev, dict):
                     continue
                 kind = ev.get("type", "")
+                if kind in ("lens.portal", "lab.portal"):
+                    portal.handle(ev)
+                    continue
                 if state.phone_owns_voice_input() and kind in ("barge.start", "barge.pcm", "wake.start", "wake.stream_end"):
                     continue
 
@@ -3312,6 +3323,7 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         except WebSocketDisconnect:
             pass
         finally:
+            await portal.close()
             if state.bridge_ws is ws:
                 state.cancel_question()
                 state.bridge_ws = None
