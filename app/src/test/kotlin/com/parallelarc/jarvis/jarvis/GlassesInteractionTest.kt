@@ -7,6 +7,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GlassesInteractionTest {
+    @Test fun onlyAnUnownedDeckAcceptsSnapshotPagination() {
+        assertTrue(acceptRemoteHud(true, false, 0))
+        assertFalse(acceptRemoteHud(true, false, 1))
+        assertFalse(acceptRemoteHud(true, false, 2))
+        assertFalse(acceptRemoteHud(true, true, 0))
+        assertFalse(acceptRemoteHud(false, false, 0))
+    }
+
+    @Test fun unicodeClausePositionsMatchAndroidPageOffsets() {
+        val offsets = SpeechOffsets()
+        assertEquals(0 to 4, offsets.convert("甲🌍乙", 0, 3))
+        assertEquals(4 to 6, offsets.convert("🎧", 3, 4))
+        assertEquals(6 to 8, offsets.convert("继续", 4, 6))
+    }
+
     @Test fun silentFollowUpReturnsToTheSameAnswerOnlyOnce() {
         val hud = ThinkingHud()
         hud.begin("next", "last")

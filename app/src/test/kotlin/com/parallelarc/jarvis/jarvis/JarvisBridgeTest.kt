@@ -591,14 +591,13 @@ class JarvisBridgeTest {
         assertEquals((1..6).map { "第${it}行简明回答内容" }, lines6.drop(1))
         assertTrue(lines6.all { visualCols(it) <= 30 })
 
-        // 2. Single-page 7 lines: caps follow-up view at 1 header + 6 body = 7 lines, while formatLocalHudPage restores all 7 lines!
+        // 2. Single-page 7 lines: the answer takes precedence over an optional heading.
         val single7 = (1..7).joinToString("\n") { "第${it}行满页回答内容" }
         val single7Deck = listOf(single7)
         val rendered7 = formatFollowUpHudPage(single7Deck, 0)
         val lines7 = rendered7.lines()
         assertEquals(7, lines7.size)
-        assertEquals("● 续听中 · 直接追问", lines7.first())
-        assertEquals((1..6).map { "第${it}行满页回答内容" }, lines7.drop(1))
+        assertEquals(single7, rendered7)
         assertTrue(lines7.all { visualCols(it) <= 30 })
         assertEquals(7, formatLocalHudPage(single7Deck, 0).lines().size)
         assertEquals("第7行满页回答内容", formatLocalHudPage(single7Deck, 0).lines().last())

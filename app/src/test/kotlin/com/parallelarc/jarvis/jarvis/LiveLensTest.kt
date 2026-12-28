@@ -37,18 +37,36 @@ class LiveLensTest {
         lens.detach(owner)
         assertFalse(lens.present(page))
         val first = current.revision
-        assertEquals(3500L, lens.handoffDelay())
+        assertEquals(3500L, lens.remainingLease())
         time += 1000
         lens.present(page.copy(index = 1))
-        assertEquals(2500L, lens.handoffDelay())
+        assertEquals(2500L, lens.remainingLease())
         time += 2500
-        assertFalse(lens.needsNative(first))
-        assertTrue(lens.needsNative(current.revision))
+        assertFalse(lens.pending(first))
+        assertTrue(lens.pending(current.revision))
         lens.attach(owner)
         lens.acknowledge(owner, current.revision)
         lens.detach(owner, hidden = true)
-        assertFalse(lens.needsNative(current.revision))
-        assertEquals(0L, lens.handoffDelay())
+        assertFalse(lens.pending(current.revision))
+        assertEquals(0L, lens.remainingLease())
+    }
+
+    @Test fun lostBeforeFirstPaintAndRejectedGestureCanRecover() {
+        lens.enable(true)
+        lens.attach(owner)
+        lens.present(page)
+        val rev = current.revision
+        assertTrue(lens.pending(rev))
+        assertEquals(3500L, lens.remainingLease())
+        time += 3501
+        assertEquals(0L, lens.remainingLease())
+        assertTrue(lens.pending(rev))
+        lens.attach(owner)
+        assertTrue(lens.acknowledge(owner, rev))
+        assertFalse(lens.pending(rev))
+        assertFalse(lens.step(owner, rev, "next"))
+        lens.onPage = { _, _ -> true }
+        assertTrue(lens.step(owner, rev, "next"))
     }
 
     @Test fun previousConnectionCannotTakeOverOrTurnNewAnswer() {
@@ -71,7 +89,7 @@ class LiveLensTest {
 
     @Test fun onlyOnceForPaintedPageAndNeverForVoiceApproval() {
         var calls = 0
-        lens.onPage = { f, cmd -> calls++; assertEquals("one", f.turn); assertEquals("next", cmd) }
+        lens.onPage = { f, cmd -> calls++; assertEquals("one", f.turn); assertEquals("next", cmd); true }
         lens.enable(true)
         lens.attach(owner)
         lens.present(page)
