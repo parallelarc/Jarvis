@@ -1,15 +1,12 @@
-// The speaker only forwards addressed, final transcripts and plays text via its own TTS.
+// The speaker routes final transcripts locally and plays text via its own TTS.
 package main
 
 import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -33,44 +30,12 @@ type pairing struct {
 	Cert   string
 	Secret string
 	Prefix string
+	Mode   string
 }
 
 type utterance struct {
 	ID   string `json:"id"`
 	Text string `json:"text"`
-}
-
-func recognize(line []byte, prefix string) (utterance, bool) {
-	var event struct {
-		Header struct {
-			Namespace, Name, ID string
-		}
-		Payload struct {
-			Final   bool `json:"is_final"`
-			Results []struct{ Text string }
-		}
-	}
-	if json.Unmarshal(line, &event) != nil || event.Header.Namespace != "SpeechRecognizer" ||
-		event.Header.Name != "RecognizeResult" || !event.Payload.Final || len(event.Payload.Results) == 0 {
-		return utterance{}, false
-	}
-	text := strings.TrimSpace(event.Payload.Results[0].Text)
-	text = strings.TrimLeft(strings.TrimPrefix(text, "小爱同学"), "，,、 ")
-	if prefix == "" || !strings.HasPrefix(text, prefix) || len(text) > 8192 {
-		return utterance{}, false
-	}
-	question := strings.TrimLeft(strings.TrimPrefix(text, prefix), " \t，,。！？、：:")
-	if question == "" {
-		return utterance{}, false
-	}
-	var id [16]byte
-	if event.Header.ID != "" {
-		sum := sha256.Sum256([]byte(event.Header.ID))
-		copy(id[:], sum[:16])
-	} else if _, err := rand.Read(id[:]); err != nil {
-		return utterance{}, false
-	}
-	return utterance{hex.EncodeToString(id[:]), text}, true
 }
 
 type speaker struct {
@@ -79,11 +44,15 @@ type speaker struct {
 	say    func(context.Context, string) error
 }
 
+func (c pairing) validRoute() bool {
+	return (c.Mode == "direct" && c.Prefix == "") || (c.Mode == "" && strings.TrimSpace(c.Prefix) != "")
+}
+
 func newSpeaker(c pairing) (*speaker, error) {
 	u, err := url.Parse(c.URL)
 	roots := x509.NewCertPool()
 	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "/utterance" ||
-		u.User != nil || len(c.Secret) < 32 || strings.TrimSpace(c.Prefix) == "" ||
+		u.User != nil || len(c.Secret) < 32 || !c.validRoute() ||
 		!roots.AppendCertsFromPEM([]byte(c.Cert)) {
 		return nil, errors.New("invalid speaker pairing")
 	}
@@ -133,6 +102,9 @@ func (s *speaker) ask(ctx context.Context, input utterance) error {
 	}
 	lines := bufio.NewScanner(resp.Body)
 	for lines.Scan() {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var m struct {
 			Say, Error string
 			Done       bool
@@ -159,41 +131,45 @@ func (s *speaker) ask(ctx context.Context, input utterance) error {
 	return io.ErrUnexpectedEOF
 }
 
-func (s *speaker) run(ctx context.Context, file string) {
+func (s *speaker) newRouter(ctx context.Context) *router {
 	var cancel context.CancelFunc
-	var last string
-	var when time.Time
-	defer func() {
+	stop := func() {
 		if cancel != nil {
 			cancel()
+			cancel = nil
 		}
-	}()
-	follow(ctx, file, func(line []byte) {
-		input, ok := recognize(line, s.config.Prefix)
-		if !ok || (last == input.ID && time.Since(when) < time.Minute) {
-			return
-		}
-		last, when = input.ID, time.Now()
-		if cancel != nil {
-			cancel()
-		}
-		if strings.Trim(strings.TrimPrefix(input.Text, s.config.Prefix), " ，,。！？、：:") == "停止播报" {
-			return
-		}
-		var turn context.Context
-		turn, cancel = context.WithCancel(ctx)
+	}
+	return &router{prefix: s.config.Prefix, stop: stop, send: func(input utterance) {
+		turn, closeTurn := context.WithCancel(ctx)
+		cancel = closeTurn
 		go func() {
+			defer closeTurn()
 			if err := s.ask(turn, input); err != nil && turn.Err() == nil {
 				_ = s.say(turn, "没有收到完整答复，任务状态未知。")
 			}
 		}()
-	})
+	}}
 }
 
 func main() {
 	config := flag.String("config", "speaker.json", "path to Jarvis pairing file")
 	check := flag.Bool("check", false, "check local prerequisites without speaking or making a request")
+	observe := flag.Bool("observe", false, "show direct routing decisions locally without network, transcript output or TTS")
 	flag.Parse()
+	if *observe {
+		f, err := os.Open(instructions)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "recognition events unavailable")
+			os.Exit(1)
+		}
+		f.Close()
+		start := time.Now()
+		r := router{stop: func() {}, send: func(utterance) {}, report: func(label string) {
+			fmt.Printf("%dms %s\n", time.Since(start).Milliseconds(), label)
+		}}
+		follow(context.Background(), instructions, &r)
+		return
+	}
 	data, err := os.ReadFile(*config)
 	var c pairing
 	if err != nil || json.Unmarshal(data, &c) != nil {
@@ -219,5 +195,8 @@ func main() {
 		fmt.Println("Local inputs available. No voice or network test performed.")
 		return
 	}
-	s.run(context.Background(), instructions)
+	ctx := context.Background()
+	r := s.newRouter(ctx)
+	defer r.stop()
+	follow(ctx, instructions, r)
 }

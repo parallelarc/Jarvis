@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +14,14 @@ import (
 )
 
 const result = `{"header":{"namespace":"SpeechRecognizer","name":"RecognizeResult","id":"mock-turn"},"payload":{"is_final":true,"results":[{"text":"小爱同学，贾维斯，八加三等于几"}]}}`
+
+func recognize(line []byte, prefix string) (utterance, bool) {
+	var e instruction
+	if json.Unmarshal(line, &e) != nil {
+		return utterance{}, false
+	}
+	return e.recognize(prefix)
+}
 
 func TestRecognition(t *testing.T) {
 	for _, line := range []string{
@@ -70,6 +81,48 @@ func TestTail(t *testing.T) {
 	poll()
 	if strings.Join(events, ",") != "part,next,new,replacement,rotation" {
 		t.Fatal("missed or replayed events")
+	}
+}
+
+func TestNativeCommandCancelsOurPlayer(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		_, _ = io.WriteString(w, "{\"say\":\"第一句\"}\n{\"say\":\"下一句\"}\n{\"done\":true}\n")
+	}))
+	defer server.Close()
+	started, stopped := make(chan struct{}), make(chan struct{})
+	sp := speaker{
+		config: pairing{Mode: "direct", URL: server.URL}, client: server.Client(),
+		say: func(ctx context.Context, text string) error {
+			if text != "第一句" {
+				t.Error("unexpected speech")
+				return context.Canceled
+			}
+			close(started)
+			<-ctx.Done()
+			close(stopped)
+			return ctx.Err()
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	r := sp.newRouter(ctx)
+	now := time.Now()
+	r.receive(finalEvent("a", "任务进度怎么样"), now)
+	r.flush(now.Add(time.Second))
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("playback did not start")
+	}
+	r.receive(finalEvent("b", "把客厅的灯关掉"), now.Add(2*time.Second))
+	r.flush(now.Add(3 * time.Second))
+	select {
+	case <-stopped:
+		if ctx.Err() != nil {
+			t.Fatal("player only stopped at parent timeout")
+		}
+	case <-ctx.Done():
+		t.Fatal("home command did not interrupt playback")
 	}
 }
 

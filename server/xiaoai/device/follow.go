@@ -91,12 +91,14 @@ func (t *tail) poll(name string, receive func([]byte)) {
 	}
 }
 
-func follow(ctx context.Context, name string, receive func([]byte)) {
+func follow(ctx context.Context, name string, r *router) {
 	var current tail
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		current.poll(name, receive)
+		current.poll(name, func(line []byte) { r.receive(line, time.Now()) })
+		// Drain each batch before releasing a question. Later lines can identify a native action.
+		r.flush(time.Now())
 		select {
 		case <-ctx.Done():
 			return
