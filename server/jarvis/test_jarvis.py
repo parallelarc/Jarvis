@@ -1141,6 +1141,15 @@ class JarvisHubTests(unittest.TestCase):
             self.assertFalse(frame["imageTransferred"])
             self.assertIn("未确认", frame["message"])
             self.assertIsNone(frame["displayed"])
+            rpc.return_value = {**rpc.return_value, "route": "web", "drawn": False}
+            web = json.loads(asyncio.run(display.glasses_show_image(str(path))))
+            self.assertIn("绘制回执", web["message"])
+            self.assertFalse(web["drawn"])
+            self.assertIsNone(web["displayed"])
+            rpc.return_value = {"ok": True, "route": "web", "drawn": True, "imageTransferred": True}
+            web = json.loads(asyncio.run(display.glasses_show_image(str(path))))
+            self.assertTrue(web["drawn"])
+            self.assertIsNone(web["displayed"])
             rpc.return_value = {"ok": False, "error": ""}
             timed_out = json.loads(asyncio.run(display.glasses_show_image(str(path))))
             self.assertEqual(timed_out["error"], "DISPLAY_UNCONFIRMED")
