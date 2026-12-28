@@ -10,7 +10,7 @@
 - [分流规则](device/route.go)结合本地文字和同轮原生动作筛选问题。只有被选中的最终文字会送出，没有原声附件。规则不能覆盖全部口语和自定义场景。小爱原生识别、家控和播报仍可能依赖小米服务。
 - 音箱要能运行自己的 Linux 程序、读取 `/tmp/mico_aivs_lab/instruction.log` 中的最终识别事件，并能执行 `/usr/sbin/tts_play.sh`。音箱时钟需正确，网络需能访问 Mac 的配对地址。仅凭型号、处理器或小爱账号无法判断兼容性。
 - 参考 [cxjava 的识别事件](https://github.com/cxjava/open-xiaoai/blob/main/apps/chat/engine.go)和 [coderzc 的设备播报路径](https://github.com/coderzc/open-xiaoai-bridge/blob/main/core/services/speaker.py)。Jarvis 自带设备程序与 JavaScript 网关，无需安装这两个项目。没有固件刷写、远程命令执行、音乐库或额外的模型服务。
-- 程序不会关闭小爱原来的回复服务。需在设备上验证能否收到事件、有无重复回答、播报是否顺序完整、打断后是否真的停声。当前只完成了本机模拟联测和交叉编译。
+- 程序不会关闭小爱原来的回复服务。需在设备上验证能否收到事件、有无重复回答、播报是否顺序完整、打断后是否真的停声。当前只完成了本机模拟联测和交叉编译。两个参考项目的取舍、已知误判与真机验收重点见[小爱音箱接入 Codex 调研报告](ROUTING.md)。
 
 ## 在 Mac 上配对
 
