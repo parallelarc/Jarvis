@@ -15,13 +15,17 @@ import com.parallelarc.jarvis.core.settings.asBool
 import com.parallelarc.jarvis.jarvis.JarvisBridge
 import com.parallelarc.jarvis.jarvis.LensImage
 import com.parallelarc.jarvis.jarvis.LensFrame
+import com.parallelarc.jarvis.jarvis.LensQuestion
 import com.parallelarc.jarvis.jarvis.LiveLens
 import com.parallelarc.jarvis.login.MetaLogin
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -87,7 +91,34 @@ class WebProbeReceiver : BroadcastReceiver() {
             return paired.measurement.status()
         }
         if (op == "live-status") {
-            return "entry=${list.any { it.url == paired.url }} dev=$dev ${portal.status()} " + paired.status() + " " + paired.measurement.status()
+            return "entry=${list.any { it.url == paired.url }} dev=$dev ${portal.status()} " + paired.status() + " choice=$choice " + paired.measurement.status()
+        }
+        if (op == "live-choice") return synchronized(display) {
+            if (!display.active()) return "open Jarvis"
+            if (display.frames.value.mode != "home" || lens.active || bridge.state.value.active ||
+                bridge.state.value.hudActive || imports.importing.value || live.running.value) return "busy"
+            val question = LensQuestion("周末你想去哪儿？", listOf("海边散步", "山里徒步", "在家看电影"))
+            val result = CompletableDeferred<Int?>()
+            val screen = display
+            choice = "waiting"
+            screen.present(question.frame("").copy(localSelection = result))
+            CoroutineScope(Dispatchers.Default).launch {
+                val index = withTimeoutOrNull(60_000L) { result.await() }
+                val receipt = synchronized(screen) {
+                    if (screen.frames.value.localSelection !== result) return@launch
+                    if (index == null) {
+                        choice = if (result.isCompleted) "cancelled" else "expired"
+                        screen.clear()
+                        return@launch
+                    }
+                    choice = (index + 1).toString()
+                    screen.present(LensFrame("notice", "已选择第 ${index + 1} 项\n${question.options[index]}"))
+                    screen.frames.value.revision
+                }
+                delay(3_000L)
+                synchronized(screen) { if (screen.frames.value.revision == receipt) screen.clear() }
+            }
+            "choice=waiting"
         }
         if (op == "live-prepare") return paired.prepare()
         if (op == "live-calibrate") {
@@ -181,6 +212,7 @@ class WebProbeReceiver : BroadcastReceiver() {
     }
 
     private companion object {
+        @Volatile var choice = "none"
         const val LIST = "partner_app_settings"
         const val DEV = "developer_mode"
         const val NAME = "Jarvis Lab"

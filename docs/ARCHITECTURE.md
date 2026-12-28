@@ -99,7 +99,7 @@ Codex 需要知道这是一轮眼镜语音交互，包括当前设备状态、�
 | 07 | [媒体路径](sdk/04-camera-and-media-pipeline.md)按请求列出资产、读取照片。取消快门推图、关键词选图和按时间自动附图。 | 连拍、较早资产、导入失败和跨设备版本组合待测。旧手机仍可能发送预览。 |
 | 08 | [设备工具](../server/jarvis/device_mcp/glasses/camera.py)可请求拍摄照片或短片，通过[分块传送](sdk/04-camera-and-media-pipeline.md#22-短视频)取回文件。 | 需实测照片原件、录像识别、音轨和模型实际使用。 |
 | 09 | [主对话](../server/jarvis/codex_hub.py)接收原声，回传回答和部分工具活动。 | 用真实可读报告和不可读报告分别验证结论、依据、继续追问和无意外写入。核对[工具迁移差异](MCP.md#源码与目标的差异)，设备端无需提供电脑任务工具。 |
-| 10 | [眼镜提问](sdk/07-jarvisd-bridge-and-mcp-api.md#codex-询问与执行)可展示有序选项和说明，将一次问题的原声送回原轮次。部分原生请求仍被拒绝或返回空答案。 | 原生审批未打通，需区分确认与实际执行。用模拟操作验证自由回答、同意、改口、拒绝、无答复、迟到与结果未知。 |
+| 10 | [眼镜提问](sdk/07-jarvisd-bridge-and-mcp-api.md#codex-询问与执行)可展示有序选项和说明，将原声或[全屏选择](sdk/05-display-hud-and-virtual-band.md#手动阅读)送回原轮次。部分原生请求仍被拒绝或返回空答案。 | 已用三选一测试卡在眼镜上验证滑动切换和单击确认，真实提问的回传仍待实测。原生审批未打通，需区分回复与实际执行。用模拟操作验证自由回答、同意、改口、拒绝、无答复、迟到与结果未知。 |
 | 11 | [执行中追加原声](#长任务仍在执行时)已有模拟验证。[停止呈现](../server/jarvis/jarvisd.py)保留主对话任务。 | 在原轮次结束前验证追加要求确已送达。分别验证停止播报、结束交谈、真正停止目标任务及重戴后主动查询进度。不能以眼镜静音或桥接收到文件作为成功依据。 |
 | 12 | 手机对话页只供回看，已移除文字、附图和独立录音入口。[设备条件](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/GlassesInteraction.kt)检查连接、摘下及镜腿合拢。[「我的」页面](../app/src/main/kotlin/com/parallelarc/jarvis/settings/SettingsScreen.kt)单独承载舞台，[渲染器](../app/src/main/kotlin/com/parallelarc/jarvis/stage/Stage.kt)随模型视图释放。 | 佩戴状态未知时仍允许已连接的眼镜。实测状态上报、设备切换以及断开后的历史和设置。核对冷启动和离开「我的」后首页的渲染负载。 |
 | 13 | [手机待发队列](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceOutbox.kt)保留已编码的输入。Mac 按文件去重，过期轮次补交不接管新一轮。 | [文件接收与执行](sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)之间仍有异常退出窗口。补交沿用原时间和当时页面，核对换网、音频路由丢失及重戴不续播。 |

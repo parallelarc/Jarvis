@@ -312,6 +312,7 @@ class CodexQuestionSocket:
         self.fail_steer = False
         self.finish_on_update = False
         self.native = True
+        self.options = None
         self.started = threading.Event()
 
     async def __aiter__(self):
@@ -358,7 +359,7 @@ class CodexQuestionSocket:
             self.messages.put_nowait({
                 "id": 70, "method": "item/tool/requestUserInput",
                 "params": {**self.params, "itemId": "ask", "isBlocking": True,
-                           "questions": [{"id": "when", "question": "你说的是周几？", "options": None}]},
+                           "questions": [{"id": "when", "question": "你说的是周几？", "options": self.options}]},
             })
 
     async def close(self):
@@ -574,6 +575,78 @@ class VoiceQuestionTests(unittest.TestCase):
         self.assertIn("未确认", summary["answer"])
         self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
         self.assertEqual(len(self.peer.calls_for("turn/steer")), 1)
+
+    def test_explicit_lens_choice_is_bound_to_current_question_once_without_audio(self):
+        self.peer.options = [{"label": "周一", "description": "上午"}, {"label": "周二", "description": "下午"}]
+        self.ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": True, "voiceQuestions": True})
+        self.ws.send_json(_upload("parent"))
+        summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+        self.assertEqual(summary["questionTitle"], "你说的是周几？")
+        self.assertEqual(summary["options"], ["周一。上午", "周二。下午"])
+        self.assertEqual(summary["answer"], "你说的是周几？\n1. 周一。上午\n2. 周二。下午")
+        tid = summary["replyTurnId"]
+        choose = {"type": "question.select", "turnId": tid, "index": 1, "option": "不能从客户端覆盖"}
+        self.ws.send_json({**choose, "index": 0})  # before playback
+        self.start_reply(tid)
+        self.ws.send_json({**choose, "turnId": "parent", "index": 0})
+        for bad in [None, True, -1, 2, "0"]:
+            self.ws.send_json({**choose, "index": bad})
+        self.ws.send_json(choose)
+        self.ws.send_json({**choose, "index": 0})
+        self.assertTrue(self.peer.resolved.wait(2))
+        steer, = self.peer.calls_for("turn/steer")
+        self.assertEqual(steer["expectedTurnId"], "active")
+        text, = steer["input"]
+        self.assertEqual(text["type"], "text")
+        self.assertIn("未授权执行操作", text["text"])
+        self.assertEqual(strip_system_context_notes(text["text"])[0], "我选择第 2 项「周二。下午」")
+        self.assertNotIn(choose["option"], text["text"])
+        self.assertEqual(self.peer.replies, [{"id": 70, "result": {"answers": {}}}])
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "tts.end" and m["turnId"] == tid))
+        self.ws.send_json({"type": "tts.done", "turnId": tid, "complete": True})
+        self.assertIsNotNone(_idle_sync(self.log, tid))
+        parent, reply = self.client.get("/api/v1/history", headers=AUTH).json()["turns"]
+        self.assertEqual(parent["answer"], summary["answer"])
+        self.assertEqual(reply["bridgeTurnId"], tid)
+        self.assertEqual(reply["question"], "我选择第 2 项「周二。下午」")
+        self.assertFalse(reply["hasAudio"])
+        self.assertEqual(reply["answer"], "我听到了。")
+
+    def test_mcp_choices_preserve_order_and_receipt_says_only_what_was_submitted(self):
+        from concurrent.futures import ThreadPoolExecutor
+        self.peer.native = False
+        self.ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": True, "voiceQuestions": True})
+        self.ws.send_json(_upload("parent"))
+        self.assertTrue(self.peer.started.wait(2))
+        path = "/internal/glasses/ask"
+        body = {"question": "看哪份？", "voiceTurn": "parent", "options": ["今天", "本周"]}
+        self.assertEqual(self.client.post(path, headers=AUTH, json={**body, "options": ["", "周"]}).json()["error"],
+                         "INVALID_OPTIONS")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(self.client.post, path, headers=AUTH, json=body)
+            try:
+                summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+                self.assertEqual(summary["answer"], "看哪份？\n1. 今天\n2. 本周")
+                self.assertEqual(summary["options"], body["options"])
+                tid = summary["replyTurnId"]
+                self.start_reply(tid)
+                self.ws.send_json({"type": "question.select", "turnId": tid, "index": 0})
+                self.assertEqual(result.result(timeout=2).json(), {"ok": True, "choiceSubmitted": True, "optionNumber": 1})
+                self.assertEqual(len(self.peer.calls_for("turn/steer")), 1)
+            finally:
+                self.client.portal.call(self.state.cancel_question)
+
+    def test_back_before_selection_never_submits_a_default(self):
+        self.peer.options = [{"label": "选项一"}, {"label": "选项二"}]
+        self.ws.send_json({**PHONE_DEVICE_STATE, "continuousFollowUp": True, "voiceQuestions": True})
+        self.ws.send_json(_upload("parent"))
+        summary = self.log.wait_for(lambda m: m["type"] == "turn.summary", timeout=2)
+        tid = summary["replyTurnId"]
+        self.start_reply(tid)
+        self.ws.send_json({"type": "mic.cancelled", "turnId": tid, "reason": "cancelled"})
+        self.ws.send_json({"type": "question.select", "turnId": tid, "index": 0})
+        self.assertTrue(self.peer.resolved.wait(2))
+        self.assertFalse(self.peer.calls_for("turn/steer"))
 
     def test_raw_answer_goes_to_expected_turn_once_without_selecting_an_option(self):
         tid = self.question()

@@ -34,7 +34,7 @@ from codex_hub import APP_SUPPORT, RETRY_ACTIVITY, VOICE_DIRECT_NOTE, VOICE_TURN
 from voice_archive import VoiceArchive, voice_context
 from asset_transfer import AssetReceiver
 from portal_probe import PortalProbe
-from voice_questions import QUESTION_HINT, PendingRecording
+from voice_questions import QUESTION_HINT, LensChoice, PendingRecording, Prompt
 from speech_engine import (
     SpeechEngine,
     SpeechTurnSession,
@@ -2253,14 +2253,15 @@ class JarvisHubState:
                     await self.send_json("hud.show", text=f"◐ {status}…", sizeSp=28, paged=True,
                                          turnId=turn_id, waitLabel=label)
 
-            async def ask_wearer(question: str) -> tuple[str, str, str] | None:
+            async def ask_wearer(request: Prompt) -> tuple[str, str, str] | LensChoice | None:
                 nonlocal turn_id, transcript, local_audio_path, phone_stream, phone_started, done_ev, last_delta_push
-                if (not phone_stream or not local_audio_path or self.turn_id != turn_id
+                if (not phone_stream or self.turn_source != "voice" or self.turn_id != turn_id
                         or cancelled.is_set() or not self.glasses_available()
                         or not self.device.get("continuousFollowUp") or self.question):
                     return None
                 self.voice_timing.mark(turn_id, "questionMs")
-                pending = PendingRecording(turn_id, "qa_" + secrets.token_hex(16))
+                question = request.text
+                pending = PendingRecording(turn_id, "qa_" + secrets.token_hex(16), request.options)
                 self.question = pending
                 answered = False
                 try:
@@ -2272,8 +2273,9 @@ class JarvisHubState:
                     if not phone_started or cancelled.is_set() or self.turn_id != turn_id:
                         return None
                     prompt = self.streaming_answer
-                    with contextlib.suppress(OSError):
-                        await asyncio.to_thread(self.archive.write_text, Path(local_audio_path), "answer", prompt)
+                    if local_audio_path:
+                        with contextlib.suppress(OSError):
+                            await asyncio.to_thread(self.archive.write_text, Path(local_audio_path), "answer", prompt)
                     if pending.result.done() or cancelled.is_set() or self.turn_id != turn_id:
                         return None
                     if push_to_hud:
@@ -2281,6 +2283,7 @@ class JarvisHubState:
                     if not await self.send_json(
                         "turn.summary", turnId=turn_id, transcript=transcript, answer=prompt,
                         listenAfter=True, replyTurnId=pending.reply, images=[],
+                        **({"questionTitle": request.title, "options": request.options} if request.options else {}),
                     ):
                         return None
                     if not await self.send_json("tts.end", turnId=turn_id, mode="phone"):
@@ -2297,7 +2300,10 @@ class JarvisHubState:
                         return None
                     turn_id = pending.reply
                     last_delta_push = 0.0
-                    local_audio_path, transcript, reply_context = response
+                    if isinstance(response, LensChoice):
+                        local_audio_path, transcript = None, response.text
+                    else:
+                        local_audio_path, transcript, reply_context = response
                     self.streaming_answer = self.active_tts_text = self.active_activity = ""
                     self._listen_after = ""
                     phone_stream = PhoneClauseStream()
@@ -2308,6 +2314,8 @@ class JarvisHubState:
                     if cancelled.is_set() or self.turn_id != turn_id:
                         return None
                     answered = True
+                    if isinstance(response, LensChoice):
+                        return response
                     return local_audio_path, turn_id, reply_context
                 finally:
                     if self.question is pending:
@@ -2835,6 +2843,9 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         question = body.get("question") if isinstance(body, dict) else None
         if not isinstance(question, str) or not question.strip():
             return JSONResponse({"ok": False, "error": "QUESTION_REQUIRED"})
+        options = body.get("options", [])
+        if not isinstance(options, list) or any(not isinstance(o, str) or not o.strip() for o in options):
+            return JSONResponse({"ok": False, "error": "INVALID_OPTIONS"})
         session = getattr(state.codex.conn, "voice_questions", None)
         turn = state.codex.active_turn_id
         if (not session or not turn or body.get("voiceTurn") != state.turn_id
@@ -2842,7 +2853,8 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                 or not state.glasses_available() or not state.device.get("continuousFollowUp")
                 or state.tts_cancel.is_set()):
             return JSONResponse({"ok": False, "error": "QUESTION_UNAVAILABLE"})
-        return JSONResponse(await session.ask_device(question.strip(), turn, state.turn_id))
+        prompt = Prompt(question.strip(), tuple(o.strip() for o in options))
+        return JSONResponse(await session.ask_device(prompt, turn, state.turn_id))
 
     async def internal_end_conversation(request: Request) -> JSONResponse:
         if err := require_localhost(request):
@@ -3236,6 +3248,21 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                         barge=bool(ev.get("barge", False)),
                         follow_up=bool(ev.get("followUp", False)),
                     )
+                elif kind == "question.select":
+                    # Accept only an index from the current phone. Resolve it against the original options.
+                    tid = ev.get("turnId")
+                    pending = state.question
+                    if (not pending or state.bridge_ws is not ws or tid != state.turn_id
+                            or state.phase != "recording" or not state.glasses_available()
+                            or not state.device.get("continuousFollowUp") or state.tts_cancel.is_set()):
+                        continue
+                    choice = pending.select(tid, ev.get("index"))
+                    if choice:
+                        state._release_direct_turn_watchdog()
+                        state.phase = "thinking"
+                        state.turn_source = "voice"
+                        state.last_transcript = choice.text
+                        state.voice_timing = VoiceTiming(tid, time.monotonic())
                 elif kind == "mic.cancelled":
                     # The phone dropped its own turn (cancel, silence, or too short): it has shown the notice already.
                     tid = str(ev.get("turnId") or "")

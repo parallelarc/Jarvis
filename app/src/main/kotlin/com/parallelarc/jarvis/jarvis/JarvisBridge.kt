@@ -344,6 +344,7 @@ class JarvisBridge @Inject constructor(
     @Volatile private var followUpSpeechDetectedHudShown: Boolean = false
     @Volatile private var followUpScheduleJob: Job? = null
     @Volatile private var requestedFollowUp: VoiceFollowUp? = null
+    @Volatile private var activeQuestion: LensQuestion? = null
     private val voiceTurnIdsLock = Any()
     private val voiceConversationTurnIds = LinkedHashSet<String>()
     private val openSessionsPrefLock = Any()
@@ -366,6 +367,7 @@ class JarvisBridge @Inject constructor(
     init {
         liveLens.onPaint = { frame -> voiceTiming?.painted(frame, SystemClock.elapsedRealtime()) }
         liveLens.onInterrupt = ::interruptFromLens
+        liveLens.onChoice = ::selectFromLens
         liveLens.onPage = { frame, action ->
             val current = _state.value
             val doc = localHudTurnId.ifBlank { current.turnId }
@@ -608,6 +610,30 @@ class JarvisBridge @Inject constructor(
             )
         }
         sendRpcResult(ws, requestId, receipt.put("ok", true))
+    }
+
+    // Called with the lens lock held. The tap and voice endpoint compete for the same recording.
+    private fun selectFromLens(frame: LensFrame): Boolean {
+        val state = _state.value
+        val tid = state.turnId
+        val question = activeQuestion ?: return false
+        if (!frame.matchesVoice(tid, state.phase) || !presentation.allows(tid) || !hasGlasses() ||
+            !_config.value.hudEnabled || !_config.value.continuousFollowUp || !activeTurnIsFollowUp ||
+            activeTurnEndpointer?.opened != false || activeVoiceCapture == null || frame.options != question.options ||
+            autoEndpointFiredTurnId == tid || followUpSpeechDetectedHudShown) return false
+        val event = JSONObject().put("type", "question.select").put("turnId", tid).put("index", frame.index)
+        stopLocalMic()
+        if (socket?.send(event.toString()) != true) {
+            consumeVoiceConversationTurn(tid)
+            _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = "选项未送达，请重新提问") }
+            showTransientHud("选项未送达，请重新提问")
+            return true
+        }
+        _state.update { it.copy(phase = JarvisPhase.THINKING, lastError = "") }
+        playEarcon(VoiceEarcon.SUBMIT, tid)
+        thinkingHud.begin(tid, localHudTurnId)
+        showHudText(THINKING_HUD, LensFrame("think", turn = tid))
+        return true
     }
 
     private fun interruptFromLens(frame: LensFrame): Boolean {
@@ -1083,11 +1109,11 @@ class JarvisBridge @Inject constructor(
             val request = requestedFollowUp?.takeIf { it.afterTurn == afterTurn }
             val tid = if (request == null) newLocalTurnId() else request.recordingId(::newLocalTurnId) ?: return@launch
             requestedFollowUp = null
-            startLocalFollowUpTurn(tid, extended = request != null)
+            startLocalFollowUpTurn(tid, extended = request != null, question = request?.question)
         }
     }
 
-    private fun startLocalFollowUpTurn(tid: String, extended: Boolean) {
+    private fun startLocalFollowUpTurn(tid: String, extended: Boolean, question: LensQuestion?) {
         if (!canOpenScheduledFollowUp()) return
         if (socket == null && loopJob?.isActive != true) restartConnection()
         val source = "glasses"
@@ -1099,6 +1125,7 @@ class JarvisBridge @Inject constructor(
             handsFree = true,
             autoEndpoint = true,
             noSpeechTimeoutSec = followUpTimeout(extended),
+            question = question,
             hint = "",
             isFollowUp = true,
         )
@@ -1228,6 +1255,7 @@ class JarvisBridge @Inject constructor(
                     if (socket === ws) {
                         socket = null
                         connectedBase = null
+                        if (activeQuestion != null) finishLocalVoiceTurn(VoiceTurnEnd.CANCEL)
                         if (_state.value.phase != JarvisPhase.RECORDING) liveLens.clear()
                         lensImage.dismiss()
                         if (_state.value.phase == JarvisPhase.SPEAKING) stopPresentation(_state.value.turnId, notify = false)
@@ -1567,7 +1595,7 @@ class JarvisBridge @Inject constructor(
                     return
                 }
                 if (msg.optBoolean("listenAfter")) {
-                    requestedFollowUp = VoiceFollowUp(tid, msg.optString("replyTurnId"))
+                    requestedFollowUp = VoiceFollowUp(tid, msg.optString("replyTurnId"), lensQuestion(msg))
                     if (phoneSpeech == null && fullAns.isBlank()) scheduleContinuousFollowUp(tid)
                 }
                 val hudSummary = msg.optString("hud")
@@ -1837,6 +1865,7 @@ class JarvisBridge @Inject constructor(
         handsFree: Boolean = true,
         autoEndpoint: Boolean = true,
         noSpeechTimeoutSec: Double = DEFAULT_NO_SPEECH_TIMEOUT_SEC,
+        question: LensQuestion? = null,
         hint: String = "",
         isFollowUp: Boolean = false,
         startEarcon: VoiceEarcon? = when {
@@ -1866,6 +1895,7 @@ class JarvisBridge @Inject constructor(
         }
         autoEndpointFiredTurnId = ""
         activeTurnIsFollowUp = isFollowUp
+        activeQuestion = question
         followUpSpeechDetectedHudShown = false
         activeTurnAutoEndpoint = autoEndpoint
         activeTurnHandsFree = handsFree
@@ -2026,6 +2056,15 @@ class JarvisBridge @Inject constructor(
     private fun showListeningHud(): Unit = synchronized(liveLens) {
         if (!_config.value.hudEnabled || _state.value.phase != JarvisPhase.RECORDING || activeVoiceCapture == null) return
         val pages = localHudPages
+        val question = activeQuestion
+        if (question != null && activeTurnIsFollowUp && !followUpSpeechDetectedHudShown) {
+            val state = _state.value
+            if (liveLens.frames.value.let { it.mode == "choice" && it.turn == state.turnId }) return
+            val fallback = if (pages.isEmpty()) listeningHudText()
+                else formatFollowUpHudPage(pages, state.hudPageIndex.coerceIn(0, pages.lastIndex))
+            showHudText(fallback, question.frame(state.turnId))
+            return
+        }
         if (isPreservingFollowUpDeckHud() && pages.isNotEmpty()) {
             val idx = _state.value.hudPageIndex.coerceIn(0, pages.lastIndex)
             showHudText(formatFollowUpHudPage(pages, idx), deckFrame(pages, idx, "follow"))
@@ -2342,6 +2381,7 @@ class JarvisBridge @Inject constructor(
 
     private fun stopLocalMic() {
         cancelScheduledFollowUp()
+        activeQuestion = null
         activeTurnIsFollowUp = false
         followUpSpeechDetectedHudShown = false
         activeWakeInteractionId = ""

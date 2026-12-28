@@ -671,6 +671,7 @@ class CodexHub:
                     "hasVisualContext": bool(images or videos) or has_visual_note,
                     "hasAudio": has_audio,
                     "audioName": audio_name,
+                    **({"bridgeTurnId": tr["bridgeTurnId"]} if tr.get("bridgeTurnId") else {}),
                     **({"hasVoiceReply": True} if tr.get("hasVoiceReply") else {}),
                 }
             )

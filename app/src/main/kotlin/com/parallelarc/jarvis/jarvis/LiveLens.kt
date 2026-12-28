@@ -6,6 +6,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+internal data class LensQuestion(val title: String, val options: List<String>) {
+    fun frame(turn: String) = LensFrame("choice", title, count = options.size, turn = turn, options = options)
+}
+
 /** The browser sends only a painted revision. The phone keeps ownership of the corresponding turn. */
 internal data class LensFrame(
     val mode: String = "home",
@@ -17,11 +21,14 @@ internal data class LensFrame(
     val picture: String? = null,
     // A follow-up can show the previous answer while a different turn owns the microphone.
     val followUpTurn: String = "",
+    val options: List<String> = emptyList(),
+    // A local gesture exercise has no microphone or conversation turn. Never forward its input.
+    val localSelection: CompletableDeferred<Int?>? = null,
 ) {
     val pageable get() = count > 1 && mode in setOf("read", "speak", "follow", "stream")
     val voiceTurn get() = when (mode) {
         "follow" -> followUpTurn
-        "start", "listen", "ask", "think", "stream", "speak" -> turn
+        "start", "listen", "ask", "choice", "think", "stream", "speak" -> turn
         else -> ""
     }
 }
@@ -32,6 +39,7 @@ class LiveLens @Inject constructor() {
     internal var onPaint: (LensFrame) -> Unit = {}
     internal var onPage: (LensFrame, String) -> Boolean = { _, _ -> false }
     internal var onInterrupt: (LensFrame) -> Boolean = { false }
+    internal var onChoice: (LensFrame) -> Boolean = { false }
     private val current = MutableStateFlow(LensFrame())
     internal val frames = current.asStateFlow()
     private var client: Any? = null
@@ -103,9 +111,26 @@ class LiveLens @Inject constructor() {
         if (client !== owner || !active() || painted.revision != revision) return false
         val time = now()
         if (action == "interrupt") {
+            if (f.localSelection != null) {
+                return f.revision == revision && f.localSelection.complete(null)
+            }
             // A tick or text delta may already be in flight. Only the same turn and phase can still be stopped.
             if (f.voiceTurn.isBlank() || painted.voiceTurn != f.voiceTurn || painted.mode != f.mode) return false
             if (!onInterrupt(f)) return false
+        } else if (f.mode == "choice") {
+            if (f.revision != revision || f.index !in f.options.indices || f.count != f.options.size) return false
+            if (f.localSelection?.isCompleted == true) return false
+            if (action == "select") {
+                if (!(f.localSelection?.complete(f.index) ?: onChoice(f))) return false
+            } else {
+                val offset = when (action) {
+                    "next" -> 1
+                    "prev" -> -1
+                    else -> return false
+                }
+                if (f.index + offset !in f.options.indices) return false
+                present(f.copy(index = f.index + offset, revision = 0))
+            }
         } else {
             if (f.revision != revision || !f.pageable || action !in setOf("next", "prev")) return false
             if (action == "next" && f.index >= f.count - 1 || action == "prev" && f.index == 0) return false

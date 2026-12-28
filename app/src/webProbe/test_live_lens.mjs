@@ -73,8 +73,9 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
       const outside = await page.evaluate(() => {
         const {clientWidth:innerWidth,clientHeight:innerHeight} = document.documentElement;
         const scale = Math.min(innerWidth,innerHeight)/600;
-        const selectors = ['#lens','.lens-id','#detail','.orb','#phase','#caption','#body','#foot','#pager','#track','#picture'];
+        const selectors = ['#lens','.lens-id','#detail','.orb','#phase','#caption','#body','#foot','#pager','#track','#picture','#picker','.selected'];
         return selectors.filter(selector => {
+          if (!document.querySelector(selector)) return false;
           const r = document.querySelector(selector).getBoundingClientRect();
           const half = (['#lens','.orb','#picture'].includes(selector) ? 300 : 264)*scale + .5;
           return r.width && (r.left < innerWidth/2-half || r.right > innerWidth/2+half ||
@@ -236,6 +237,52 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
     });
     await draw('新回答',125,{count:1});
     assert.deepEqual(await inputs(),[]);
+    const prompt = {mode:'choice',text:'你想看哪份报告？',options:['今天','本周，按天汇总','上周'],index:0,count:3};
+    const choices = () => page.evaluate(() => clients.at(-1).sent.filter(s => /^(select|next|prev|interrupt):/.test(s)));
+    await page.waitForTimeout(410);
+    await render({...prompt,revision:126});
+    assert.equal(await page.locator('#question').innerText(),prompt.text);
+    assert.equal(await page.locator('.selected').textContent(),'1今天');
+    await page.mouse.move(410,250);
+    await page.mouse.down();
+    await page.mouse.move(180,250);
+    await page.mouse.up();
+    await page.keyboard.press('Enter'); // old highlight in flight
+    assert.deepEqual(await choices(),['next:126']);
+    await render({...prompt,revision:127,index:1});
+    assert.equal(await page.locator('.selected').textContent(),'2本周，按天汇总');
+    await page.mouse.dblclick(280,260);
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await choices(),['next:126','select:127']);
+    await page.waitForTimeout(250);
+    await render({...prompt,revision:128,index:2});
+    await page.keyboard.press('ArrowLeft');
+    await render({...prompt,revision:129,index:1});
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Enter');
+    assert.deepEqual((await choices()).slice(2),['prev:128','interrupt:129']);
+    const long = '包括工作日和周末的所有记录，按周汇总。'.repeat(3);
+    for (const [i,[width,height]] of [[600,600],[480,600],[720,480]].entries()) {
+      await page.setViewportSize({width,height});
+      await render({...prompt,revision:130+i,options:[...prompt.options,long,'其他'],count:5,index:3});
+      assert.equal(await page.locator('.selected').textContent(),'4'+long);
+      assert.equal(await page.locator('#detail').innerText(),'4 / 5');
+      assert.ok(await page.evaluate(() => {
+        const box = document.querySelector('#picker'), foot = document.querySelector('#foot').getBoundingClientRect();
+        return box.scrollHeight <= box.clientHeight && box.getBoundingClientRect().bottom <= foot.top;
+      }));
+    }
+    await page.waitForTimeout(410); // let the previous Back gesture's double-tap guard expire
+    await render({...prompt,revision:133,options:['长'.repeat(800)],count:1});
+    await page.keyboard.press('Enter');
+    assert.equal((await choices()).at(-1),'interrupt:129');
+    await render({mode:'listen',revision:134,text:'00:01',count:0,index:0});
+    assert.equal(await page.locator('#picker').isVisible(),false);
+    await render({...prompt,revision:135,gestureOnly:true});
+    assert.equal(await page.locator('#action').innerText(),'左右滑动切换 · 单击确认');
+    assert.equal(await page.locator('#wave').isVisible(),false);
+    await page.keyboard.press('Enter');
+    assert.equal((await choices()).at(-1),'select:135');
     assert.deepEqual(errors,[]);
   } finally {
     await browser.close();
