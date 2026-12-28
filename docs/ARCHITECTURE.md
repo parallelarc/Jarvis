@@ -4,7 +4,7 @@
 
 ## 系统边界
 
-佩戴者离开电脑后，仍通过眼镜使用 Mac 上的同一个 Codex 主对话处理复杂任务。下图表示目标职责。一副眼镜、一台 Android 手机和一台 Mac 构成一条使用链路。设备能力由[统一的 MCP 工具契约](MCP.md)限定。实际注册范围见[源码与目标的差异](MCP.md#源码与目标的差异)。
+佩戴者离开电脑后，仍通过眼镜使用 Mac 上的同一个 Codex 主对话处理复杂任务。下图表示目标职责。眼镜通过 Android 手机接入 Mac，小爱音箱也可直接连接这台 Mac。两个入口共用一个 Codex 主对话。设备能力由[统一的 MCP 工具契约](MCP.md)限定。实际注册范围见[源码与目标的差异](MCP.md#源码与目标的差异)。
 
 ```mermaid
 flowchart LR
@@ -14,7 +14,9 @@ flowchart LR
     C["Codex 主对话<br/>理解、授权与电脑任务执行"]
     G <-->|蓝牙及按需 Wi-Fi| P
     P <-->|同一主机的桥接连接| H
-    H <-->|原声与上下文、追问、任务要求和结果| C
+    S["小爱音箱"] <-->|识别文字、分句回答| J["Mac 的 JavaScript 网关"]
+    J <-->|本机进程管道| H
+    H <-->|输入与上下文、追问、任务要求和结果| C
     C <-->|设备调用与回执| M["jarvis_glasses<br/>设备 MCP"]
     M <--> H
 ```
@@ -23,7 +25,8 @@ flowchart LR
 | --- | --- | --- |
 | 眼镜与手机 | 接管唤醒、收音、镜片显示、眼镜播放、设备设置和媒体导入。区分蓝牙连接、佩戴状态、输入就绪和实际音频输出设备。 | [SDK 索引](sdk/README.md)、[JarvisBridge](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) |
 | 手机与 Mac | 关联轮次、传输与补交，区分采集完成、请求送达和结果返回。手机保留设备与历史界面，不能成为第二个 Codex 入口。 | [Android 界面](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)、[jarvisd](../server/jarvis/jarvisd.py) |
-| Mac 与 Codex | 绑定主对话，传入原始语音和设备上下文，传递工具请求、询问与回应，按需提供媒体。Codex 内部的会话组织、权限判定和 Agent 调度均由 Codex 管理。 | [Codex 会话适配](../server/jarvis/codex_hub.py)、[工具注册](../server/jarvis/register_mcp.py) |
+| 小爱音箱与 Mac | 在音箱上筛选呼叫词与完整识别结果。JavaScript 转接问答，音箱逐句播报。不经手机或眼镜。 | [音箱程序](../server/xiaoai/device/)、[网关](../server/xiaoai/gateway.mjs)、[主对话转接](../server/jarvis/xiaoai_gateway.py) |
+| Mac 与 Codex | 绑定主对话，传入眼镜原声或音箱识别文字和对应的设备上下文，传递工具请求、询问与回应，按需提供媒体。Codex 内部的会话组织、权限判定和 Agent 调度均由 Codex 管理。 | [Codex 会话适配](../server/jarvis/codex_hub.py)、[工具注册](../server/jarvis/register_mcp.py) |
 
 ## 交互如何衔接
 
@@ -35,7 +38,7 @@ Codex 需要知道这是一轮眼镜语音交互，包括当前设备状态、�
 
 ### 语音、显示和拍摄
 
-语音是主对话的基本输入和输出。显示和拍摄由设备能力决定。未打开全屏应用、退出页面或页面断线时，语音交互应能独立进行。页面生命周期不控制 Codex 会话或任务。当前只在 Display 上开发和验收，不能从这一分工推断其他设备已适配。
+语音是主对话的基本输入和输出。显示和拍摄由设备能力决定。未打开全屏应用、退出页面或页面断线时，语音交互应能独立进行。页面生命周期不控制 Codex 会话或任务。镜片和摄像头路径适用于 Display。[小爱音箱](../server/xiaoai/README.md)单独验收识别事件和设备播报。
 
 - **未打开全屏页面**　文字使用提词器，图片使用简报卡片。两者继续走[既有显示路径](sdk/05-display-hud-and-virtual-band.md)，不等待网页连接。采集和调取媒体走[相机与媒体路径](sdk/04-camera-and-media-pipeline.md)。
 - **[全屏对话试用](../app/src/webProbe/README.md#真实对话试用)**　用户手动打开「Jarvis」后，[页面](../app/src/main/assets/live/live.js)呈现手机现有的语音轮次、回答正文、翻页进度和图片。[手机](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/LiveLens.kt)只保留当前视图，退出网页或失去心跳后新的显示请求继续走原路径。网页不能新建对话、授权操作或直接访问 Mac。已配置的入口随普通构建保留，[联网验证](sdk/07-jarvisd-bridge-and-mcp-api.md#镜片联网验证)随手机与 Mac 连接自动就绪。
@@ -101,7 +104,7 @@ Codex 需要知道这是一轮眼镜语音交互，包括当前设备状态、�
 | 11 | [执行中追加原声](#长任务仍在执行时)已有模拟验证。[停止呈现](../server/jarvis/jarvisd.py)保留主对话任务。 | 在原轮次结束前验证追加要求确已送达。分别验证停止播报、结束交谈、真正停止目标任务及重戴后主动查询进度。不能以眼镜静音或桥接收到文件作为成功依据。 |
 | 12 | 手机对话页只供回看，已移除文字、附图和独立录音入口。[设备条件](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/GlassesInteraction.kt)检查连接、摘下及镜腿合拢。[「我的」页面](../app/src/main/kotlin/com/parallelarc/jarvis/settings/SettingsScreen.kt)单独承载舞台，[渲染器](../app/src/main/kotlin/com/parallelarc/jarvis/stage/Stage.kt)随模型视图释放。 | 佩戴状态未知时仍允许已连接的眼镜。实测状态上报、设备切换以及断开后的历史和设置。核对冷启动和离开「我的」后首页的渲染负载。 |
 | 13 | [手机待发队列](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceOutbox.kt)保留已编码的输入。Mac 按文件去重，过期轮次补交不接管新一轮。 | [文件接收与执行](sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)之间仍有异常退出窗口。补交沿用原时间和当时页面，核对换网、音频路由丢失及重戴不续播。 |
-| 14 | [手机桥接](sdk/07-jarvisd-bridge-and-mcp-api.md#连接就绪与熄屏)按同一电脑的已知地址重连，收到就绪消息后补交。已验证 Tailscale 通路恢复后自动连回。已绑定主对话不可用时报告错误。 | 用同一组设备验证首次使用、换网和主会话恢复。核对统一设备查询能否区分状态未知、能力不可用和数据过期。 |
+| 14 | [音箱入口](../server/xiaoai/README.md)已通过本机模拟联测，仍需核对设备事件、原生语音是否抢答以及跨入口追问。[手机桥接](sdk/07-jarvisd-bridge-and-mcp-api.md#连接就绪与熄屏)按同一电脑的已知地址重连，收到就绪消息后补交。已验证 Tailscale 通路恢复后自动连回。已绑定主对话不可用时报告错误。 | 用同一组设备验证首次使用、换网和主会话恢复。核对统一设备查询能否区分状态未知、能力不可用和数据过期。 |
 | 15 | [全屏对话](sdk/05-display-hud-and-virtual-band.md#手动打开全屏应用)由用户打开，复用现有文稿、翻页和投图工具。未打开时仍用提词器与免登录图片简报。[首次配置](../app/src/main/kotlin/com/parallelarc/jarvis/setup/Onboarding.kt)跳过实体手环，保留虚拟手环调试。 | 简报已验证换图和返回文字。全屏入口已验证待机、文字绘制回执和锁屏拔线后的双向通信。手机与 Mac 仍可能断开。需在真实对话中核对跟读、手动停播、连续换图和追问，再验证拍摄、导入与页面共存。 |
 
 ## 现有传输约束

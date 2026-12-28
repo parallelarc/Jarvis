@@ -4,7 +4,7 @@
 
 [Android 桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 与 [Mac 服务](../../server/jarvis/jarvisd.py) 通过 WebSocket 交换状态和事件，另有 HTTP 请求接口。配置和启动见[服务手册](../../server/jarvis/README.md)。
 
-日常语音来自眼镜，手机对话页负责查阅历史。旧客户端的文字、附图、气泡重播、投屏和主对话重绑接口已移除。旧设备控制调用的存在不代表开放独立的手机对话入口。分工见[系统架构](../ARCHITECTURE.md)。
+眼镜的日常语音经手机传入，手机对话页负责查阅历史。小爱音箱单独接入下文的 JavaScript 网关。旧客户端的文字、附图、气泡重播、投屏和主对话重绑接口已移除。旧设备控制调用的存在不代表开放独立的手机对话入口。分工见[系统架构](../ARCHITECTURE.md)。
 
 ---
 
@@ -26,6 +26,14 @@
 `device.state` 分别声明输入与合成能力。两项同时上报时，手机与 Mac 之间不得传实时音频帧。第 3 节按方向说明兼容行为。
 
 ---
+
+### 小爱音箱入口
+
+[配对](../../server/xiaoai/README.md)后，`jarvisd` 按配置启动 [Node.js 子进程](../../server/xiaoai/gateway.mjs)。音箱以独立凭据向配对的 Mac 地址发起 HTTPS `POST /utterance`，使用 `Authorization: Bearer`。只信任配对文件内的证书。音箱不持有手机桥接令牌。网关与主服务用进程管道交换逐行 JSON，不开放通用文字对话、工具调用或远程命令接口。
+
+- [设备端](../../server/xiaoai/device/main.go)只提交命中呼叫词的 `SpeechRecognizer.RecognizeResult` 最终文本。请求带 `id` 和 `text`。存在事件标识时由它派生请求标识，否则本次生成。网关核对前缀后只提交本次问题。进程内保留最近 512 个已接收标识，重复请求返回 409。单个请求未结束时其他请求返回 429。
+- [主服务](../../server/jarvis/xiaoai_gateway.py)通过原有 `CodexHub.ask_master` 发送带音箱上下文的文字，复用同一主对话与轮次锁。眼镜交互或主对话忙时返回 `busy`。音箱输入不追加到眼镜语音轮次，不自动授予权限，不使用眼镜输出队列。历史中移除本次设备提示，保留识别原文与回答。
+- 响应为逐行 JSON，`say` 是本句朗读文字，`done` 表示回答流正常结束，`error` 指示忙碌或结果未知。保留没有句末标点的尾句，代码块只读提示。Web 请求断开后已发出的电脑任务可能继续执行。网关不自动重发或把迟到回复转给另一轮。播放器实际发声、与系统回复是否重叠仍需真机核对。
 
 ## 2. REST API 接口清单（`/api/v1/*`）
 

@@ -38,8 +38,10 @@ Android 构建无需下载或打包语音模型。真机播报依赖手机已安
 Mac 服务测试在独立进程中运行。常驻服务加载新代码的方法见[服务手册](server/jarvis/README.md)。
 
 ```sh
-(cd server/jarvis && "$HOME/Library/Caches/jarvis-build/p1/venv/bin/python" -m unittest -v test_jarvis.py test_portal_probe.py)
+(cd server/jarvis && "$HOME/Library/Caches/jarvis-build/p1/venv/bin/python" -m unittest -v test_jarvis.py test_portal_probe.py test_xiaoai.py)
 ```
+
+涉及小爱音箱时按[静默验证](server/xiaoai/README.md#静默验证)核对设备事件、JavaScript 分句和主对话联测。未准备好音箱时使用回环连接，单独报告真机限制。
 
 仅改文档时，检查维护规则、相对链接、命令和源码引用。以下命令可核对软链接和 Git 已跟踪的变更，新文件另行检查。
 

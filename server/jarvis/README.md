@@ -10,6 +10,8 @@
 - [Codex 会话适配](codex_hub.py) 需要已登录的本机共享控制服务。默认套接字为 `~/.codex/app-server-control/app-server-control.sock`。日常对话使用持久的「Jarvis · 眼镜主控」会话。局域网、USB 转发和远程网络地址应指向同一台 Mac。
 - [服务入口](jarvisd.py) 默认监听端口 `18768`。自定义端口时检查服务、手机、工具请求和 USB 转发是否一致。
 
+[小爱音箱](../xiaoai/README.md)按需启用。服务启动时检测支持目录中的 `xiaoai/server.json`。存在时才启动 JavaScript 网关，需确保服务的 PATH 能找到 `node`。未配对时不监听音箱端口，不改变眼镜的连接条件。网关失败时独立重试。
+
 ## 操作及影响
 
 | 命令 | 行为 |
