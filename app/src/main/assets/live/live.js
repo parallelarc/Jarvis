@@ -22,6 +22,7 @@
     const normal = parseFloat(getComputedStyle(lines).fontSize);
     // Tighten leading on full pages before reducing glyph size. Keep the phone's page breaks.
     const rows = lines.textContent.split('\n').length;
+    lines.classList.toggle('single',rows === 1 && lines.scrollWidth <= box.clientWidth);
     if (lines.scrollHeight > box.clientHeight) {
       lines.style.lineHeight = Math.max(1.14, Math.floor(box.clientHeight / rows) / normal);
     }
@@ -34,11 +35,20 @@
     for (let size = normal; !fits() && size > 12;) lines.style.fontSize = --size+'px';
   }
   function resize() {
-    node('lens').style.transform = 'translate(-50%,-50%) scale(' + Math.min(innerWidth,innerHeight)/600 + ')';
+    // On glasses innerWidth can include the overflowing canvas. Scaling from it magnifies the overflow.
+    const viewport = window.visualViewport, root = document.documentElement;
+    const width = viewport?.width || root.clientWidth, height = viewport?.height || root.clientHeight;
+    if (!width || !height) return;
+    const lens = node('lens');
+    lens.style.left = ((viewport?.offsetLeft || 0) + width/2) + 'px';
+    lens.style.top = ((viewport?.offsetTop || 0) + height/2) + 'px';
+    lens.style.transform = 'translate(-50%,-50%) scale(' + Math.min(width,height)/600 + ')';
     fitBody();
   }
   resize();
   addEventListener('resize',resize);
+  window.visualViewport?.addEventListener('resize',resize);
+  window.visualViewport?.addEventListener('scroll',resize);
   document.fonts?.ready.then(fitBody);
   document.fonts?.addEventListener('loadingdone',fitBody);
   function send(data) {

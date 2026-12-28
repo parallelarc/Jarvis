@@ -10,28 +10,30 @@
 :root {--ui:system-ui,"Noto Sans CJK SC",sans-serif;--mono:monospace}
 * {box-sizing:border-box}
 html,body {margin:0;width:100%;height:100%;overflow:hidden;background:black;color:#f1f6fc;font-family:var(--ui)}
+body {position:fixed;inset:0}
 h2,p {margin:0}
 /*LENS_CSS*/
-/* One centered content area on the 600px reference canvas, including images and connection hints. */
-#lens {position:absolute;top:50%;left:50%;width:448px;height:304px;overflow:hidden;transform-origin:center;user-select:none;touch-action:none}
+/* Keep the full square for images. Inset the text, not the canvas. */
+#lens {--gutter:36px;position:absolute;top:50%;left:50%;width:600px;height:600px;overflow:hidden;transform:translate(-50%,-50%);transform-origin:center;user-select:none;touch-action:none}
 #lens .screen {animation:none;width:100%;height:100%;background:transparent}
-#lens .lens-head,#lens .lens-foot,#lens .timeline,#lens .copy {left:0;right:0}
-#lens .lens-head,#lens .lens-foot {justify-content:center;gap:24px}
-#lens .lens-head {top:0}
-#lens .right-info {color:#d2dfec;font-size:23px}
-#lens .paged .right-info {font-size:28px;font-weight:600;color:var(--cyan)}
-#orbPane {position:absolute;inset:36px 0 0;display:flex;flex-direction:column;align-items:center}
+#lens .lens-head,#lens .lens-foot,#lens .timeline,#lens .copy {left:var(--gutter);right:var(--gutter)}
+#lens .lens-head,#lens .lens-foot {justify-content:center;gap:28px;font-size:26px;height:38px;line-height:38px}
+#lens .lens-head {top:var(--gutter)}
+#lens .right-info {color:#d2dfec;font-size:25px}
+#lens .paged .right-info {font-size:30px;font-weight:600;color:var(--cyan)}
+#orbPane {position:absolute;inset:78px 0 52px;display:flex;flex-direction:column;align-items:center}
 #lens .orb {position:static;transform:none;flex:1 1 0;min-height:0;width:100%;object-fit:contain}
-#lens .invite {position:static;width:100%;padding-bottom:4px}
-#lens .invite h2 {font-size:32px;line-height:1.25}
-#lens .invite p {margin:6px auto 0;font-size:24px;line-height:1.35;color:#d2dfec;overflow-wrap:anywhere}
+#lens .invite {position:static;width:100%;padding:0 var(--gutter)}
+#lens .invite h2 {font-size:38px;line-height:1.25}
+#lens .invite p {margin:14px auto 0;font-size:26px;line-height:1.35;color:#d2dfec;overflow-wrap:anywhere}
 #lens .invite p:empty {display:none}
-#lens .copy {top:36px;bottom:40px;display:flex;align-items:center}
-#lens .lens-foot {bottom:4px;height:32px;font-size:24px;color:#e0edf6}
-#lens .timeline {bottom:0}
-#lens .lines {width:100%;min-width:0;margin:0;white-space:pre;overflow-wrap:anywhere;font-size:28px;line-height:1.55;letter-spacing:.25px;tab-size:2}
+#lens .copy {top:92px;bottom:108px;display:flex;align-items:center}
+#lens .lens-foot {bottom:52px;color:#e0edf6}
+#lens .timeline {bottom:var(--gutter)}
+#lens .lines {width:100%;min-width:0;margin:0;white-space:pre;overflow-wrap:anywhere;font-size:34px;line-height:1.55;letter-spacing:.25px;tab-size:2}
+#lens .lines.single {text-align:center}
 #lens .photo {display:block;width:100%;height:100%;object-fit:contain;background:#000}
-#signal {position:absolute;inset:0 0 auto;z-index:3;text-align:center;color:#ffc179;background:#020509;font-size:24px;line-height:32px}
+#signal {position:absolute;inset:var(--gutter) 0 auto;z-index:3;text-align:center;color:#ffc179;background:#020509;font-size:26px;line-height:38px}
 [hidden] {display:none!important}
 </style>
 </head>

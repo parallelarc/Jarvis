@@ -30,17 +30,53 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
       };
     });
     await page.goto('https://lens.invalid/test/');
+    // Reproduce the glasses' scroll-inflated window dimensions, including a transient system overlay.
+    const bounds = await page.evaluate(() => {
+      const rect = () => {
+        const {x,y,width,height} = document.getElementById('lens').getBoundingClientRect();
+        return [x,y,width,height].map(Math.round);
+      };
+      const viewport = window.visualViewport;
+      for (const dimension of ['innerWidth','innerHeight']) {
+        Object.defineProperty(window,dimension,{value:750,configurable:true});
+      }
+      dispatchEvent(new Event('resize'));
+      const full = rect();
+      Object.defineProperty(viewport,'height',{value:540,configurable:true});
+      viewport.dispatchEvent(new Event('resize'));
+      const reduced = rect();
+      Object.defineProperty(viewport,'offsetTop',{value:60,configurable:true});
+      viewport.dispatchEvent(new Event('scroll'));
+      const shifted = rect();
+      delete viewport.height;
+      delete viewport.offsetTop;
+      viewport.dispatchEvent(new Event('resize'));
+      const restored = rect();
+      const descriptor = Object.getOwnPropertyDescriptor(window,'visualViewport');
+      Object.defineProperty(window,'visualViewport',{value:null,configurable:true});
+      dispatchEvent(new Event('focus'));
+      const fallback = rect();
+      Object.defineProperty(window,'visualViewport',descriptor);
+      return [full,reduced,shifted,restored,fallback];
+    });
+    assert.deepEqual(bounds,[[0,0,600,600],[30,0,540,540],[30,60,540,540],[0,0,600,600],[0,0,600,600]]);
     const render = async frame => {
       await page.evaluate(f => clients.at(-1).frame(f), frame);
       await page.waitForFunction(r => clients.at(-1).sent.includes('draw:' + r), frame.revision, {timeout:2000});
+      if (frame.mode === 'image') {
+        const box = await page.locator('#picture').boundingBox();
+        assert.equal(box.width, Math.min(page.viewportSize().width,page.viewportSize().height));
+        assert.equal(box.height, box.width);
+      }
       const outside = await page.evaluate(() => {
+        const {clientWidth:innerWidth,clientHeight:innerHeight} = document.documentElement;
         const scale = Math.min(innerWidth,innerHeight)/600;
-        const dx = 224*scale + 0.5, dy = 152*scale + 0.5;
-        const selectors = ['#lens','.lens-id','#detail','.orb','#phase','#caption','#body','#foot','#pager','#track','#picture','#signal'];
+        const selectors = ['#lens','.lens-id','#detail','.orb','#phase','#caption','#body','#foot','#pager','#track','#picture'];
         return selectors.filter(selector => {
           const r = document.querySelector(selector).getBoundingClientRect();
-          return r.width && (r.left < innerWidth/2-dx || r.right > innerWidth/2+dx ||
-            r.top < innerHeight/2-dy || r.bottom > innerHeight/2+dy);
+          const half = (['#lens','.orb','#picture'].includes(selector) ? 300 : 264)*scale + .5;
+          return r.width && (r.left < innerWidth/2-half || r.right > innerWidth/2+half ||
+            r.top < innerHeight/2-half || r.bottom > innerHeight/2+half);
         });
       });
       assert.deepEqual(outside,[],frame.mode);
@@ -48,21 +84,22 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
     const draw = async (text, revision, {mode='speak', index=0, count=2} = {}) => {
       await render({text, revision, mode, index, count});
       const metrics = await page.evaluate(() => {
+        const {clientWidth:innerWidth,clientHeight:innerHeight} = document.documentElement;
         const el = document.getElementById('body');
         const range = document.createRange();
         range.selectNodeContents(el);
         const rects = [...range.getClientRects()].filter(r => r.width);
         const rect = id => document.getElementById(id).getBoundingClientRect();
         const head = rect('detail'), bar = rect('foot'), status = rect('status'), track = rect('track');
-        const scale = innerWidth / 600, top = (innerHeight - innerWidth) / 2;
+        const scale = Math.min(innerWidth,innerHeight) / 600;
+        const top = innerHeight/2 - 300*scale, left = innerWidth/2 - 300*scale;
         return {text:el.textContent, lines:rects.length,
-          margin:Math.min(...rects.flatMap(r => [r.left, innerWidth-r.right])),
+          margin:(Math.min(...rects.flatMap(r => [r.left, innerWidth-r.right]))-left)/scale,
           action:document.getElementById('action').innerText,
-          inBand:head.top >= top + 147*scale && head.bottom < rects[0].top &&
+          inBand:head.top <= top + 60*scale && head.bottom < rects[0].top &&
             rects.at(-1).bottom < bar.top && status.height > 0 &&
             status.left >= innerWidth*.12 && status.right <= innerWidth*.88 &&
-            bar.bottom <= top + 453*scale && (!track.height ||
-              (bar.bottom < track.top && track.bottom <= top + 453*scale)),
+            bar.bottom >= top + 540*scale && (!track.height || bar.bottom < track.top),
           fits:el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.parentElement.clientHeight};
       });
       assert.equal(metrics.action, {stream:'正在生成',speak:'正在播报',follow:'可直接追问',read:'阅读中',ask:'正在听，请直接回答'}[mode]);
@@ -70,8 +107,8 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
       return metrics;
     };
     let revision = 0;
-    for (const width of [600, 480]) {
-      await page.setViewportSize({width,height:600});
+    for (const [width,height] of [[600,600],[480,600],[720,480]]) {
+      await page.setViewportSize({width,height});
       for (const [mode,text] of [['home',''],['start',''],['listen','00:05'],['think','Codex 正在重试 · 123 秒']]) {
         await render({mode,text,revision:++revision,count:0,index:0});
         const stack = await page.evaluate(() => {
@@ -91,17 +128,18 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
         const metrics = await draw(text, ++revision);
         assert.equal(metrics.text,text);
         assert.equal(metrics.lines,n);
-        assert.ok(metrics.margin >= width * .12);
+        assert.ok(metrics.margin >= 35 && metrics.margin < 52);
         assert.ok(metrics.fits);
       }
       assert.ok((await draw(Array(6).fill('W'.repeat(30)).join('\n'), ++revision)).fits);
-      // The wearer could read seven centered lines but could not see the upper-right corner.
+      // Keep the page number near the center even on a wide viewport.
       for (const [mode,index,count] of [['stream',0,2],['speak',1,2],['follow',1,3],['read',2,3],['read',11,12]]) {
         const text = Array(6).fill('左' + '中'.repeat(13) + '右').join('\n');
         const metrics = await draw(text, ++revision, {mode,index,count});
         assert.ok(metrics.fits);
         assert.equal(metrics.lines,6);
         const layout = await page.evaluate(() => {
+          const innerWidth = document.documentElement.clientWidth;
           const number = document.getElementById('detail');
           const body = document.getElementById('body');
           const head = number.getBoundingClientRect();
@@ -110,11 +148,11 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
             centered:head.left >= innerWidth/4 && head.right <= innerWidth*3/4,
           };
         });
-        assert.deepEqual(layout,{page:(index+1)+' / '+count,size:'28px',bodySize:'28px',centered:true});
+        assert.deepEqual(layout,{page:(index+1)+' / '+count,size:'30px',bodySize:'34px',centered:true});
       }
       const single = await draw(Array(7).fill('单页').join('\n'), ++revision, {count:1});
       assert.ok(single.fits);
-      assert.equal(await page.locator('#body').evaluate(el => getComputedStyle(el).fontSize),'28px');
+      assert.equal(await page.locator('#body').evaluate(el => getComputedStyle(el).fontSize),'34px');
       assert.match(await page.locator('#detail').innerText(),/^\d{2}:\d{2}$/);
       await draw('请选择', ++revision, {mode:'ask', count:0});
     }
@@ -122,23 +160,23 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
     await page.keyboard.press('ArrowRight');
     assert.ok(await page.evaluate(r => clients[0].sent.includes('next:' + r),revision));
     await page.evaluate(() => {
-      clients[0].frame({text:'旧',mode:'read',revision:50,count:2,index:1});
+      clients[0].frame({text:'旧',mode:'read',revision:100,count:2,index:1});
       dispatchEvent(new Event('pagehide'));
       dispatchEvent(new Event('pageshow'));
-      clients[0].frame({text:'过期',mode:'read',revision:51,count:2,index:1});
+      clients[0].frame({text:'过期',mode:'read',revision:101,count:2,index:1});
     });
-    assert.equal((await draw('当前',52,{mode:'read',index:1})).text,'当前');
+    assert.equal((await draw('当前',102,{mode:'read',index:1})).text,'当前');
     assert.equal(await page.locator('#detail').innerText(),'2 / 2');
-    assert.deepEqual(await page.evaluate(() => clients[1].sent.filter(s => !s.startsWith('ping:'))),['ready','draw:52']);
+    assert.deepEqual(await page.evaluate(() => clients[1].sent.filter(s => !s.startsWith('ping:'))),['ready','draw:102']);
     await page.evaluate(() => {
-      clients[1].frame({mode:'think',text:'',revision:53});
+      clients[1].frame({mode:'think',text:'',revision:103});
       const start = Date.now();
       Date.now = () => start + 5000;
     });
     await page.waitForFunction(() => document.getElementById('caption').textContent.includes('5 秒'), null, {timeout:2000});
     await page.evaluate(() => dispatchEvent(new Event('focus')));
     assert.equal(await page.evaluate(() => clients.length),3);
-    assert.equal((await draw('恢复',54)).text,'恢复');
+    assert.equal((await draw('恢复',104)).text,'恢复');
     assert.deepEqual(errors,[]);
   } finally {
     await browser.close();
