@@ -366,7 +366,7 @@ class GlassesService : Service() {
         }
         val builder = Notification.Builder(this, LIVE_CHANNEL_ID)
             .setContentTitle(title)
-            .setContentText("通过眼镜与 Codex 对话")
+            .setContentText("通过眼镜与 Jarvis 对话")
             .setSmallIcon(R.drawable.ic_stat_jarvis)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_STATUS)

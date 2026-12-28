@@ -515,6 +515,8 @@ class VoiceQuestionTests(unittest.TestCase):
         status = self.log.wait_for(lambda m: m["type"] == "hud.show" and m.get("waitLabel"), 2)
         self.assertIsNotNone(status)
         self.assertEqual(status["turnId"], "retry")
+        self.assertEqual(status["waitLabel"], "Jarvis 正在重试")
+        self.assertEqual(status["text"], "◐ Jarvis 正在重试…")
         self.assertEqual(self.log.of_type("tts.start"), [])
         event("item/completed", item={"type": "agentMessage", "id": "reply", "text": "十一。"})
         self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "tts.clause", 2))

@@ -67,6 +67,8 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
         const box = await page.locator('#picture').boundingBox();
         assert.equal(box.width, Math.min(page.viewportSize().width,page.viewportSize().height));
         assert.equal(box.height, box.width);
+      } else {
+        assert.equal(await page.locator('#title').textContent(),['ask','choice'].includes(frame.mode) ? 'Jarvis 提问' : 'Jarvis');
       }
       const outside = await page.evaluate(() => {
         const {clientWidth:innerWidth,clientHeight:innerHeight} = document.documentElement;
@@ -109,7 +111,7 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
     let revision = 0;
     for (const [width,height] of [[600,600],[480,600],[720,480]]) {
       await page.setViewportSize({width,height});
-      for (const [mode,text] of [['home',''],['start',''],['listen','00:05'],['think','Codex 正在重试 · 123 秒']]) {
+      for (const [mode,text] of [['home',''],['start',''],['listen','00:05'],['think','Jarvis 正在重试 · 123 秒']]) {
         await render({mode,text,revision:++revision,count:0,index:0});
         const stack = await page.evaluate(() => {
           const [head,orb,phase,caption] = ['.lens-head','.orb','#phase','#caption'].map(s => document.querySelector(s).getBoundingClientRect());
@@ -181,9 +183,10 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
       Date.now = () => start + 5000;
     });
     await page.waitForFunction(() => document.getElementById('caption').textContent.includes('5 秒'), null, {timeout:2000});
+    assert.equal(await page.locator('#caption').innerText(),'等待 Jarvis 回复 · 5 秒');
     await page.evaluate(() => dispatchEvent(new Event('focus')));
     assert.equal(await page.evaluate(() => clients.length),3);
-    assert.equal((await draw('恢复',104)).text,'恢复');
+    assert.equal((await draw('介绍 Codex',104)).text,'介绍 Codex');
     assert.deepEqual(errors,[]);
   } finally {
     await browser.close();

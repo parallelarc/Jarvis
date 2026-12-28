@@ -93,7 +93,7 @@
     show('track',paged);
     node('surface').className = 'screen' + (orb ? mode === 'home' ? ' home' : ' wait' : '');
     if (paged) node('surface').classList.add('paged');
-    label('title',mode === 'ask' ? 'Codex 提问' : orb || mode === 'notice' ? 'Jarvis' : 'Codex');
+    label('title',mode === 'ask' ? 'Jarvis 提问' : 'Jarvis');
     label('detail',paged ? (index + 1) + ' / ' + count : clock());
     if (orb) {
       if (mode === 'think' && (prev?.mode !== 'think' || prev.turn !== f.turn)) waitingSince = Date.now();
@@ -219,7 +219,7 @@
   setInterval(() => {
     if (suspended || document.hidden || frame?.mode !== 'think') return;
     const seconds = Math.floor((Date.now()-waitingSince)/1000);
-    if (seconds >= 3) label('caption',(frame.text || '等待 Codex 回复') + ' · ' + seconds + ' 秒');
+    if (seconds >= 3) label('caption',(frame.text || '等待 Jarvis 回复') + ' · ' + seconds + ' 秒');
   },1000);
   setInterval(() => { if (!suspended && frame?.count <= 1) label('detail',clock()); },10000);
   resume();

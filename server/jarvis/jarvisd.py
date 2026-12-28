@@ -2249,7 +2249,8 @@ class JarvisHubState:
                         await phrase_queue.put(piece)
                 await self.send_json("chat.activity", turnId=turn_id, label=label)
                 if push_to_hud and self.turn_id == turn_id and self.phase == "thinking" and not self.streaming_answer.strip():
-                    await self.send_json("hud.show", text=f"◐ Jarvis {label}…", sizeSp=28, paged=True,
+                    status = label if label == RETRY_ACTIVITY else f"Jarvis {label}"
+                    await self.send_json("hud.show", text=f"◐ {status}…", sizeSp=28, paged=True,
                                          turnId=turn_id, waitLabel=label)
 
             async def ask_wearer(question: str) -> tuple[str, str, str] | None:
@@ -2472,14 +2473,16 @@ class JarvisHubState:
             if speaker_task is not None:
                 await phrase_queue.put("抱歉，调用主控会话时出了点问题，请在电脑上查看。")
                 await phrase_queue.put(None)
+            message = "Jarvis 暂时无法回答，请在电脑上查看" if "codex" in str(exc).lower() else str(exc)
+            hud = f"! 执行出错\n{message[:28]}"
             if push_to_hud:
-                await self.push_hud(f"! 执行出错\n{str(exc)[:28]}")
+                await self.push_hud(hud)
             await self.send_json(
                 "turn.summary",
                 turnId=turn_id,
                 transcript=transcript,
-                answer=f"执行出错：{exc}",
-                hud=f"! 执行出错\n{str(exc)[:28]}",
+                answer=f"执行出错：{message}",
+                hud=hud,
                 images=attached_images,
             )
             if speaker_task is not None:
