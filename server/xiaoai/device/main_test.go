@@ -141,11 +141,26 @@ func TestLoopback(t *testing.T) {
 	}
 	var played []string
 	sp.say = func(_ context.Context, text string) error { played = append(played, text); return nil }
-	input, _ := recognize([]byte(result), c.Prefix)
-	for i := 0; i < 2; i++ {
-		if err := sp.ask(context.Background(), input); err != nil {
-			t.Fatal(err)
+	if c.Mode != "direct" || c.Prefix != "" {
+		t.Fatal("default pairing requires an extra name")
+	}
+	calls := 0
+	route := router{prefix: c.Prefix, stop: func() {}, send: func(input utterance) {
+		calls++
+		for i := 0; i < 2; i++ {
+			if err := sp.ask(context.Background(), input); err != nil {
+				t.Fatal(err)
+			}
 		}
+	}}
+	now := time.Now()
+	for i, text := range []string{"小爱同学，关客厅的灯", "小爱同学，八加三等于几", "打开空调"} {
+		route.receive(finalEvent(string(rune('a'+i)), text), now)
+		now = now.Add(time.Second)
+		route.flush(now)
+	}
+	if calls != 1 {
+		t.Fatal("incorrect number of Mac requests")
 	}
 	if strings.Join(played, "/") != "十一。/下一句" {
 		t.Fatal("lost, repeated or unordered speech")

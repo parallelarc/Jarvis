@@ -6,11 +6,12 @@ import { isIPv4 } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-const [host, prefix = '贾维斯', portText = '18769'] = process.argv.slice(2);
+const [host, selection = '--direct', portText = '18769'] = process.argv.slice(2);
+const route = selection === '--direct' ? { mode: 'direct' } : { prefix: selection };
 const port = Number(portText);
 if (!isIPv4(host) || host === '0.0.0.0' || !Number.isInteger(port) || port < 1024 || port > 65535 ||
-    !prefix.trim() || prefix !== prefix.trim() || prefix.length > 32) {
-  throw new Error('用法：node pair.mjs <Mac 的固定 IPv4 地址> [呼叫词] [端口]');
+    !selection.trim() || selection !== selection.trim() || selection.length > 32) {
+  throw new Error('用法：node pair.mjs <Mac 的固定 IPv4 地址> [--direct 或旧呼叫词] [端口]');
 }
 const support = process.env.JARVIS_APP_SUPPORT || join(homedir(), 'Library/Application Support/Jarvis');
 const target = join(support, 'xiaoai');
@@ -32,8 +33,8 @@ try {
   rmSync(join(dir, 'cert.conf'));
   const cert = readFileSync(join(dir, 'server.crt'), 'utf8');
   const url = 'https://' + host + ':' + port + '/utterance';
-  writeFileSync(join(dir, 'speaker.json'), JSON.stringify({ url, cert, secret, prefix }));
-  writeFileSync(join(dir, 'server.json'), JSON.stringify({ host, port, secret, prefix }));
+  writeFileSync(join(dir, 'speaker.json'), JSON.stringify({ url, cert, secret, ...route }));
+  writeFileSync(join(dir, 'server.json'), JSON.stringify({ host, port, secret, ...route }));
   renameSync(dir, target);
   console.log('已生成小爱配对文件。只将 speaker.json 交给音箱。重启 jarvisd 后生效。');
 } finally {

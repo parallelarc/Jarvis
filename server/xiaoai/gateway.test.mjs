@@ -1,6 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sentences } from './gateway.mjs';
+import { gateway, sentences } from './gateway.mjs';
+
+test('an incomplete or ambiguous pairing never enables direct input', () => {
+  for (const fields of [{}, { prefix: ' ' }, { mode: 'unknown' }, { mode: 'direct', prefix: '贾维斯' }]) {
+    assert.throws(() => gateway({ secret: 'x'.repeat(32), ...fields }), /incomplete pairing/);
+  }
+});
 
 test('speak the first complete sentence immediately and flush the tail once', () => {
   const played = [];

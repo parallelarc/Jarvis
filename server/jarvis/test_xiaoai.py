@@ -82,12 +82,14 @@ class Peer:
 
 
 @unittest.skipUnless(shutil.which("node") and shutil.which("openssl"), "needs Node.js and openssl")
-class LoopbackTests(unittest.IsolatedAsyncioTestCase):
+class GatewayFixture(unittest.IsolatedAsyncioTestCase):
+    pairing_args = ()
+
     async def asyncSetUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         directory = Path(folder) / "xiaoai"
         pair = await asyncio.create_subprocess_exec(
-            "node", str(ENTRY.with_name("pair.mjs")), "127.0.0.1",
+            "node", str(ENTRY.with_name("pair.mjs")), "127.0.0.1", *self.pairing_args,
             env={**os.environ, "JARVIS_APP_SUPPORT": folder}, stdout=asyncio.subprocess.DEVNULL,
         )
         self.assertEqual(await pair.wait(), 0)
@@ -119,14 +121,27 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
         self.client = await self.enterAsyncContext(httpx.AsyncClient(verify=tls, trust_env=False))
         self.auth = {"Authorization": "Bearer " + device["secret"]}
 
+
+class LegacyPairingTests(GatewayFixture):
+    pairing_args = ("贾维斯",)
+
+    async def test_pairing_keeps_its_original_scope(self):
+        self.peer.release.set()
+        for text, status in (("普通小爱对话", 400), ("贾维斯，检查构建", 200)):
+            res = await self.client.post(self.url, headers=self.auth, json={"id": "a" * 32, "text": text})
+            self.assertEqual(res.status_code, status)
+        self.assertEqual(self.peer.inputs, [[{"type": "text", "text": XIAOAI_NOTE + "检查构建"}]])
+
+
+class LoopbackTests(GatewayFixture):
     async def test_filter_duplicate_busy_and_followup(self):
-        body = {"id": "a" * 32, "text": "贾维斯，八加三等于几"}
+        body = {"id": "a" * 32, "text": "八加三等于几"}
         self.assertEqual((await self.client.post(self.url, json=body)).status_code, 401)
 
         async def post(**changes):
             return await self.client.post(self.url, headers=self.auth, json={**body, **changes})
 
-        self.assertEqual((await post(text="普通小爱对话")).status_code, 400)
+        self.assertEqual((await post(text=" ，。")).status_code, 400)
         self.assertFalse(self.peer.inputs)
         first = asyncio.create_task(post())
         await asyncio.wait_for(self.peer.start.wait(), 2)
@@ -138,7 +153,7 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
             {"say": "十一。"}, {"say": "下一句"}, {"done": True},
         ])
         self.assertEqual((await post()).status_code, 409)
-        self.assertEqual((await post(id="c" * 32, text="贾维斯，再加六呢")).status_code, 200)
+        self.assertEqual((await post(id="c" * 32, text="再加六呢")).status_code, 200)
         self.assertEqual(len(self.peer.inputs), 2)
         for inputs, question in zip(self.peer.inputs, ("八加三等于几", "再加六呢")):
             self.assertEqual(inputs, [{"type": "text", "text": XIAOAI_NOTE + question}])
@@ -153,13 +168,13 @@ class LoopbackTests(unittest.IsolatedAsyncioTestCase):
             cwd=ENTRY.parent / "device", env={**os.environ, "JARVIS_SPEAKER_FIXTURE": str(self.fixture)},
         )
         self.assertEqual(await child.wait(), 0)
-        self.assertEqual(len(self.peer.inputs), 1)
+        self.assertEqual(self.peer.inputs, [[{"type": "text", "text": XIAOAI_NOTE + "八加三等于几"}]])
 
     async def test_partial_response_is_not_success(self):
         self.peer.release.set()
         self.peer.status = "failed"
         response = await self.client.post(
-            self.url, headers=self.auth, json={"id": "d" * 32, "text": "贾维斯，请检查进度"},
+            self.url, headers=self.auth, json={"id": "d" * 32, "text": "请检查进度"},
         )
         self.assertEqual([json.loads(line) for line in response.text.splitlines()], [
             {"say": "十一。"}, {"error": "unknown"},

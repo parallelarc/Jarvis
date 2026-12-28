@@ -59,8 +59,11 @@ async function readTurn(req) {
   return JSON.parse(Buffer.concat(buffers).toString('utf8'));
 }
 
-export function gateway({ key, cert, secret, prefix }, dispatch) {
-  if (!secret || secret.length < 32 || !prefix?.trim()) throw new Error('incomplete pairing');
+export function gateway({ key, cert, secret, mode = '', prefix = '' }, dispatch) {
+  // Direct input is explicit on both peers. A missing legacy prefix is a malformed pairing.
+  const direct = mode === 'direct' && prefix === '';
+  const legacy = mode === '' && typeof prefix === 'string' && prefix.trim() !== '';
+  if (!secret || secret.length < 32 || !(direct || legacy)) throw new Error('incomplete pairing');
   const seen = new Set();
   let active;
   const server = createServer({ key, cert, minVersion: 'TLSv1.2' }, async (req, res) => {
@@ -73,7 +76,7 @@ export function gateway({ key, cert, secret, prefix }, dispatch) {
     try { turn = await readTurn(req); } catch { return reject(400); }
     const { id, text } = turn || {};
     if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id) ||
-        typeof text !== 'string' || text.length > 2048 || !text.startsWith(prefix)) return reject(400);
+        typeof text !== 'string' || text.length > 2048 || (legacy && !text.startsWith(prefix))) return reject(400);
     const question = text.slice(prefix.length).replace(/^[\s，,。！？、：:]+/u, '').trim();
     if (!question || question.includes('\0') || res.destroyed) return reject(400);
     if (seen.has(id)) return reject(409);
