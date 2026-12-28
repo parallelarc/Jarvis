@@ -29,6 +29,8 @@ internal const val WEB_PROBE_PREFS = "web_probe_only"
 /** Shell-only registration and test cards. The wearer owns opening and closing the page. */
 @AndroidEntryPoint
 class WebProbeReceiver : BroadcastReceiver() {
+    @Inject lateinit var paired: PairedLens
+    @Inject lateinit var portal: LensPortal
     @Inject lateinit var linkCheck: LabLinkCheck
     @Inject lateinit var page: LabPage
     @Inject lateinit var direct: LabScanTransport
@@ -58,6 +60,7 @@ class WebProbeReceiver : BroadcastReceiver() {
     }
 
     private fun stopLab(): String {
+        portal.stop()
         page.stop()
         direct.stop()
         return lab.stop()
@@ -66,6 +69,7 @@ class WebProbeReceiver : BroadcastReceiver() {
     private fun command(prefs: SharedPreferences, intent: Intent): String {
         val op = intent.getStringExtra("op")
         if (op == "stop") return stopLab()
+        if (op == "sample") return portal.sample(intent.getStringExtra("counts"))
         val s = settings.state.value
         val g = glasses.state.value
         val list = apps.apps.value
@@ -75,8 +79,16 @@ class WebProbeReceiver : BroadcastReceiver() {
         val signedOut = !login.source.hasCachedLogin && login.status.value is MetaLogin.Status.LoggedOut
         val ready = g.link == LinkState.READY && s.readAt != null && !s.reading && !s.unserved &&
             LIST !in s.pending && DEV !in s.pending
+        if (op == "live-measure" || op == "live-finish") {
+            paired.measurement.reset(op == "live-measure")
+            return paired.measurement.status()
+        }
+        if (op == "live-status") {
+            return "entry=${list.any { it.url == paired.url }} dev=$dev ${portal.status()} " + paired.status() + " " + paired.measurement.status()
+        }
+        if (op == "live-prepare") return paired.prepare()
         if (op == "status") {
-            return "link=${g.link} signedOut=$signedOut ready=$ready dev=$dev count=${list.size}" +
+            return "portal=${portal.active} ${portal.status()} link=${g.link} signedOut=$signedOut ready=$ready dev=$dev count=${list.size}" +
                 " saved=${saved != null} registered=${mine != null} voice=${bridge.state.value.phase} " +
                 "wifi=${glasses.onAddedWifi} check=${linkCheck.status} " +
                 (page.status() ?: direct.status() ?: "mode=relay " + lab.status())
@@ -87,6 +99,23 @@ class WebProbeReceiver : BroadcastReceiver() {
         if (bridge.state.value.active || bridge.state.value.hudActive || lens.active ||
             prompter.state.value.phase != PrompterPhase.IDLE || imports.importing.value || live.running.value ||
             g.device?.led?.privacyLedActive == true) return "busy"
+        if (op == "live-add") {
+            if (saved != null || list.any { it.name == "Jarvis" && it.url != paired.url }) return "entry in use"
+            val address = paired.install()
+            if (list.any { it.url == address }) return "updated"
+            return apps.add("Jarvis", address).name
+        }
+        if (op == "live-remove") {
+            val entry = list.singleOrNull { it.url == paired.url }
+            if (entry != null && !apps.remove(entry.key)) return "not removed"
+            paired.remove()
+            return "removed"
+        }
+        if (op == "portal") {
+            if (!signedOut || linkCheck.busy) return "unavailable"
+            portal.page(mine?.url)
+            return portal.start()
+        }
         if (op == "check-link" || op == "check-shared") {
             if (!signedOut || saved != null || glasses.onWifi) return "busy"
             return linkCheck.start(shared = op == "check-shared")
@@ -123,6 +152,7 @@ class WebProbeReceiver : BroadcastReceiver() {
         if (!labUrl(url)) return "invalid lab URL"
         if (saved != null || list.any { it.url == url || it.name == NAME }) return "already present"
         if (!prefs.edit().putString("url", url).putInt("count", list.size).putBoolean("dev", dev).commit()) return "prefs error"
+        portal.page(url)
         return apps.add(NAME, url).name
     }
 
