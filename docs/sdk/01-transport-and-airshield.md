@@ -51,11 +51,11 @@
 
 ### 主路径
 
-1. [MediaImport.overWifi](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/MediaImport.kt) 若发现已有可用的附加 Wi-Fi 链路，则直接使用当前会话。复用时不主动拆除其他任务持有的链路。
+1. [MediaImport.overWifi](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/MediaImport.kt) 与系统租约共用 [WifiLink](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WifiLink.kt)。[WifiUsers](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WifiUsers.kt) 串行处理建链、导入和回收。正在导入时到达的租约可沿用该链路，原有租约到期也要等导入完成后再检查有无新租约。
 2. 需要建链时，[Wifi.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Wifi.kt) 通过手机创建接入点，用蓝牙发送 `MT_JOIN_ACCESS_POINT (0x1010)`，携带网络名、口令、请求标识和带宽。检查 `MT_JOIN_ACCESS_POINT_RESULT (0x1011)` 的状态、地址和端口。
 3. 使用 `connection.addWifi(wifiTarget)` 在已有会话上切换传输。成功后请求目标资产，调用 `awaitOnCurrentSession` 等待接收。文件收尾规则见[相机手册](04-camera-and-media-pipeline.md)。
 4. 本次新建链路在清理阶段按持有状态执行 `connection.dropWifi()`、`MT_LEAVE_ACCESS_POINT (0x1012)` 和组清理。核对成功、失败和取消后的连接状态。
 
-### 已知差距
+### 切换失败与验证
 
-`addWifi` 失败后，`overWifi` 仍可能进入 `receive` 创建第二条会话并调用 `connection.pause()`。这一回退偏离上述要求。验收时分别覆盖复用、首次切换、切换被拒和中途取消，检查蓝牙主会话、镜片内容、重连提示与后续导图。
+`addWifi` 被拒时保留蓝牙，清理此次创建的组，导入报告 `NO_WIFI_SESSION`，重试沿用原资产编号。建立直连组或入网失败时，原有的蓝牙慢速导入仍可用。配置报告、独立镜像、实时视频有各自的传输流程，不应拿它们的蓝牙状态判断日常导入。验收时分别覆盖复用、首次切换、切换被拒和中途取消，检查蓝牙主会话、镜片内容、重连提示与后续导图。

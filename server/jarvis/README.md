@@ -18,7 +18,10 @@
 | `server/jarvis/jarvis.sh start` | 加载或创建令牌，配置本仓库钩子，更新 [Jarvis 工具注册](register_mcp.py) 并确保主会话存在，必要时启动后台任务。连接 USB 手机时尝试建立端口反向转发。 |
 | `server/jarvis/jarvis.sh stop` | 移除后台任务，尝试清理 USB 反向转发。 |
 | `server/jarvis/jarvis.sh restart` | 先停止再启动，会中断连接并重新注册工具。 |
+| `JARVIS_SKIP_USB_REVERSE=1 server/jarvis/jarvis.sh restart` | 脱线验收时跳过启动脚本的 USB 反向转发。只影响这次启动，不控制镜片联网验证。 |
 | `server/jarvis/jarvis.sh logs` | 跟踪本机服务日志。对外提供排查信息前先脱敏。 |
+
+服务启动后即支持[镜片联网验证](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#镜片联网验证)。只在已认证的手机发来匹配请求时访问固定站点。Mac 需要能直连该站点，或通过本机已配置的回环 HTTP 代理访问。看到 `[lens-portal] origin` 说明 Mac 收到了真实站点响应，还需核对手机的 `originOk` 和网页长连接记录。
 
 启动和重启会更新 [`jarvis_glasses`](../../docs/MCP.md)。注册脚本检查旧 `jarvis_phone` 的启动参数，仅当路径明确指向本仓库旧入口时才将其停用。其他位置的旧注册和旧调度服务需另行核对。迁移条件见[注册手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#4-现有-mcp-注册清单)。
 

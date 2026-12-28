@@ -35,8 +35,11 @@
 | **`svc9002`** | `Panels.SVC` | 眼镜主页简报面板 | `0` 打开、`1/2` 查询启用状态和应答、`3/4` 预热和应答 | [Panels.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/Panels.kt) |
 | **`svc23463` / `23464`** | `SVC_HN_SCREENCAST` / `SVC_HN_SCREENCAST_MANAGER` | 镜片投屏数据流与控制 | 启动/停止光波导 UI 镜像流 | [Screencast.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Screencast.kt) |
 | **`svc31337`** | `SVC_HEARING` | 对话聚焦（Conversation Focus）与助听增强控制 | 波束成形增益与环境声调节 | [Hearing.kt](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Hearing.kt) |
+| **`svc41107`** | Lease Service | 设备网络租约 | 链路请求 `4`、应答 `5`、到期 `3`。Wi-Fi 通过主会话的附加链路与导入共用。 | [LeaseService.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/LeaseService.kt) |
+| **`svc41111`** | Internet Proxy | IP 数据包与 HTTP 转发 | `3` 启动隧道，同通道已有会话会被关闭。`1` 为隧道数据，`8–10` 为结构化请求，`11–13` 为应答。简报图片使用结构化请求。[网页 WSS](05-display-hud-and-virtual-band.md#手动打开全屏应用) 需核对实际路由。 | [PhoneInternet.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/PhoneInternet.kt) |
 | **`svc51350`** | `SVC_MEDIA_STREAMING_CONTROL` | 实时第一视角视频流控制（`LiveStream` 与 `MMAI_LIVE` 摄像头流） | 视频编码分辨率/码率协商、帧流开关、蓝牙单帧快拍 | [LiveStream.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/LiveStream.kt) |
 | **`svc52822`** | `ServiceId.WIRELESS_INPUT` | 手环输入接口，供[虚拟手环](05-display-hud-and-virtual-band.md)复用 | `0x0314` 为 RPC 请求。应答和流更新的低字节为 `21` 和 `22`，手势事件另行编码 | [Band.kt](../../core/protocol/src/main/kotlin/com/parallelarc/jarvis/core/protocol/Band.kt)<br>[VirtualBand.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/band/VirtualBand.kt) |
+| **`svc55074`** | Web Apps | 网页管理和扫描消息 | `17` 开始、`20` 应答、`18` 广播、`19` 停止。仅[网页蓝牙对照](05-display-hud-and-virtual-band.md#校准与通信对照)使用扫描消息。全屏对话走 `svc41111`。 | [WebApps.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WebApps.kt)、[WebBleScans.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WebBleScans.kt) |
 | **`svc53210`** | `SVC_TAR` | 原生倒计时器、闹钟与提醒（Timers / Alarms / Reminders） | 查询活跃计时器、创建倒计时、取消计时器 | [Timers.kt](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Timers.kt) |
 
 ---
