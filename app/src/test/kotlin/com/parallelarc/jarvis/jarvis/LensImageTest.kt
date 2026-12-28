@@ -7,6 +7,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -80,7 +81,7 @@ class LensImageTest {
         assertEquals(210 to 140, imageSize(210, 140))
     }
 
-    @Test fun displayOnlyTakesIdleOrThinkingAndRespectsManualReading() {
+    @Test fun nativeImagesOnlyTakeIdleOrThinkingAndWebGapsCannotOverrideCaptureOrReading() {
         for (phase in JarvisPhase.entries) {
             val expected = if (phase in listOf(JarvisPhase.IDLE, JarvisPhase.THINKING)) null else "VOICE_BUSY"
             assertEquals(expected, imageBlock(true, false, phase, true))
@@ -88,6 +89,78 @@ class LensImageTest {
         assertEquals("MANUAL_READING", imageBlock(true, true, JarvisPhase.IDLE, true))
         assertEquals("DISPLAY_UNAVAILABLE", imageBlock(false, false, JarvisPhase.THINKING, true))
         assertEquals("DISPLAY_CONTROL_UNAVAILABLE", imageBlock(true, false, JarvisPhase.IDLE, false))
+        for (phase in listOf(JarvisPhase.STARTING, JarvisPhase.RECORDING)) {
+            assertEquals("VOICE_BUSY", imageBlock(true, false, phase, true, webSpeechGap = true))
+        }
+        assertEquals("MANUAL_READING", imageBlock(true, true, JarvisPhase.SPEAKING, true, webSpeechGap = true))
+        assertEquals("DISPLAY_UNAVAILABLE", imageBlock(false, false, JarvisPhase.SPEAKING, true, webSpeechGap = true))
+    }
+
+    @Test fun completedProgressCanShowChartBeforeTtsEndAndRestoreFinalPage() = runBlocking {
+        val firstPcm = CompletableDeferred<Unit>()
+        val finishProgress = CompletableDeferred<Unit>()
+        val resumeSpeech = CompletableDeferred<Unit>()
+        val speaker = PhoneClauseSpeaker(
+            this, maxConcurrentSynthesis = 1,
+            synthesize = { text, emit ->
+                if (text == "进度") {
+                    emit(ByteArray(8))
+                    finishProgress.await()
+                } else {
+                    resumeSpeech.await()
+                    emit(ByteArray(4))
+                }
+            },
+            onPcm = { firstPcm.complete(Unit) },
+        )
+        val display = LensImage()
+        val owner = Any()
+        val lens = LiveLens().apply { now = { 0L }; enable(true); attach(owner) }
+        val progress = LensFrame("speak", "进度", turn = "one")
+        lens.present(progress)
+        fun blocked(head: Long) = imageBlock(
+            true, false, JarvisPhase.SPEAKING, true, webSpeechGap = lens.active() && speaker.playbackCaughtUp(head),
+        )
+        try {
+            speaker.onClause(PhoneTtsClause(0, "进度"))
+            withTimeout(2000) { firstPcm.await() }
+            assertEquals("VOICE_BUSY", blocked(8))
+            finishProgress.complete(Unit)
+            withTimeout(2000) { while (blocked(8) != null) yield() }
+            assertEquals("VOICE_BUSY", blocked(6))
+
+            val receipt = CompletableDeferred<JSONObject>()
+            val sent = CompletableDeferred<CompletableDeferred<Boolean>>()
+            val job = launch {
+                display.show({ LensPhoto(byteArrayOf(1), true) }, { blocked(8) }, { photo ->
+                    val ack = lens.picture("chart")!!
+                    sent.complete(ack)
+                    photo.submitted.complete(Unit)
+                    if (ack.await()) photo.transferred.complete(Unit)
+                }, { receipt.complete(it) }, {})
+            }
+            val ack = withTimeout(2000) { sent.await() }
+            assertFalse(receipt.isCompleted)
+            assertTrue(lens.acknowledge(owner, lens.frames.value.revision))
+            assertTrue(withTimeout(2000) { receipt.await() }.getBoolean("imageTransferred"))
+            speaker.onClause(PhoneTtsClause(1, "正文"))
+            assertEquals("VOICE_BUSY", blocked(8))
+            resumeSpeech.complete(Unit)
+            withTimeout(2000) { while (blocked(12) != null) yield() }
+            assertEquals("VOICE_BUSY", blocked(10))
+            lens.rememberUnderPicture(progress.copy(mode = "read", text = "正文"))
+            lens.rememberUnderPicture(progress.copy(turn = "stale"))
+            assertEquals("chart", lens.frames.value.picture)
+            display.dismiss()
+            job.join()
+            lens.restorePicture(ack)
+            assertEquals("正文", lens.frames.value.text)
+            assertEquals("read", lens.frames.value.mode)
+        } finally {
+            display.dismiss()
+            speaker.cancel()
+        }
+        assertEquals("VOICE_BUSY", blocked(12))
     }
 
     @Test fun threeSequentialPhotosUseDistinctUrlsAndOnlyOneOpeningGesture() = runBlocking {

@@ -30,7 +30,7 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 import uvicorn
 
-from codex_hub import APP_SUPPORT, VOICE_DIRECT_NOTE, VOICE_TURN_LABEL, CodexHub, resolve_jarvis_version
+from codex_hub import APP_SUPPORT, RETRY_ACTIVITY, VOICE_DIRECT_NOTE, VOICE_TURN_LABEL, CodexHub, resolve_jarvis_version
 from voice_archive import VoiceArchive, voice_context
 from asset_transfer import AssetReceiver
 from portal_probe import PortalProbe
@@ -137,7 +137,7 @@ _ENDPOINT_CACHE: dict[int, tuple[float, dict[str, Any]]] = {}
 
 
 def detect_mac_endpoints(port: int = PORT, *, ttl_sec: float = 30.0) -> dict[str, Any]:
-    """Discover Mac LAN IPv4 and Tailscale 100.x.y.z IPv4 with 30s TTL cache so `snapshot()` never blocks the event loop."""
+    """Runs subprocesses on cache miss. Call only from outside the bridge event loop."""
     now = time.monotonic()
     cached = _ENDPOINT_CACHE.get(port)
     if cached is not None and (now - cached[0]) < ttl_sec:
@@ -516,7 +516,7 @@ def next_phone_clause_end(buf: str, *, first: bool, eof: bool) -> int:
         if mask[i]:
             continue
         if ch in _SENTENCE_END_CHARS:
-            if pos >= (8 if first else 2):
+            if pos >= 2 and buf[:pos - 1].strip():
                 sentence_ends.append(pos)
         elif ch == "." and i > 0 and i + 1 < n and buf[i + 1].isspace() and not buf[i - 1].isdigit():
             sentence_ends.append(pos)
@@ -630,7 +630,8 @@ class VoiceTiming:
     def receipt(self, turn_id: str, phone: object) -> dict:
         if not turn_id or turn_id != self.turn_id:
             return {}
-        keys = ("uploadAckMs", "uploadToPlaybackMs", "clauseToPcmMs", "clauseToPlaybackMs")
+        keys = ("uploadAckMs", "uploadToPlaybackMs", "clauseToPcmMs", "clauseToPlaybackMs",
+                "voiceEndToUploadMs", "uploadToTextMs", "uploadToWebDrawMs")
         intervals = {}
         if isinstance(phone, dict):
             for key in keys:
@@ -727,6 +728,7 @@ class JarvisHubState:
         self._listen_after: str = ""
         self.question: PendingRecording | None = None
         self.last_playback: dict | None = None
+        self.endpoints: dict[str, Any] = {}
         self.voice_timing = VoiceTiming()
         self.direct_turn_watchdog: asyncio.Task | None = None
         self.direct_turn_watchdog_sec: float = DIRECT_TURN_WATCHDOG_SEC
@@ -806,7 +808,7 @@ class JarvisHubState:
             },
             "voice": self.speech.get_voice_config(),
             "device": dict(self.device),
-            "endpoints": detect_mac_endpoints(PORT),
+            "endpoints": dict(self.endpoints),
             "masterThread": {
                 "threadId": self.codex.master_thread_id,
                 "name": self.codex.master_name,
@@ -942,13 +944,22 @@ class JarvisHubState:
             "shown": rendered,
         }
 
-    def adopt_hud_cursor(self, page_index: int, page_count: int = 0) -> None:
-        """Mirror a page flip the phone performed on a deck it paginated itself (no reply: the next sync carries it)."""
+    def adopt_hud_cursor(self, page_index: int, page_count: int = 0, pages: Any = None) -> bool:
+        """The phone sends the finished deck once. Subsequent flips need only the cursor."""
+        if pages is not None:
+            if not (isinstance(pages, list) and len(pages) == page_count > 0
+                    and 0 <= page_index < page_count
+                    and all(isinstance(p, str) and p.strip() and len(p.split("\n")) <= 7 for p in pages)):
+                return False
+            self.hud_pages = pages
+            # Only local playback has the mapping from these lines to the original speech.
+            self.hud_page_offsets = []
         if self.hud_pages:
             self.hud_page_index = max(0, min(int(page_index), len(self.hud_pages) - 1))
         if page_count:
             self.hud_active = True
             self.hud_showing_deck = int(page_count) > 1
+        return True
 
     def clear_hud(self) -> None:
         self.hud_active = False
@@ -1882,9 +1893,29 @@ class JarvisHubState:
         # With `ttsEngine = phone_edge` the answer leaves as plain text clauses and the phone does the synthesizing.
         phone_stream = PhoneClauseStream() if (speak_tts and self.phone_owns_tts()) else None
         phone_started = False
+        last_delta_push = 0.0
+        unpushed_delta = False
+        tail: asyncio.Task | None = None
+
+        async def publish_text() -> None:
+            nonlocal last_delta_push, unpushed_delta, tail
+            if tail and tail is not asyncio.current_task():
+                tail.cancel()
+            tail = None
+            if not unpushed_delta or cancelled.is_set() or self.turn_id != turn_id:
+                return
+            unpushed_delta = False
+            last_delta_push = time.monotonic()
+            await self.send_json("chat.delta", turnId=turn_id, text=self.streaming_answer)
+
+        async def publish_tail(wait: float) -> None:
+            await asyncio.sleep(wait)
+            await publish_text()
 
         async def emit_phone_clause(idx: int, piece: str, char_start: int, char_end: int) -> None:
             nonlocal phone_started, first_tts_ms
+            # The phone must have the matching text before starting the audio for this clause.
+            await publish_text()
             if cancelled.is_set() or self.turn_id != turn_id:
                 return
             if not phone_started:
@@ -2144,12 +2175,10 @@ class JarvisHubState:
         speaker_task = asyncio.create_task(tts_worker()) if (speak_tts and phone_stream is None) else None
         try:
             emitted_first_phrase = False
-            last_delta_push = 0.0
-            unpushed_delta = False
             last_hud_stream_push = 0.0
 
             async def on_delta(delta: str, *, question_text: bool = False) -> None:
-                nonlocal pending_buf, first_delta_ms, emitted_first_phrase, last_delta_push, unpushed_delta, last_hud_stream_push
+                nonlocal pending_buf, first_delta_ms, emitted_first_phrase, tail, unpushed_delta, last_hud_stream_push
                 if cancelled.is_set() or self.turn_id != turn_id:
                     return
                 if not question_text:
@@ -2159,10 +2188,12 @@ class JarvisHubState:
                 self.streaming_answer += delta
                 unpushed_delta = True
                 now_m = time.monotonic()
-                if now_m - last_delta_push >= 0.12:
-                    last_delta_push = now_m
-                    unpushed_delta = False
-                    await self.send_json("chat.delta", turnId=turn_id, text=self.streaming_answer)
+                wait = 0.08 - (now_m - last_delta_push)
+                if wait <= 0:
+                    await publish_text()
+                elif tail is None:
+                    # A burst can end between two tokens, including just before a long tool call.
+                    tail = asyncio.create_task(publish_tail(wait))
                 if push_to_hud and phone_stream is None and self.turn_id == turn_id and len(self.streaming_answer.strip()) >= 16:
                     if now_m - last_hud_stream_push >= 0.90:
                         last_hud_stream_push = now_m
@@ -2198,16 +2229,13 @@ class JarvisHubState:
                         await phrase_queue.put(piece)
 
             async def on_activity(label: str) -> None:
-                nonlocal pending_buf, emitted_first_phrase, last_delta_push, unpushed_delta
+                nonlocal pending_buf, emitted_first_phrase
                 if cancelled.is_set() or self.turn_id != turn_id:
                     return
-                self.voice_timing.mark(turn_id, "firstToolMs")
+                self.voice_timing.mark(turn_id, "firstRetryMs" if label == RETRY_ACTIVITY else "firstToolMs")
                 self.active_activity = label
-                if unpushed_delta and self.streaming_answer:
-                    last_delta_push = time.monotonic()
-                    unpushed_delta = False
-                    await self.send_json("chat.delta", turnId=turn_id, text=self.streaming_answer)
-                if speak_tts:
+                await publish_text()
+                if speak_tts and label != RETRY_ACTIVITY:
                     # Flush any transitional sentence ("我查查今晚北京还有哪些活动") immediately when a tool starts so
                     # the user hears speech at 0ms instead of waiting for webSearch / MCP / command execution to finish.
                     if phone_stream is not None:
@@ -2221,10 +2249,11 @@ class JarvisHubState:
                         await phrase_queue.put(piece)
                 await self.send_json("chat.activity", turnId=turn_id, label=label)
                 if push_to_hud and self.turn_id == turn_id and self.phase == "thinking" and not self.streaming_answer.strip():
-                    await self.push_hud(f"◐ Jarvis {label}…")
+                    await self.send_json("hud.show", text=f"◐ Jarvis {label}…", sizeSp=28, paged=True,
+                                         turnId=turn_id, waitLabel=label)
 
             async def ask_wearer(question: str) -> tuple[str, str, str] | None:
-                nonlocal turn_id, transcript, local_audio_path, phone_stream, phone_started, done_ev
+                nonlocal turn_id, transcript, local_audio_path, phone_stream, phone_started, done_ev, last_delta_push
                 if (not phone_stream or not local_audio_path or self.turn_id != turn_id
                         or cancelled.is_set() or not self.glasses_available()
                         or not self.device.get("continuousFollowUp") or self.question):
@@ -2236,6 +2265,7 @@ class JarvisHubState:
                 try:
                     if not self.streaming_answer.rstrip().endswith(question):
                         await on_delta(("\n\n" if self.streaming_answer else "") + question, question_text=True)
+                    await publish_text()
                     for clause in phone_stream.flush():
                         await emit_phone_clause(*clause)
                     if not phone_started or cancelled.is_set() or self.turn_id != turn_id:
@@ -2265,6 +2295,7 @@ class JarvisHubState:
                             or not self.glasses_available() or not self.device.get("continuousFollowUp")):
                         return None
                     turn_id = pending.reply
+                    last_delta_push = 0.0
                     local_audio_path, transcript, reply_context = response
                     self.streaming_answer = self.active_tts_text = self.active_activity = ""
                     self._listen_after = ""
@@ -2319,7 +2350,11 @@ class JarvisHubState:
             codex_ms = int((time.monotonic() - t_codex) * 1000)
             if speak_tts:
                 if phone_stream is not None:
-                    streamed_fallback = phone_stream.feed(answer) if (not self.streaming_answer and answer.strip()) else []
+                    streamed_fallback = []
+                    if not self.streaming_answer and answer.strip():
+                        self.streaming_answer = answer
+                        unpushed_delta = True
+                        streamed_fallback = phone_stream.feed(answer)
                     for clause_idx, piece, char_start, char_end in streamed_fallback + phone_stream.flush():
                         await emit_phone_clause(clause_idx, piece, char_start, char_end)
                 else:
@@ -2333,6 +2368,7 @@ class JarvisHubState:
             if cancelled.is_set() or self.turn_id != turn_id:
                 await self.send_json("history.updated")
                 return
+            await publish_text()
             self.last_answer = answer
             self.streaming_answer = answer
             self.active_activity = ""
@@ -2450,6 +2486,8 @@ class JarvisHubState:
                 with contextlib.suppress(Exception):
                     await speaker_task
         finally:
+            if tail is not None:
+                tail.cancel()
             if speaker_task is not None and not speaker_task.done():
                 speaker_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -3238,9 +3276,15 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                         page_idx, page_cnt = int(ev.get("pageIndex") or 0), int(ev.get("pageCount") or 0)
                     except (TypeError, ValueError):
                         page_idx, page_cnt = 0, 0
-                    if ev.get("turnId") in (state.hud_turn_id, state.turn_id):
-                        state.adopt_hud_cursor(page_idx, page_cnt)
-                        if ev.get("manual") is True:
+                    source = ev.get("turnId")
+                    manual = ev.get("manual") is True
+                    # A manual stop can precede the final summary for a streaming deck.
+                    stopped = manual and source == state.turn_id and ev.get("pages") is not None
+                    if source and (source == state.hud_turn_id or stopped):
+                        if not state.adopt_hud_cursor(page_idx, page_cnt, ev.get("pages")):
+                            continue
+                        state.hud_turn_id = source
+                        if manual:
                             state.hud_manual_override = True
                 elif kind == "mic.rollover":
                     state.rollover_count = int(ev.get("segment", state.rollover_count + 1))
@@ -3358,9 +3402,20 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         with contextlib.suppress(Exception):
             await state.codex.ensure_master_thread()
             print("[jarvisd] Connected to Codex master thread", flush=True)
+        # Never run ipconfig or the Tailscale CLI on a voice, page or playback callback.
+        async def refresh_endpoints() -> None:
+            while True:
+                await asyncio.sleep(30)
+                state.endpoints = await asyncio.to_thread(detect_mac_endpoints, PORT)
+
+        state.endpoints = await asyncio.to_thread(detect_mac_endpoints, PORT)
+        discovery = asyncio.create_task(refresh_endpoints())
         try:
             yield
         finally:
+            discovery.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await discovery
             if getattr(state.speech, "neural", None) is not None:
                 with contextlib.suppress(Exception):
                     state.speech.neural.close()

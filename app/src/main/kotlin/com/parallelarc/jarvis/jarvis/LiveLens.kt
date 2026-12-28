@@ -22,7 +22,8 @@ internal data class LensFrame(
 @Singleton
 class LiveLens @Inject constructor() {
     internal var now: () -> Long = { System.nanoTime() / 1_000_000L }
-    internal var onPage: (LensFrame, String) -> Unit = { _, _ -> }
+    internal var onPaint: (LensFrame) -> Unit = {}
+    internal var onPage: (LensFrame, String) -> Boolean = { _, _ -> false }
     private val current = MutableStateFlow(LensFrame())
     internal val frames = current.asStateFlow()
     private var client: Any? = null
@@ -64,12 +65,12 @@ class LiveLens @Inject constructor() {
 
     // A tunnel can reset while the browser is still visible. Keep only the last unpainted update
     // for the remainder of the existing lease. An explicit page hide relinquishes it immediately.
-    @Synchronized internal fun handoffDelay() = if (enabled && client == null) {
+    @Synchronized internal fun remainingLease() = if (enabled) {
         (leaseUntil - now()).coerceIn(0L, LEASE_MS)
     } else 0L
 
-    @Synchronized internal fun needsNative(revision: Long) =
-        enabled && !active() && current.value.revision == revision && lastPaint != revision
+    @Synchronized internal fun pending(revision: Long) =
+        current.value.revision == revision && (!enabled || lastPaint != revision)
 
 
     @Synchronized internal fun heartbeat(owner: Any): Boolean {
@@ -82,6 +83,7 @@ class LiveLens @Inject constructor() {
         if (!heartbeat(owner) || revision != current.value.revision) return false
         drawn = revision
         lastPaint = revision
+        onPaint(current.value)
         imageAck?.complete(true)
         return true
     }
@@ -93,9 +95,9 @@ class LiveLens @Inject constructor() {
         if (action == "next" && f.index >= f.count - 1 || action == "prev" && f.index == 0) return false
         val time = now()
         if (lastInput?.let { time - it < 200L } == true) return false
+        if (!onPage(f, action)) return false
         lastInput = time
         drawn = -1L
-        onPage(f, action)
         return true
     }
 
@@ -107,6 +109,11 @@ class LiveLens @Inject constructor() {
             current.value = frame.copy(revision = ++sequence)
         }
         return active()
+    }
+
+    /** A tool may show a chart while the rest of the same answer is still arriving. */
+    @Synchronized internal fun rememberUnderPicture(frame: LensFrame) {
+        if (imageAck != null && frame.turn.isNotBlank() && frame.turn == base.turn) base = frame
     }
 
     @Synchronized internal fun picture(data: String): CompletableDeferred<Boolean>? {

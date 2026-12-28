@@ -26,6 +26,20 @@ internal class GlassesPresentation {
         eventTurn.isNotBlank() && eventTurn == activeTurn
 }
 
+internal fun acceptRemoteHud(available: Boolean, manual: Boolean, localPages: Int): Boolean =
+    available && !manual && localPages == 0
+
+/** The bridge counts Unicode code points. Kotlin's String offsets count UTF-16 units, including skipped Markdown. */
+internal class SpeechOffsets {
+    private var extraUnits = 0
+
+    fun convert(raw: String, start: Int, end: Int): Pair<Int, Int> {
+        val from = start + extraUnits
+        extraUnits += raw.length - raw.codePointCount(0, raw.length)
+        return from to (end + extraUnits)
+    }
+}
+
 internal const val THINKING_HUD = "◐ Jarvis 思考中…"
 
 /** A silent Codex turn can finish with an empty summary or just an idle snapshot. */

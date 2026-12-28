@@ -25,6 +25,7 @@ _SYSTEM_BRACKET_TAIL_RE = re.compile(rf"(?:(?:^|\n+)\s*\[{_SYSTEM_NOTE_PREFIX}[\
 _VISUAL_BRACKET_NOTE_RE = re.compile(rf"(?:^|\n)\s*\[{_VISUAL_NOTE_PREFIX}[\s\S]*?\]")
 
 # Appended to a phone-owned voice turn: the utterance itself travels as a local audio attachment, not as text.
+RETRY_ACTIVITY = "Codex 正在重试"
 VOICE_DIRECT_NOTE = (
     "[系统语音直通：你正通过眼镜与佩戴者交谈。请听完整原声，允许停顿、改口和打断。"
     "音频分段不表示话已说完，结合前文判断是否继续听、回答或保持沉默。需要更多语音可调用 glasses_listen_again。"
@@ -507,7 +508,10 @@ class CodexHub:
                     if msg_turn and msg_turn != turn_id:
                         continue
 
-                    if method == "item/agentMessage/delta":
+                    if method == "error" and params.get("willRetry") is True:
+                        if on_activity:
+                            await on_activity(RETRY_ACTIVITY)
+                    elif method == "item/agentMessage/delta":
                         delta = params.get("delta") or ""
                         item_id = str(params.get("itemId") or (params.get("item") or {}).get("id") or "")
                         if delta:
@@ -545,8 +549,8 @@ class CodexHub:
                             item_id = str(item.get("id") or "")
                             if txt:
                                 completed_agent_texts.append(txt)
-                                if chunks and item_id and item_id not in streamed_item_ids:
-                                    sep = "" if chunks[-1].endswith(("\n", " ")) else "\n\n"
+                                if not chunks or (item_id and item_id not in streamed_item_ids):
+                                    sep = "" if not chunks or chunks[-1].endswith(("\n", " ")) else "\n\n"
                                     emitted = sep + txt
                                     streamed_item_ids.add(item_id)
                                     last_agent_item_id = item_id

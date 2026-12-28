@@ -35,10 +35,12 @@ internal class ImageFailure(val code: String) : Exception(code)
 
 internal fun imageBlock(
     available: Boolean, manualReading: Boolean, phase: JarvisPhase, bandReady: Boolean,
+    webSpeechGap: Boolean = false,
 ): String? = when {
     !available -> "DISPLAY_UNAVAILABLE"
     manualReading -> "MANUAL_READING"
-    phase != JarvisPhase.IDLE && phase != JarvisPhase.THINKING -> "VOICE_BUSY"
+    phase != JarvisPhase.IDLE && phase != JarvisPhase.THINKING &&
+        !(phase == JarvisPhase.SPEAKING && webSpeechGap) -> "VOICE_BUSY"
     !bandReady -> "DISPLAY_CONTROL_UNAVAILABLE"
     else -> null
 }

@@ -5,6 +5,21 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class VoiceTimingTest {
+    @Test fun onlyPaintOfThisAnswerCountsTowardDisplayLatency() {
+        val timer = VoiceTiming("new", 2000, 500)
+        timer.answer("old", 2100)
+        timer.answer("new", 2250)
+        timer.painted(LensFrame("think", turn = "new"), 2260)
+        timer.painted(LensFrame("read", turn = "old"), 2270)
+        assertFalse(timer.snapshot().has("uploadToWebDrawMs"))
+        timer.painted(LensFrame("stream", turn = "new"), 2290)
+        timer.painted(LensFrame("speak", turn = "new"), 2300)
+        val result = timer.snapshot()
+        assertEquals(1500, result.getInt("voiceEndToUploadMs"))
+        assertEquals(250, result.getInt("uploadToTextMs"))
+        assertEquals(290, result.getInt("uploadToWebDrawMs"))
+    }
+
     @Test fun onlyFirstPositivePlaybackAndMatchingUploadCount() {
         val timer = VoiceTiming("current", 500)
         timer.accepted("other", 510)

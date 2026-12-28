@@ -11,11 +11,46 @@
   const actions = {read:'阅读中', speak:'正在播报', stream:'正在生成', follow:'可直接追问', ask:'正在听，请直接回答'};
   let frame, painted, stopArt, socket, retry, heartbeat, deadline, hint, suspended = true;
   let lastInput = -Infinity, x0 = null, gap = 250;
+  let lastContact = 0, waitingSince = 0;
+  function fitBody() {
+    const box = node('answer'), lines = node('body');
+    if (!box.clientWidth || !box.clientHeight) return;
+    // Keep the phone's explicit line breaks. Check actual glyph metrics, including fallback fonts.
+    lines.style.fontSize = '';
+    lines.style.whiteSpace = '';
+    lines.style.lineHeight = '';
+    const normal = parseFloat(getComputedStyle(lines).fontSize);
+    // Tighten leading on full pages before reducing glyph size. Keep the phone's page breaks.
+    const rows = lines.textContent.split('\n').length;
+    lines.classList.toggle('single',rows === 1 && lines.scrollWidth <= box.clientWidth);
+    if (lines.scrollHeight > box.clientHeight) {
+      lines.style.lineHeight = Math.max(1.14, Math.floor(box.clientHeight / rows) / normal);
+    }
+    const fits = () => lines.scrollWidth <= box.clientWidth && lines.scrollHeight <= box.clientHeight;
+    for (let size = normal; !fits() && size > 22;) lines.style.fontSize = --size+'px';
+    if (fits()) return;
+    // Unpaginated notices and runs of very wide Latin glyphs may need soft breaks.
+    lines.style.whiteSpace = 'pre-wrap';
+    lines.style.fontSize = '';
+    for (let size = normal; !fits() && size > 12;) lines.style.fontSize = --size+'px';
+  }
   function resize() {
-    node('lens').style.transform = 'translate(-50%,-50%) scale(' + Math.min(innerWidth,innerHeight)/600 + ')';
+    // On glasses innerWidth can include the overflowing canvas. Scaling from it magnifies the overflow.
+    const viewport = window.visualViewport, root = document.documentElement;
+    const width = viewport?.width || root.clientWidth, height = viewport?.height || root.clientHeight;
+    if (!width || !height) return;
+    const lens = node('lens');
+    lens.style.left = ((viewport?.offsetLeft || 0) + width/2) + 'px';
+    lens.style.top = ((viewport?.offsetTop || 0) + height/2) + 'px';
+    lens.style.transform = 'translate(-50%,-50%) scale(' + Math.min(width,height)/600 + ')';
+    fitBody();
   }
   resize();
   addEventListener('resize',resize);
+  window.visualViewport?.addEventListener('resize',resize);
+  window.visualViewport?.addEventListener('scroll',resize);
+  document.fonts?.ready.then(fitBody);
+  document.fonts?.addEventListener('loadingdone',fitBody);
   function send(data) {
     if (!suspended && !document.hidden && socket && socket.readyState === WebSocket.OPEN) socket.send(data);
   }
@@ -23,16 +58,20 @@
     const prev = frame;
     frame = f;
     painted = null;
-    const {mode,text,index,count} = f;
+    const {text,index,count} = f;
+    const guide = f.mode === 'guide-home' || f.mode === 'guide-read';
+    const mode = guide ? f.mode.slice(6) : f.mode;
+    node('lens').classList.toggle('guide',guide);
     const orb = !!phases[mode];
-    if (prev?.mode !== mode && stopArt) { stopArt(); stopArt = null; }
+    if (prev?.mode !== f.mode && stopArt) { stopArt(); stopArt = null; }
+    const owner = socket;
     const report = () => requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (frame !== f || suspended || document.hidden) return;
+      if (owner !== socket || frame !== f || suspended || document.hidden) return;
       painted = f;
       send('draw:' + f.revision);
     }));
     const img = node('picture');
-    if (mode === 'image') {
+    if (mode === 'image' || mode === 'calibrate') {
       img.onload = () => {
         if (frame !== f) return;
         show('surface',false);
@@ -48,31 +87,30 @@
     show('surface',true);
     show('orbPane',orb);
     show('answer',!orb);
-    show('foot',!orb && mode !== 'notice');
-    show('track',!orb && count > 1);
+    const reading = !orb && mode !== 'notice';
+    show('foot',reading);
+    const paged = reading && count > 1;
+    show('track',paged);
     node('surface').className = 'screen' + (orb ? mode === 'home' ? ' home' : ' wait' : '');
+    if (paged) node('surface').classList.add('paged');
     label('title',mode === 'ask' ? 'Codex 提问' : orb || mode === 'notice' ? 'Jarvis' : 'Codex');
-    label('detail',count > 1 ? (index + 1) + ' / ' + count : clock());
+    label('detail',paged ? (index + 1) + ' / ' + count : clock());
     if (orb) {
+      if (mode === 'think' && (prev?.mode !== 'think' || prev.turn !== f.turn)) waitingSince = Date.now();
       label('phase',phases[mode]);
       label('caption', mode === 'home' ? '说出唤醒词，开始对话' : text);
       label('body','');
       if (!stopArt) stopArt = animateOrb(document.querySelector('canvas'),mode,true);
     } else {
-      const lines = node('body');
-      lines.className = text.length <= 38 && text.split('\n').length <= 3 ? 'lines compact' : 'lines';
-      lines.style.fontSize = '';
-      lines.textContent = text;
-      // Preserve the phone's page boundaries, including wide Latin glyphs and emoji.
-      let size = parseFloat(getComputedStyle(lines).fontSize);
-      while (size > 17 && lines.scrollHeight > node('answer').clientHeight) lines.style.fontSize = --size+'px';
+      label('body',text);
+      fitBody();
       label('action',actions[mode] || '');
       const live = ['ask','speak','follow'].includes(mode);
       show('wave',live);
       node('status').classList.toggle('live',live);
       const pager = node('pager');
       pager.replaceChildren();
-      if (count > 1) {
+      if (paged) {
         node('track').firstElementChild.style.transform = 'scaleX(' + (index+1)/count + ')';
         if (count > 9) label('pager', '左右翻页');
         else for (let i = 0; i < count; i++) {
@@ -100,6 +138,7 @@
     const url = new URL('view',location.href);
     url.protocol = 'wss:';
     const ws = socket = new WebSocket(url.href);
+    lastContact = Date.now();
     let received = 0;
     const timeout = ms => {
       clearTimeout(deadline);
@@ -116,10 +155,13 @@
     ws.onopen = () => {
       if (socket !== ws) return;
       send('ready');
-      heartbeat = setInterval(() => send('ping:' + received),1000);
+      heartbeat = setInterval(() => {
+        if (socket === ws) send('ping:' + received + ':' + (painted?.revision ?? -1));
+      },1000);
     };
     ws.onmessage = event => {
       if (socket !== ws || suspended || document.hidden) return;
+      lastContact = Date.now();
       timeout(4500);
       if (event.data === 'pong') return;
       if (event.data.startsWith('pong:')) {
@@ -162,13 +204,23 @@
     stopArt = null;
   }
   function resume() {
-    if (!suspended || document.hidden) return;
+    if (document.hidden) return;
+    resize();
+    // A camera overlay can freeze JS without issuing pagehide or closing the socket.
+    if (!suspended && socket && Date.now()-lastContact < 3500) return;
     suspended = false;
     connect();
   }
   addEventListener('pagehide',pause);
   addEventListener('pageshow',resume);
+  addEventListener('focus',resume);
+  addEventListener('online',resume);
   document.addEventListener('visibilitychange',() => document.hidden ? pause() : resume());
+  setInterval(() => {
+    if (suspended || document.hidden || frame?.mode !== 'think') return;
+    const seconds = Math.floor((Date.now()-waitingSince)/1000);
+    if (seconds >= 3) label('caption',(frame.text || '等待 Codex 回复') + ' · ' + seconds + ' 秒');
+  },1000);
   setInterval(() => { if (!suspended && frame?.count <= 1) label('detail',clock()); },10000);
   resume();
 })();

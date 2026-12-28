@@ -79,7 +79,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 | `device.state` | 连接、电量、充电盒、音量、镜腿开合 `hinge`、佩戴状态 `mount`、虚拟手环、自定义唤醒词、固件和 `ttsEngine`、`ttsBackend`、`audioInput`、`voiceQuestions`、`conversationEnd`、`assetTransfer`、`fullDuplexBargeIn`、`continuousFollowUp` 等能力。连接和佩戴要分别判断。 |
 | `wake.detected`、`mic.started`、`mic.rollover`、`mic.stopped`、`mic.error` | 唤醒和麦克风生命周期。见[唤醒手册](03-voice-wake-and-audio.md)。 |
 | `mic.local_start`、`mic.audio`、`mic.cancelled` | 手机启动一轮收音、提交文件或放弃。 |
-| `hud.local_page`、`tts.done`、`presentation.stop` | 同步页码，报告播放流程结束，或按 `turnId` 停止本轮呈现。停止呈现不取消主对话任务。 |
+| `hud.local_page`、`tts.done`、`presentation.stop` | 手机以 `turnId`、`pageIndex`、`pageCount` 同步页码。定稿或首次手动翻页可带 `pages` 字符串数组，供 Mac 按手机实际分页导航。旧端仅发页码时保留原文稿。另两项分别报告播放流程结束、按 `turnId` 停止本轮呈现。停止呈现不取消主对话任务。 |
 | `barge.start`、`barge.pcm`、`barge.abort` | 旧桥的插话候选语音流。 |
 | `hud.page`、`button.toggle`、`button.start`、`button.stop`、`button.cancel`、`voice.set` | 翻页、兼容收音控制和音色设置。 |
 | 旧版自动推图事件 | 服务端忽略，不保存、不附到对话。见[按需取图](04-camera-and-media-pipeline.md#按需取图)。 |
@@ -120,10 +120,12 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 **下行文本分句**
 
+`chat.delta` 携带累计文字。首段立即发送，后续合并窗口约 80 毫秒，窗口末尾补齐最后一段文字。在播报分句、工具调用或提问交接前先发出待更新的正文。轮次取消后丢弃待发更新。等待时的 `hud.show` 可携带 `turnId` 和 `waitLabel`。仅在本轮仍等待且无正文时显示。Codex 报告正在重试时只更新提示，Jarvis 不重发原声。
+
 | 消息 | 字段 | 说明 |
 | --- | --- | --- |
 | `tts.start` | `turnId`、`mode = "phone"`、`voiceId`、`ttsMode`、`pushHud` | 开启一轮手机端播报。`voiceId` / `ttsMode` 为 Mac 端当前音色配置，手机不据此切换音色或引擎 |
-| `tts.clause` | `turnId`、`index`、`text`、`charStart`、`charEnd` | 回答原文的分句。`charStart / charEnd` 是在最终回答中的字符偏移，与手机自绘文稿的分页偏移同一坐标系 |
+| `tts.clause` | `turnId`、`index`、`text`、`charStart`、`charEnd` | 回答原文的分句。`charStart / charEnd` 按原文 Unicode 码点计数。手机按连续原始分句换算为 UTF-16 偏移后与分页位置比较 |
 | `tts.end` | `turnId`、`mode = "phone"` | 再无新分句。手机继续播放已排队的音频，服务端另有超时处理 |
 
 手机收尾后回传 `tts.done`，包括 `turnId`、`playedMs` 和 `complete`。`playedMs` 按停止前观测到的播放帧数折算。`complete` 表示有音频、播放头到达末帧且未检测到合成或写入失败。`lastPlayback` 保存当前连接上最近匹配的手机回执。普通播报兼容缺少 `complete` 的回执，问题回话要求明确的 `true`。眼镜端听感仍需实测。
@@ -132,8 +134,8 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 | 分组 | 字段与起点 |
 | --- | --- |
-| `mac` | 从收到整段音频算起。`dispatchMs` 准备交给主对话，`codexAcceptedMs` 收到启动或补充输入回执，`firstTextMs` 首段助手文字，`firstToolMs` 首次工具活动，`questionMs` 进入眼镜询问，`firstClauseMs` 首次下发播报文本。直接询问可以没有助手文字。 |
-| `phone` | 从手机发起上传到确认往返为 `uploadAckMs`，到首次观测播放头前进为 `uploadToPlaybackMs`。从首段文本到合成首块音频为 `clauseToPcmMs`，到首次观测播放头前进为 `clauseToPlaybackMs`。 |
+| `mac` | 从收到整段音频算起。`dispatchMs` 准备交给主对话，`codexAcceptedMs` 收到启动或补充输入回执，`firstTextMs` 首段助手文字，`firstToolMs` 首次工具活动，`firstRetryMs` 首次收到 Codex 的重试通知，`questionMs` 进入眼镜询问，`firstClauseMs` 首次下发播报文本。直接询问可以没有助手文字。 |
+| `phone` | 从最后人声帧估算的收音结束到上传为 `voiceEndToUploadMs`。从手机发起上传到确认往返为 `uploadAckMs`，到收到首段回答为 `uploadToTextMs`，到首次收到本轮回答的网页绘制回执为 `uploadToWebDrawMs`，到首次观测播放头前进为 `uploadToPlaybackMs`。从首段文本到合成首块音频为 `clauseToPcmMs`，到首次观测播放头前进为 `clauseToPlaybackMs`。 |
 
 **轮次状态**　`mic.local_start` 携带 `turnId`、`source`、`handsFree`、`autoEndpoint` 和可选的 `barge`、`followUp`。`barge` 表示复用已开始的收音，`followUp` 表示播报后的追问。`mic.cancelled` 带取消或无声原因。失联后的超时复位见 `_direct_turn_watchdog`。
 

@@ -8,6 +8,7 @@ import java.security.KeyStore
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
+import javax.net.ssl.TrustManagerFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,10 +31,13 @@ class LensServerTest {
         val km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
         km.init(ks, charArrayOf())
         val tls = SSLContext.getInstance("TLS").apply { init(km.keyManagers, null, null) }
+        // Trust the isolated fixture certificate in this client only. Still verify the virtual host.
+        val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(ks) }
+        val clientTls = SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }
         val lens = LiveLens().apply { enable(true); present(LensFrame("read", "synthetic")) }
         val server = LensServer(tls, "/test/", "fixture", lens)
         fun open(path: String, headers: String = ""): SSLSocket {
-            val client = SSLContext.getDefault().socketFactory.createSocket(
+            val client = clientTls.socketFactory.createSocket(
                 server.connect(), LensServer.HOST.substringBefore(':'), LensServer.PORT, true,
             ) as SSLSocket
             client.soTimeout = 5000
@@ -63,8 +67,13 @@ class LensServerTest {
                 }
                 assertTrue(header().contains("101"))
                 while (header().isNotEmpty()) { /* consume upgrade headers */ }
-                // A masked, final text frame containing "ready".
-                it.outputStream.write(byteArrayOf(-127, -123, 1, 2, 3, 4, 115, 103, 98, 96, 120))
+                fun send(command: String) {
+                    val bytes = command.encodeToByteArray()
+                    val mask = byteArrayOf(1, 2, 3, 4)
+                    for (i in bytes.indices) bytes[i] = (bytes[i].toInt() xor mask[i % 4].toInt()).toByte()
+                    it.outputStream.write(byteArrayOf(-127, (128 + bytes.size).toByte()) + mask + bytes)
+                }
+                send("ready")
                 fun nextFrame(): String {
                     assertEquals(0x81, input.readUnsignedByte())
                     val count = when (val n = input.readUnsignedByte()) {
@@ -76,6 +85,18 @@ class LensServerTest {
                     return ByteArray(count).also(input::readFully).decodeToString()
                 }
                 assertTrue(nextFrame().contains("synthetic"))
+                send("ping:0:-1")
+                assertEquals("pong", nextFrame())
+                send("ping:0:-1")
+                val recovered = setOf(nextFrame(), nextFrame())
+                assertTrue("pong" in recovered)
+                assertTrue(recovered.any { text -> text.contains("synthetic") })
+                val revision = lens.frames.value.revision
+                send("draw:$revision")
+                repeat(2) {
+                    send("ping:0:$revision")
+                    assertEquals("pong", nextFrame())
+                }
                 // The inbound command limit must not truncate an outbound image.
                 val picture = "a".repeat(100_000)
                 val ack = lens.picture(picture)!!

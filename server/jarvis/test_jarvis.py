@@ -502,6 +502,35 @@ class VoiceQuestionTests(unittest.TestCase):
         self.ws.send_json({"type": "tts.done", "turnId": "update", "complete": True})
         self.assertIsNotNone(_idle_sync(self.log, "update"))
 
+    def test_upstream_retry_updates_only_status_then_completed_item_starts_speech(self):
+        self.peer.native = False
+        self.ws.send_json(PHONE_DEVICE_STATE)
+        self.ws.send_json(_upload("retry", pushHud=True))
+        self.assertTrue(self.peer.started.wait(2))
+
+        def event(method, **params):
+            self.client.portal.call(lambda: self.peer.event(method, turnId="active", **params))
+
+        event("error", willRetry=True, error={"message": "503"})
+        status = self.log.wait_for(lambda m: m["type"] == "hud.show" and m.get("waitLabel"), 2)
+        self.assertIsNotNone(status)
+        self.assertEqual(status["turnId"], "retry")
+        self.assertEqual(self.log.of_type("tts.start"), [])
+        event("item/completed", item={"type": "agentMessage", "id": "reply", "text": "十一。"})
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "tts.clause", 2))
+        event("turn/completed", turn={"id": "active", "status": "completed"})
+        self.assertIsNotNone(self.log.wait_for(lambda m: m["type"] == "tts.end", 2))
+        self.ws.send_json({"type": "tts.done", "turnId": "retry", "complete": True,
+                           "timing": {"uploadToTextMs": 500, "uploadToWebDrawMs": 560}})
+        sync = _idle_sync(self.log, "retry")
+        self.assertIsNotNone(sync)
+        timing = self.state.last_playback["timing"]
+        self.assertIn("firstRetryMs", timing["mac"])
+        self.assertNotIn("firstToolMs", timing["mac"])
+        self.assertEqual(timing["phone"]["uploadToWebDrawMs"], 560)
+        self.assertEqual(len(self.peer.calls_for("turn/start")), 1)
+        self.assertEqual(len(self.log.of_type("tts.clause")), 1)
+
     def test_daemon_eof_releases_voice_turn_without_replaying_it(self):
         self.peer.native = False
         self.ws.send_json(PHONE_DEVICE_STATE)
@@ -780,6 +809,16 @@ class VoiceQuestionTests(unittest.TestCase):
 
 
 class JarvisHubTests(unittest.TestCase):
+    def test_voice_snapshots_never_wait_for_subprocesses(self):
+        from unittest.mock import patch
+
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        with patch("jarvisd.detect_mac_endpoints", return_value={"port": 18768}) as discover:
+            with TestClient(create_app(state)):
+                for _ in range(3):
+                    self.assertEqual(state.snapshot()["endpoints"], {"port": 18768})
+                discover.assert_called_once()
+
     def test_voice_timing_ignores_stale_events_and_only_keeps_observed_durations(self):
         from unittest.mock import patch
         from jarvisd import VoiceTiming
@@ -2335,6 +2374,17 @@ class JarvisHubTests(unittest.TestCase):
                     self.assertIsNotNone(page_msg)
                     self.assertEqual((page_msg["pageIndex"], page_msg["pageCount"]), (0, len(pages)))
 
+                    ws.send_json({"type": "hud.local_page", "turnId": "old", "pageIndex": 0,
+                                  "pageCount": 1, "pages": ["过期"]})
+                    ws.send_json({"type": "hud.local_page", "turnId": "hud-local", "pageIndex": 1,
+                                  "pageCount": 2, "pages": ["开头", "结尾"]})
+                    for _ in range(100):
+                        if state.hud_pages == ["开头", "结尾"]:
+                            break
+                        time.sleep(0.01)
+                    self.assertEqual((state.hud_pages, state.hud_page_index), (["开头", "结尾"], 1))
+                    self.assertEqual(len(log.of_type("hud.show")), 1)
+
                     # 5. A barge-in promoted on the phone interrupts the speaking turn and is live at once.
                     state.phase = "speaking"
                     state.turn_id = "vspeaking"
@@ -2450,6 +2500,50 @@ class JarvisHubTests(unittest.TestCase):
                     self.assertEqual(speech.synthesized, [])
                     self.assertEqual(codex.asked, [])
 
+    def test_phone_receives_trailing_delta_before_wait_and_clause_before_turn_finishes(self) -> None:
+        import asyncio
+        import tempfile
+
+        class Burst(FakeCodexHub):
+            async def ask_master(self, text, *, on_delta, **kwargs):
+                await on_delta("有")
+                await on_delta("九个字")
+                await asyncio.wait_for(proceed.wait(), 4)
+                await on_delta("完整回答。")
+                await asyncio.wait_for(finish.wait(), 4)
+                return "有九个字完整回答。"
+
+        with tempfile.TemporaryDirectory() as td:
+            state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=Burst(), audio_cache_dir=Path(td))
+            with TestClient(create_app(state)) as client, client.websocket_connect(BRIDGE_URL) as ws:
+                proceed, finish = asyncio.Event(), asyncio.Event()
+                log = BridgeLog(ws)
+                ws.send_json(PHONE_DEVICE_STATE)
+                ws.send_json(_upload("burst", pushHud=True))
+                self.assertIsNotNone(log.wait_for(lambda m: m["type"] == "chat.delta" and m["text"] == "有九个字", 1))
+                self.assertEqual(log.of_type("tts.start"), [])
+                client.portal.call(proceed.set)
+                self.assertIsNotNone(log.wait_for(lambda m: m["type"] == "tts.clause", 1))
+                with log._lock:
+                    ordered = [m["type"] for m in log._messages if m["type"] in ("chat.delta", "tts.start", "tts.clause")]
+                self.assertEqual(ordered[-3:], ["chat.delta", "tts.start", "tts.clause"])
+                self.assertEqual(log.of_type("chat.delta")[-1]["text"], "有九个字完整回答。")
+                client.portal.call(finish.set)
+                self.assertIsNotNone(log.wait_for(lambda m: m["type"] == "tts.end"))
+                ws.send_json({"type": "tts.done", "turnId": "burst", "playedMs": 1800})
+                self.assertIsNotNone(_idle_sync(log, "burst"))
+                self.assertEqual(len(log.of_type("tts.clause")), 1)
+
+    def test_phone_deck_replaces_server_line_breaks_only_for_valid_pages(self) -> None:
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        state.hud_pages = ["手机分页和这里不同"]
+        state.adopt_hud_cursor(1, 2, ["手机分页", "和这里不同"])
+        self.assertEqual(state.hud_page_index, 1)
+        self.assertEqual(state.hud_pages[1], "和这里不同")
+        for bad in (["只有一页"], [False, "乙"], ["", "乙"], "甲乙"):
+            state.adopt_hud_cursor(0, 2, bad)
+            self.assertEqual((state.hud_page_index, len(state.hud_pages)), (1, 2))
+
     def test_phone_clause_splitter_covers_the_answer_without_breaking_markdown(self) -> None:
         def check_cover(test: unittest.TestCase, clauses: list[tuple[int, str, int, int]], answer: str) -> list[str]:
             self.assertEqual([c[0] for c in clauses], list(range(len(clauses))))
@@ -2490,6 +2584,7 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertTrue(any(span in piece for piece in pieces), span)
             self.assertFalse(any(piece.rstrip().endswith("15:") for piece in pieces))
 
+        self.assertEqual(next_phone_clause_end("十一。", first=True, eof=False), 3)
         self.assertEqual(next_phone_clause_end("好的，已经帮你记下了。", first=True, eof=False), 11)
         self.assertEqual(next_phone_clause_end("好的，已经帮你记下", first=True, eof=False), 0)
         self.assertEqual(next_phone_clause_end("好的，已经帮你记下", first=True, eof=True), 9)

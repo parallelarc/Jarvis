@@ -9,8 +9,18 @@
 - 首次登记、导入凭据和读取验收计数使用同签名 `-PwebProbe=true` 的 Release 包。已登记的页面、配对连接服务和联网验证也随普通构建安装，普通包不包含诊断接收器。入口的 HTTPS 兼容凭据单独导入，不进仓库和 APK。安装前先保存原包、开发者开关和应用列表状态。
 - [PairedLens](../main/kotlin/com/parallelarc/jarvis/connection/PairedLens.kt) 只在已配对的眼镜代理内接收指定虚拟目的地址和端口。由手机在本机终止 TLS，HTTP 引擎仅在回环运行，限本次代理连接、固定来源和随机路径。眼镜浏览器需能解析该虚拟地址。公开的开发证书仅用于浏览器 HTTPS 兼容，不能认证设备，不得将该服务绑定到局域网或用公网转发。独立网页实验不提供真实内容。
 - 按[真机准备](#真机准备)安装工具包并定义 `web_probe`，随后执行 `live-prepare`。将与虚拟主机匹配、含完整证书链和单一密钥的空密码 PKCS12 开发证书暂存到手机应用外部文件目录的 `lens.p12`。执行 `live-add` 导入，清理暂存件。等眼镜完成设置写入后 `read` 回读并检查 `live-status` 的 `entry`、`dev`、`installed`。凭据到期前重新导入可保持同一入口。安装过程只添加自己的应用项，不替换其他应用。
-- `live-status` 的 `tcp`、`loads`、`opens` 分别反映代理连接、HTML 请求、前台 WSS 就绪。`seen` 只显示最后一次绘制的状态、页码和修订号，不记录正文。实际效果按[显示验收](../../../docs/sdk/05-display-hud-and-virtual-band.md#手动打开全屏应用)核对。运行 `-PwebProbe=true :app:testDebugUnitTest` 时可指定环境变量 `JARVIS_LENS_TEST_STORE` 指向上述本机文件，额外测试真实 TLS、页面、来源校验及 WSS 升级。
+- `live-status` 的 `tcp`、`loads`、`opens` 分别反映代理连接、HTML 请求、前台 WSS 就绪。`seen` 只显示最后一次绘制的状态、页码和修订号，不记录正文。实际效果按[显示验收](../../../docs/sdk/05-display-hud-and-virtual-band.md#手动打开全屏应用)核对。运行 `-PwebProbe=true :app:testDebugUnitTest` 时可指定环境变量 `JARVIS_LENS_TEST_STORE` 指向上述本机文件，额外测试 TLS、页面、来源校验、WSS 升级和缺帧恢复。也可使用主机名匹配的独立测试证书，测试客户端仅在本次测试中信任该证书，不能据此判断眼镜系统是否信任它。
 - 如需移除，先退出网页，再 `live-remove`，等写入完成后 `read` 及 `live-status` 回读。按使用前的开发者设置和其他应用需要决定是否还原开关。校准入口的 `remove`、`restore` 操作不负责真实对话入口。
+
+### 测量佩戴时的可见范围
+
+在已登记的「Jarvis」入口运行，不需要另外添加应用。按[真机准备](#真机准备)安装工具包并定义 `web_probe`。保持待机，若是覆盖安装，先刷新或重开网页。命令只向已配对的眼镜发送[固定图案](shared/com/parallelarc/jarvis/connection/LensCalibration.kt)，不需要拍摄或说话。收到 `busy` 时等当前交互结束。
+
+1. 执行 `web_probe live-calibrate --es pattern ruler`，核对 `live-status` 的 `seen=calibrate-…`。自然佩戴，记录四边中点和四角最外侧能看全方框的数字。零号框贴边，刻度从外向内每格 32 像素。
+2. 若有裁切，用 `web_probe live-calibrate --es pattern fine --es margins 0,0,0,0` 细测四边。参数按左、上、右、下给出各方向起点，取上一步完整刻度的前一格所对应的像素数，最小取零。阶梯框每格向内 4 像素。四角另用完整边框检查。
+3. 用 `web_probe live-calibrate --es pattern frame --es margins 0,0,0,0` 检查候选边距。确认连续外框、四角数字、顶部标题和底部页码，区分几何边界和日常文字所需留白。
+4. 用 `web_probe live-calibrate --es pattern home` 和 `web_probe live-calibrate --es pattern read` 分别给待机和七行阅读页叠加外框与内侧虚线，核对 `seen=guide-home-…`、`seen=guide-read-…`。检查页眉、正文首尾和底栏，若只有网页被放大，按[视窗排查](../../../docs/sdk/08-pitfalls-and-troubleshooting.md)定位。
+5. 执行 `web_probe live-calibrate --es pattern off`，核对回到待机。再单独验收[对话界面](../../../docs/sdk/05-display-hud-and-virtual-band.md#手动打开全屏应用)。校准期间仍可正常唤醒，工具不持久化校准值。
 
 ## 校准实验
 
@@ -49,6 +59,8 @@
 
 ```sh
 node --test app/src/webProbe/test_lens.mjs
+# 真实页面的离线浏览器回归。可通过 PLAYWRIGHT_CORE 和 CHROMIUM_PATH 指定本机依赖。
+node --test app/src/webProbe/test_live_lens.mjs
 python3 -B -m unittest discover -s app/src/webProbe
 ./gradlew --project-cache-dir .gradle/web-probe -PwebProbe=true \
   :app:testDebugUnitTest --tests '*.LabCardsTest' --tests '*.LocalCardsTest' --tests '*.LabPageTest' :app:assembleRelease
