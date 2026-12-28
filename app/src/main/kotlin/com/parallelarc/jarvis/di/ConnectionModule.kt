@@ -27,6 +27,7 @@ import com.parallelarc.jarvis.connection.PhoneSharing
 import com.parallelarc.jarvis.connection.PlaceSearch
 import com.parallelarc.jarvis.connection.UserLocation
 import com.parallelarc.jarvis.connection.WebApps
+import com.parallelarc.jarvis.connection.WifiLink
 import com.parallelarc.jarvis.core.assistant.Assistant
 import com.parallelarc.jarvis.core.assistant.AssistantConfigStore
 import com.parallelarc.jarvis.core.assistant.Brain
@@ -268,7 +269,6 @@ object ConnectionModule {
         config: AssistantConfigStore,
         airship: AirshipReceiver,
         live: LiveStream,
-        media: MediaImport,
         photos: GlassesPhotos,
         settings: GlassesSettings,
         diary: Diary,
@@ -283,7 +283,7 @@ object ConnectionModule {
         line: PhoneLine,
     ): Assistant = Assistant(
         context, connection, Voice(context), Brain(config, diary, hub, phone, kitTools, chatGpt, line), config, airship, diary,
-        liveSession = kotlinx.coroutines.flow.merge(live.wifiSession, media.wifiSession),
+        liveSession = live.wifiSession,
         liveFrame = live::frameNow,
         camera = camera,
         glassesPhotos = photos,
@@ -337,10 +337,9 @@ object ConnectionModule {
         @ApplicationContext context: Context,
         connection: GlassesConnection,
         airship: AirshipReceiver,
-        store: IdentityStore,
-        hosts: SessionHostFactory,
+        wifi: WifiLink,
         albums: Albums,
-    ): MediaImport = MediaImport(context, albums, connection, airship, store, hosts)
+    ): MediaImport = MediaImport(context, albums, connection, airship, wifi)
 
     @Provides
     @Singleton
