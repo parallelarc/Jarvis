@@ -34,6 +34,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
@@ -87,8 +89,10 @@ internal class LensServer(
                         lens.attach(owner)
                         opens.incrementAndGet()
                         runId = measurement?.start() ?: 0
+                        val refresh = MutableStateFlow(0)
+                        var missing: Long? = null
                         val writer = launch {
-                            lens.frames.collectLatest { f ->
+                            lens.frames.combine(refresh) { frame, _ -> frame }.collectLatest { f ->
                                 if (!lens.isOwner(owner)) return@collectLatest
                                 outgoing.send(Frame.Text(f.json()))
                             }
@@ -103,7 +107,20 @@ internal class LensServer(
                                 }
                                 if (input == "ping" || input.startsWith("ping:")) {
                                     if (!lens.heartbeat(owner)) break
-                                    val received = input.substringAfter(':', "").toIntOrNull()
+                                    val fields = input.split(':', limit = 3)
+                                    val received = fields.getOrNull(1)?.toIntOrNull()
+                                    // A camera overlay can swallow the last draw but leave the socket alive.
+                                    // Always re-read through the same writer. Never replay a stale page or input.
+                                    val painted = fields.getOrNull(2)?.toLongOrNull()
+                                    val revision = lens.frames.value.revision
+                                    if (painted == null || painted == revision) {
+                                        missing = null
+                                    } else if (missing == revision) {
+                                        refresh.value++
+                                        missing = null
+                                    } else {
+                                        missing = revision
+                                    }
                                     val sequence = if (runId != 0 && received != null) measurement?.ping(runId, received) ?: 0 else 0
                                     outgoing.send(Frame.Text(if (sequence > 0) "pong:$sequence" else "pong"))
                                     continue

@@ -14,10 +14,10 @@ h2,p {margin:0}
 #lens {position:absolute;top:50%;left:50%;width:600px;height:600px;overflow:hidden;transform-origin:center;user-select:none;touch-action:none}
 /*LENS_CSS*/
 #lens .screen {animation:none}
-#lens .invite p {color:#bac9d8}
+#lens .lens-head,#lens .lens-foot,#lens .timeline,#lens .copy,#lens .invite {left:76px;right:76px}
+#lens .invite p {color:#bac9d8;overflow-wrap:anywhere}
 #lens .copy {top:89px;bottom:89px;display:flex;align-items:center}
-#lens .lines {width:100%;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;letter-spacing:.25px}
-#lens .compact {font-size:36px;line-height:1.48;color:#f7fbff;font-weight:520}
+#lens .lines {width:100%;min-width:0;margin:0;white-space:pre;overflow-wrap:anywhere;font-size:28px;line-height:1.55;letter-spacing:.25px;tab-size:2}
 #lens .photo {display:block;width:100%;height:100%;object-fit:contain;background:#000}
 #signal {position:absolute;left:0;right:0;bottom:10px;text-align:center;color:#ffc179;font-size:19px}
 [hidden] {display:none!important}
