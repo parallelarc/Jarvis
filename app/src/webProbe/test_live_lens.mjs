@@ -187,6 +187,55 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
     await page.evaluate(() => dispatchEvent(new Event('focus')));
     assert.equal(await page.evaluate(() => clients.length),3);
     assert.equal((await draw('介绍 Codex',104)).text,'介绍 Codex');
+    const inputs = () => page.evaluate(() => clients.at(-1).sent.filter(s => /^(next|prev|interrupt):/.test(s)));
+    for (const [mode,revision,key] of [['start',105,'Escape'],['listen',106,'Backspace'],['think',107,'Escape'],
+      ['ask',108,'Escape'],['follow',109,'Escape'],['stream',110,'Escape']]) {
+      await render({mode,revision,text:'',index:0,count:0});
+      await page.keyboard.press(key);
+      assert.equal((await inputs()).at(-1),'interrupt:' + revision);
+    }
+    await draw('单页',111,{count:1});
+    await page.keyboard.press('Enter');
+    await draw('最后一页',112,{count:3,index:2});
+    await page.mouse.dblclick(300,300);
+    await draw('停在原页',113,{mode:'read',count:3,index:1});
+    await page.mouse.click(300,300);
+    assert.deepEqual(await inputs(),Array.from({length:8},(_,i) => 'interrupt:' + (105+i)));
+    await page.waitForTimeout(410);
+    await page.mouse.click(300,300);
+    assert.equal((await inputs()).at(-1),'next:113');
+    await render({mode:'home',revision:114,text:'',index:0,count:0});
+    await page.keyboard.press('Escape');
+    assert.equal((await inputs()).length,9);
+    // The actual Display Back gesture traverses browser history without a key event.
+    await page.waitForFunction(() => !history.state?.jarvisVoice);
+    for (const [mode,revision] of [['listen',115],['think',117],['speak',119]]) {
+      await render({mode,revision,text:'现在',index:0,count:1});
+      await render({mode,revision:revision+1,text:'更新',index:0,count:1});
+      assert.equal(await page.evaluate(() => history.state?.jarvisVoice),true);
+      await page.evaluate(() => history.back());
+      await page.waitForFunction(r => clients.at(-1).sent.includes('interrupt:' + r), revision+1,{timeout:1500});
+      assert.equal(await page.evaluate(() => history.state),null);
+    }
+    await draw('朗读',121,{count:1});
+    await draw('播完',122,{mode:'read',count:1});
+    await page.waitForFunction(() => !history.state?.jarvisVoice);
+    assert.equal((await inputs()).length,12);
+    await page.evaluate(() => {
+      clients.at(-1).frame({mode:'listen',text:'00:01',revision:123});
+      document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+    });
+    await page.waitForFunction(() => clients.at(-1).sent.includes('interrupt:123'),null,{timeout:1500});
+    assert.deepEqual(await page.evaluate(() => clients.at(-1).sent.filter(s => s.endsWith(':123') && !s.startsWith('ping:'))),
+      ['draw:123','interrupt:123']);
+    await page.evaluate(() => {
+      clients.at(-1).frame({mode:'listen',text:'00:02',revision:124});
+      document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+      dispatchEvent(new Event('pagehide'));
+      dispatchEvent(new Event('pageshow'));
+    });
+    await draw('新回答',125,{count:1});
+    assert.deepEqual(await inputs(),[]);
     assert.deepEqual(errors,[]);
   } finally {
     await browser.close();

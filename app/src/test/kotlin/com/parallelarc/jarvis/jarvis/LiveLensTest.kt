@@ -107,6 +107,69 @@ class LiveLensTest {
         assertEquals(1, calls)
     }
 
+    @Test fun interruptRequiresCurrentVisibleInteractionEvenOnSingleAndLastPages() {
+        val calls = mutableListOf<String>()
+        lens.onInterrupt = { frame -> calls.add(frame.voiceTurn) }
+        lens.enable(true)
+        lens.attach(owner)
+        for (frame in listOf(
+            LensFrame("start", turn = "new"), LensFrame("listen", turn = "mic"),
+            LensFrame("ask", turn = "reply"), page.copy(mode = "follow", followUpTurn = "next"),
+            LensFrame("think", turn = "thinking"), page.copy(mode = "stream"),
+            page.copy(count = 1), page.copy(index = 2),
+        )) {
+            time += 500
+            lens.present(frame)
+            val revision = current.revision
+            assertFalse(lens.step(owner, revision, "interrupt"))
+            assertTrue(lens.acknowledge(owner, revision))
+            assertFalse(lens.step(Any(), revision, "interrupt"))
+            assertFalse(lens.step(owner, revision - 1, "interrupt"))
+            assertTrue(lens.step(owner, revision, "interrupt"))
+            assertFalse(lens.step(owner, revision, "interrupt"))
+        }
+        assertEquals(listOf("new", "mic", "reply", "next", "thinking", "one", "one", "one"), calls)
+        for (mode in listOf("home", "read", "notice", "image", "guide-read")) {
+            lens.present(page.copy(mode = mode))
+            lens.acknowledge(owner, current.revision)
+            assertFalse(lens.step(owner, current.revision, "interrupt"))
+        }
+    }
+
+    @Test fun followUpStopsTheMicNotTheOldDocumentAndStaleInputCannotStopANewTurn() {
+        val follow = page.copy(mode = "follow", followUpTurn = "next")
+        assertFalse(follow.matchesVoice("one", JarvisPhase.RECORDING))
+        assertTrue(follow.matchesVoice("next", JarvisPhase.RECORDING))
+        assertFalse(follow.matchesVoice("next", JarvisPhase.THINKING))
+        assertFalse(page.matchesVoice("next", JarvisPhase.SPEAKING))
+        assertFalse(page.matchesVoice("one", JarvisPhase.RECORDING))
+        assertFalse(page.matchesVoice("one", JarvisPhase.IDLE))
+        assertTrue(page.matchesVoice("one", JarvisPhase.SPEAKING))
+        val thinking = LensFrame("think", turn = "one")
+        assertTrue(thinking.matchesVoice("one", JarvisPhase.THINKING))
+        assertFalse(thinking.matchesVoice("next", JarvisPhase.THINKING))
+    }
+
+    @Test fun backSurvivesAnInFlightClockTickButNeverCrossesTurnsOrPhases() {
+        lens.enable(true)
+        lens.attach(owner)
+        lens.onInterrupt = { true }
+        val listen = LensFrame("listen", "00:01", turn = "one")
+        lens.present(listen)
+        val first = current.revision
+        lens.acknowledge(owner, first)
+        lens.present(listen.copy(text = "00:02"))
+        assertTrue(lens.step(owner, first, "interrupt"))
+        val tick = current.revision
+        lens.acknowledge(owner, tick)
+        lens.present(LensFrame("think", turn = "one"))
+        assertFalse(lens.step(owner, tick, "interrupt"))
+        lens.present(listen.copy(turn = "another"))
+        assertFalse(lens.step(owner, tick, "interrupt"))
+        lens.detach(owner)
+        assertFalse(lens.step(owner, tick, "interrupt"))
+    }
+
     @Test fun onlyMatchingImageAckReleasesRequestAndMostRecentDocumentSurvives() = runBlocking {
         lens.enable(true)
         lens.attach(owner)

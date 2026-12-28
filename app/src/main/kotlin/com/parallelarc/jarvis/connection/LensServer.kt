@@ -134,7 +134,7 @@ internal class LensServer(
                                             seen = "${f.mode}$pageNo-$revision"
                                         }
                                     }
-                                    "next", "prev" -> if (lens.step(owner, revision, op)) steps.incrementAndGet()
+                                    "next", "prev", "interrupt" -> if (lens.step(owner, revision, op)) steps.incrementAndGet()
                                     else -> break
                                 }
                             }

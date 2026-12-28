@@ -365,6 +365,7 @@ class JarvisBridge @Inject constructor(
 
     init {
         liveLens.onPaint = { frame -> voiceTiming?.painted(frame, SystemClock.elapsedRealtime()) }
+        liveLens.onInterrupt = ::interruptFromLens
         liveLens.onPage = { frame, action ->
             val current = _state.value
             val doc = localHudTurnId.ifBlank { current.turnId }
@@ -607,6 +608,31 @@ class JarvisBridge @Inject constructor(
             )
         }
         sendRpcResult(ws, requestId, receipt.put("ok", true))
+    }
+
+    private fun interruptFromLens(frame: LensFrame): Boolean {
+        val state = _state.value
+        val tid = state.turnId
+        if (!_config.value.hudEnabled || !hasGlasses() || !presentation.allows(tid) ||
+            !frame.matchesVoice(tid, state.phase)) return false
+        requestedFollowUp = null
+        when (state.phase) {
+            JarvisPhase.STARTING, JarvisPhase.RECORDING -> {
+                // Cancel without encoding or sending a partial utterance, including a pending answer.
+                stopPresentation(tid, notify = false)
+                finishLocalVoiceTurn(VoiceTurnEnd.CANCEL, tid)
+            }
+            JarvisPhase.THINKING, JarvisPhase.SPEAKING -> {
+                if (localHudTurnId == tid && localHudPages.isNotEmpty()) {
+                    requestHudPage("goto", state.hudPageIndex)
+                } else {
+                    stopPresentation(tid)
+                    showTransientHud(if (state.phase == JarvisPhase.THINKING) "○ 已退出等待" else "○ 已停止朗读")
+                }
+            }
+            JarvisPhase.IDLE -> return false
+        }
+        return true
     }
 
     private fun beginManualReading() {
@@ -1302,6 +1328,7 @@ class JarvisBridge @Inject constructor(
             }
             "mic.start" -> {
                 val turnId = msg.optString("turnId")
+                if (!presentation.allows(turnId)) return
                 val source = msg.optString("source", "glasses")
                 val earcon = msg.optString("earcon")
                 val isServerFollowUp = earcon == "followup" || msg.optBoolean("followUp", false)
@@ -1356,7 +1383,7 @@ class JarvisBridge @Inject constructor(
             "mic.cancel" -> {
                 if (serverTargetsActiveTurn(msg)) finishLocalVoiceTurn(VoiceTurnEnd.CANCEL)
             }
-            "tts.start" -> {
+            "tts.start" -> synchronized(liveLens) {
                 val turnId = msg.optString("turnId")
                 if (!hasGlasses() || !presentation.allows(turnId)) {
                     stopPresentation(turnId)
@@ -1848,15 +1875,18 @@ class JarvisBridge @Inject constructor(
         val preparingHudJob = if (fromHardwareWake && _config.value.hudEnabled) {
             scope.launch {
                 delay(240L)
-                if (_state.value.phase == JarvisPhase.STARTING && _state.value.turnId == turnId) {
-                    showHudText("◌ 正在开启麦克风…", LensFrame("start", turn = turnId))
+                synchronized(liveLens) {
+                    if (_state.value.phase == JarvisPhase.STARTING && _state.value.turnId == turnId) {
+                        showHudText("◌ 正在开启麦克风…", LensFrame("start", turn = turnId))
+                    }
                 }
             }
         } else null
 
-        fun notifyMicLive(actualSource: String) {
+        fun notifyMicLive(actualSource: String): Unit = synchronized(liveLens) {
             preparingHudJob?.cancel()
-            if (!_config.value.enabled || _state.value.turnId != turnId || _state.value.phase != JarvisPhase.STARTING) return
+            if (!_config.value.enabled || !presentation.allows(turnId) ||
+                _state.value.turnId != turnId || _state.value.phase != JarvisPhase.STARTING) return
             // First real non-zero PCM frame: the microphone is provably live, so "正在听" may be shown from here on.
             val capture = PhoneVoiceCapture(context)
             val endpointer = PhoneAudioTurnRecorder(autoEndpoint = autoEndpoint, noSpeechTimeoutSec = noSpeechTimeoutSec)
@@ -1905,9 +1935,13 @@ class JarvisBridge @Inject constructor(
             } catch (e: Exception) {
                 preparingHudJob?.cancel()
                 val code = (e.message ?: "MIC_ERROR").take(40)
-                _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = code) }
-                socket?.send(JSONObject().put("type", "mic.error").put("turnId", turnId).put("error", code).toString())
-                stopLocalMic()
+                synchronized(liveLens) {
+                    if (_state.value.turnId != turnId || !presentation.allows(turnId)) return@launch
+                    _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = code) }
+                    socket?.send(JSONObject().put("type", "mic.error").put("turnId", turnId).put("error", code).toString())
+                    stopLocalMic()
+                    if (!isFollowUp) showTransientHud("! 眼镜收音失败，请重新唤醒")
+                }
             }
         }
     }
@@ -1925,7 +1959,8 @@ class JarvisBridge @Inject constructor(
     }
 
     private fun deckFrame(pages: List<String>, idx: Int, mode: String) =
-        LensFrame(mode, pages[idx], idx, pages.size, localHudTurnId)
+        LensFrame(mode, pages[idx], idx, pages.size, localHudTurnId,
+            followUpTurn = if (mode == "follow") _state.value.turnId else "")
 
     private fun showHudText(text: String, frame: LensFrame = LensFrame("notice", text), streaming: Boolean = false) {
         if (!hasGlasses()) return
@@ -1988,8 +2023,8 @@ class JarvisBridge @Inject constructor(
             !followUpSpeechDetectedHudShown &&
             localHudPages.isNotEmpty()
 
-    private fun showListeningHud() {
-        if (!_config.value.hudEnabled) return
+    private fun showListeningHud(): Unit = synchronized(liveLens) {
+        if (!_config.value.hudEnabled || _state.value.phase != JarvisPhase.RECORDING || activeVoiceCapture == null) return
         val pages = localHudPages
         if (isPreservingFollowUpDeckHud() && pages.isNotEmpty()) {
             val idx = _state.value.hudPageIndex.coerceIn(0, pages.lastIndex)
@@ -2027,7 +2062,7 @@ class JarvisBridge @Inject constructor(
                     if (turnId.isNotEmpty() && autoEndpointFiredTurnId != turnId) {
                         autoEndpointFiredTurnId = turnId
                         val endKind = if (decision == PhoneAudioTurnRecorder.DECISION_SUBMIT) VoiceTurnEnd.SUBMIT else VoiceTurnEnd.NO_SPEECH
-                        if (_state.value.turnId == turnId) finishLocalVoiceTurn(endKind)
+                        finishLocalVoiceTurn(endKind, turnId)
                     }
                     break
                 }
@@ -2059,16 +2094,17 @@ class JarvisBridge @Inject constructor(
                 val endKind = if (decision == PhoneAudioTurnRecorder.DECISION_SUBMIT) VoiceTurnEnd.SUBMIT else VoiceTurnEnd.NO_SPEECH
                 // Dispatch off `micJob`'s stack so `stopLocalMic()` cancels `streamContinuous` from the outside cleanly.
                 scope.launch {
-                    if (_state.value.turnId == tid) finishLocalVoiceTurn(endKind)
+                    finishLocalVoiceTurn(endKind, tid)
                 }
             }
         }
     }
 
     /** End the active voice turn: submit the captured utterance, drop it as silence, or cancel it outright. */
-    private fun finishLocalVoiceTurn(end: VoiceTurnEnd) {
+    private fun finishLocalVoiceTurn(end: VoiceTurnEnd, expectedTurnId: String = _state.value.turnId): Unit = synchronized(liveLens) {
         val s = _state.value
         val turnId = s.turnId
+        if (turnId != expectedTurnId) return
         if (s.phase != JarvisPhase.STARTING && s.phase != JarvisPhase.RECORDING) return
         // Detach the capture and follow-up flag before stopping so the stop path does not discard them.
         val capture = activeVoiceCapture
@@ -2077,6 +2113,7 @@ class JarvisBridge @Inject constructor(
         val barge = activeTurnBarge
         val wasFollowUp = activeTurnIsFollowUp
         activeVoiceCapture = null
+        // streamContinuous closes its own session in order. A global sweep on Back could close the next wake.
         stopLocalMic()
         when (end) {
             VoiceTurnEnd.CANCEL -> {
@@ -2087,7 +2124,6 @@ class JarvisBridge @Inject constructor(
                     JSONObject().put("type", "mic.cancelled").put("turnId", turnId).put("reason", "cancelled").toString(),
                 )
                 showTransientHud("○ 已取消")
-                scope.launch { runCatching { assistant.wakeWord.closeLingeringSessions() } }
             }
             VoiceTurnEnd.NO_SPEECH -> cancelVoiceTurnWithoutSpeech(turnId, capture, wasFollowUp = wasFollowUp)
             VoiceTurnEnd.SUBMIT -> {
@@ -2095,6 +2131,15 @@ class JarvisBridge @Inject constructor(
                 if (capture != null && heardSpeech && capture.durationMs >= PhoneVoiceCapture.MIN_SUBMIT_DURATION_MS) {
                     val metadata = voiceMetadata(requireNotNull(endpointer))
                     val voiceEnd = SystemClock.elapsedRealtime() - endpointer.trailingSilenceMs
+                    // Commit the transition before releasing the same lock used by the lens Back gesture.
+                    if (presentation.allows(turnId) && hasGlasses()) {
+                        _state.update { it.copy(phase = JarvisPhase.THINKING, lastError = "") }
+                        playEarcon(VoiceEarcon.SUBMIT, turnId)
+                        if (_config.value.hudEnabled && !lensImage.active) {
+                            thinkingHud.begin(turnId, if (wasFollowUp && localHudPages.isNotEmpty()) localHudTurnId else "")
+                            showHudText(THINKING_HUD, LensFrame("think", turn = turnId))
+                        }
+                    }
                     scope.launch { submitVoiceCapture(turnId, capture, handsFree, barge, wasFollowUp, metadata, voiceEnd) }
                 } else {
                     cancelVoiceTurnWithoutSpeech(turnId, capture, wasFollowUp = wasFollowUp)
@@ -2137,11 +2182,12 @@ class JarvisBridge @Inject constructor(
 
     /** Draw a short notice on the lens, then blank the display once no new turn has taken it over. */
     private fun showTransientHud(text: String) {
+        val turn = _state.value.turnId
         if (_config.value.hudEnabled) showHudText(text)
         _state.update { it.copy(hudActive = false, hudShowingDeck = false, hudPageIndex = 0) }
         scope.launch {
             delay(1_200L)
-            if (_state.value.phase == JarvisPhase.IDLE && !_state.value.hudActive) {
+            if (_state.value.turnId == turn && _state.value.phase == JarvisPhase.IDLE && !_state.value.hudActive) {
                 runCatching { closeHud() }
             }
         }
@@ -2156,13 +2202,9 @@ class JarvisBridge @Inject constructor(
             capture.discard()
             return
         }
-        if (_state.value.turnId == turnId && presentation.allows(turnId) && hasGlasses()) {
-            _state.update { it.copy(phase = JarvisPhase.THINKING, lastError = "") }
-            playEarcon(VoiceEarcon.SUBMIT, turnId)
-        }
         val encoded = withContext(Dispatchers.IO) { capture.finish() }
         if (encoded == null) {
-            if (_state.value.turnId == turnId) cancelVoiceTurnWithoutSpeech(turnId, null)
+            if (_state.value.turnId == turnId && presentation.allows(turnId)) cancelVoiceTurnWithoutSpeech(turnId, null)
             return
         }
         if (_state.value.turnId != turnId || _state.value.phase != JarvisPhase.THINKING) {
@@ -2180,10 +2222,6 @@ class JarvisBridge @Inject constructor(
         lastVoiceDisplayLabel = label
         pendingChatPushHud = _config.value.hudEnabled
         _state.update { it.copy(transcript = label) }
-        if (_config.value.hudEnabled && presentation.allows(turnId) && hasGlasses() && !lensImage.active) {
-            thinkingHud.begin(turnId, if (followUp && localHudPages.isNotEmpty()) localHudTurnId else "")
-            showHudText(THINKING_HUD, LensFrame("think", turn = _state.value.turnId))
-        }
         val optimisticId = "pending-$turnId"
         _history.update { list ->
             list + JarvisChatTurn(
@@ -2357,9 +2395,11 @@ class JarvisBridge @Inject constructor(
                 .put("customWakePhrase", customWakePhrase?.trim().orEmpty())
                 .toString(),
         )
+        // Give the foreground page a Back target even before mic startup completes.
+        if (_config.value.hudEnabled && liveLens.active()) liveLens.present(LensFrame("start", turn = tid))
     }
 
-    private fun handleHardwareWakeDismissedReady(interactionId: String, customWakePhrase: String?) {
+    private fun handleHardwareWakeDismissedReady(interactionId: String, customWakePhrase: String?): Unit = synchronized(liveLens) {
         if (interactionId != activeWakeInteractionId) return
         val tid = activeWakeTurnId.ifBlank { interactionId.replace("-", "").take(8) }
         rememberVoiceConversationTurn(tid)

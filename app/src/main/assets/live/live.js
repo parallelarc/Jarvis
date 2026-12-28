@@ -11,6 +11,28 @@
   const actions = {read:'阅读中', speak:'正在播报', stream:'正在生成', follow:'可直接追问', ask:'正在听，请直接回答'};
   let frame, painted, stopArt, socket, retry, heartbeat, deadline, hint, suspended = true;
   let lastInput = -Infinity, x0 = null, gap = 250;
+  let lastInterrupt = -Infinity, interruptedRevision = null, interruptOnPaint = null;
+  const activeModes = new Set(['start','listen','ask','follow','think','stream','speak']);
+  let swipeClick = false;
+  let releasingBack = false;
+  // Display dispatches Back as history.back(). Keep one entry for a live interaction, never one per tick.
+  function syncBack() {
+    if (releasingBack || suspended || document.hidden || !frame) return;
+    if (activeModes.has(frame.mode)) {
+      if (!history.state?.jarvisVoice) history.pushState({jarvisVoice:true},'');
+    } else if (history.state?.jarvisVoice) {
+      releasingBack = true;
+      history.back();
+    }
+  }
+  addEventListener('popstate',e => {
+    if (releasingBack) {
+      releasingBack = false;
+      syncBack();
+    } else if (!e.state?.jarvisVoice) {
+      interrupt();
+    }
+  });
   let lastContact = 0, waitingSince = 0;
   function fitBody() {
     const box = node('answer'), lines = node('body');
@@ -58,6 +80,7 @@
     const prev = frame;
     frame = f;
     painted = null;
+    syncBack();
     const {text,index,count} = f;
     const guide = f.mode === 'guide-home' || f.mode === 'guide-read';
     const mode = guide ? f.mode.slice(6) : f.mode;
@@ -69,6 +92,8 @@
       if (owner !== socket || frame !== f || suspended || document.hidden) return;
       painted = f;
       send('draw:' + f.revision);
+      if (interruptOnPaint === f) interrupt();
+      interruptOnPaint = null;
     }));
     const img = node('picture');
     if (mode === 'image' || mode === 'calibrate') {
@@ -131,6 +156,8 @@
     socket = null;
     if (old) old.close();
     painted = null;
+    interruptedRevision = null;
+    interruptOnPaint = null;
   }
   function connect() {
     if (suspended || document.hidden) return;
@@ -182,18 +209,55 @@
     lastInput = performance.now();
     send(action + ':' + painted.revision);
   }
+  function interrupt() {
+    if (!activeModes.has(frame?.mode) || suspended || document.hidden || socket?.readyState !== WebSocket.OPEN) return false;
+    // A Back traversal may arrive during the two animation frames before the draw receipt.
+    if (!painted) {
+      interruptOnPaint = frame;
+      return true;
+    }
+    if (interruptedRevision !== painted.revision) {
+      interruptedRevision = painted.revision;
+      lastInput = lastInterrupt = performance.now();
+      send('interrupt:' + painted.revision);
+    }
+    return true;
+  }
+  function select() {
+    if (frame?.mode === 'speak') return interrupt();
+    // A second tap may arrive after the phone has already switched to silent reading.
+    if (performance.now()-lastInterrupt < 400) return;
+    step('next');
+  }
   document.addEventListener('keydown', e => {
-    const direction = {Enter:'next',Select:'next',' ':'next',ArrowRight:'next',ArrowLeft:'prev',ArrowUp:'prev',ArrowDown:'next'}[e.key];
+    if (['Escape','Backspace','BrowserBack','GoBack','Back'].includes(e.key) || e.keyCode === 4) {
+      if (activeModes.has(frame?.mode)) {
+        e.preventDefault();
+        if (!e.repeat) interrupt();
+      }
+      return;
+    }
+    if (['Enter','Select',' '].includes(e.key)) {
+      e.preventDefault();
+      if (!e.repeat) select();
+      return;
+    }
+    const direction = {ArrowRight:'next',ArrowLeft:'prev',ArrowUp:'prev',ArrowDown:'next'}[e.key];
     if (!direction) return;
     e.preventDefault();
     if (!e.repeat) step(direction);
   },true);
-  addEventListener('pointerdown',e => { x0 = e.clientX; });
+  addEventListener('pointerdown',e => { x0 = e.clientX; swipeClick = false; });
+  addEventListener('pointercancel',() => { x0 = null; swipeClick = true; });
   addEventListener('pointerup',e => {
-    if (x0 !== null && Math.abs(e.clientX-x0) > 50) step(e.clientX < x0 ? 'next' : 'prev');
+    if (x0 !== null && Math.abs(e.clientX-x0) > 50) {
+      swipeClick = true;
+      step(e.clientX < x0 ? 'next' : 'prev');
+    }
     x0 = null;
   });
-  addEventListener('click',() => step('next'));
+  addEventListener('click',e => { if (!swipeClick && e.detail < 2) select(); swipeClick = false; });
+  addEventListener('dblclick',e => { if (frame?.mode === 'speak' && interrupt()) e.preventDefault(); });
   function pause() {
     if (socket && socket.readyState === WebSocket.OPEN) socket.send('hide');
     suspended = true;

@@ -29,6 +29,16 @@ internal class GlassesPresentation {
 internal fun acceptRemoteHud(available: Boolean, manual: Boolean, localPages: Int): Boolean =
     available && !manual && localPages == 0
 
+/** A button event can stop only the interaction that produced the visible frame. */
+internal fun LensFrame.matchesVoice(turnId: String, phase: JarvisPhase): Boolean =
+    turnId.isNotBlank() && voiceTurn == turnId && when (mode) {
+        "start" -> phase == JarvisPhase.STARTING || phase == JarvisPhase.RECORDING
+        "listen", "ask", "follow" -> phase == JarvisPhase.RECORDING
+        "think", "stream" -> phase == JarvisPhase.THINKING || phase == JarvisPhase.SPEAKING
+        "speak" -> phase == JarvisPhase.SPEAKING
+        else -> false
+    }
+
 /** The bridge counts Unicode code points. Kotlin's String offsets count UTF-16 units, including skipped Markdown. */
 internal class SpeechOffsets {
     private var extraUnits = 0

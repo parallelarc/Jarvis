@@ -97,6 +97,18 @@ class LensServerTest {
                     send("ping:0:$revision")
                     assertEquals("pong", nextFrame())
                 }
+                val interrupts = java.util.concurrent.atomic.AtomicInteger()
+                lens.onInterrupt = { interrupts.incrementAndGet(); true }
+                lens.present(LensFrame("listen", turn = "active"))
+                assertTrue(nextFrame().contains("listen"))
+                val listening = lens.frames.value.revision
+                send("interrupt:$revision")
+                send("interrupt:$listening")
+                send("draw:$listening")
+                repeat(2) { send("interrupt:$listening") }
+                send("ping")
+                assertEquals("pong", nextFrame())
+                assertEquals(1, interrupts.get())
                 // The inbound command limit must not truncate an outbound image.
                 val picture = "a".repeat(100_000)
                 val ack = lens.picture(picture)!!
