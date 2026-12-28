@@ -69,10 +69,12 @@
     show('orbPane',orb);
     show('answer',!orb);
     show('foot',!orb && mode !== 'notice');
-    show('track',!orb && count > 1);
+    const paged = !orb && count > 1;
+    show('track',paged);
     node('surface').className = 'screen' + (orb ? mode === 'home' ? ' home' : ' wait' : '');
+    if (paged) node('surface').classList.add('paged');
     label('title',mode === 'ask' ? 'Codex 提问' : orb || mode === 'notice' ? 'Jarvis' : 'Codex');
-    label('detail',count > 1 ? (index + 1) + ' / ' + count : clock());
+    label('detail',paged ? (index + 1) + ' / ' + count : clock());
     if (orb) {
       if (mode === 'think' && (prev?.mode !== 'think' || prev.turn !== f.turn)) waitingSince = Date.now();
       label('phase',phases[mode]);
@@ -88,7 +90,7 @@
       node('status').classList.toggle('live',live);
       const pager = node('pager');
       pager.replaceChildren();
-      if (count > 1) {
+      if (paged) {
         node('track').firstElementChild.style.transform = 'scaleX(' + (index+1)/count + ')';
         if (count > 9) label('pager', '左右翻页');
         else for (let i = 0; i < count; i++) {

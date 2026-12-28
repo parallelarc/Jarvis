@@ -30,8 +30,8 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
       };
     });
     await page.goto('https://lens.invalid/test/');
-    const draw = async (text, revision) => {
-      await page.evaluate(f => clients.at(-1).frame(f), {text, revision, mode:'speak', index:0, count:2});
+    const draw = async (text, revision, {mode='speak', index=0, count=2} = {}) => {
+      await page.evaluate(f => clients.at(-1).frame(f), {text, revision, mode, index, count});
       await page.waitForFunction(r => clients.at(-1).sent.includes('draw:' + r), revision, {timeout:2000});
       return page.evaluate(() => {
         const el = document.getElementById('body');
@@ -55,7 +55,31 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
         assert.ok(metrics.fits);
       }
       assert.ok((await draw(Array(6).fill('W'.repeat(30)).join('\n'), ++revision)).fits);
+      // The wearer could read seven centered lines but could not see the upper-right corner.
+      for (const [mode,index,count] of [['stream',0,2],['speak',1,2],['follow',1,3],['read',2,3],['read',11,12]]) {
+        const text = Array(6).fill('左' + '中'.repeat(13) + '右').join('\n');
+        const metrics = await draw(text, ++revision, {mode,index,count});
+        assert.ok(metrics.fits);
+        assert.equal(metrics.lines,6);
+        const layout = await page.evaluate(() => {
+          const number = document.getElementById('detail');
+          const body = document.getElementById('body');
+          const head = number.getBoundingClientRect(), lines = body.getBoundingClientRect();
+          const scale = innerWidth / 600, top = (innerHeight - innerWidth) / 2;
+          return {
+            page:number.innerText, size:getComputedStyle(number).fontSize, bodySize:getComputedStyle(body).fontSize,
+            centered:head.left >= innerWidth/4 && head.right <= innerWidth*3/4,
+            inBand:head.top >= top + 147*scale && head.bottom < lines.top && lines.bottom <= top + 453*scale,
+          };
+        });
+        assert.deepEqual(layout,{page:(index+1)+' / '+count,size:'28px',bodySize:'28px',centered:true,inBand:true});
+      }
+      const single = await draw(Array(7).fill('单页').join('\n'), ++revision, {count:1});
+      assert.ok(single.fits);
+      assert.equal(await page.locator('#body').evaluate(el => getComputedStyle(el).fontSize),'28px');
+      assert.match(await page.locator('#detail').innerText(),/^\d{2}:\d{2}$/);
     }
+    await draw('第一页', ++revision);
     await page.keyboard.press('ArrowRight');
     assert.ok(await page.evaluate(r => clients[0].sent.includes('next:' + r),revision));
     await page.evaluate(() => {
@@ -64,7 +88,8 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
       dispatchEvent(new Event('pageshow'));
       clients[0].frame({text:'过期',mode:'read',revision:51,count:2,index:1});
     });
-    assert.equal((await draw('当前',52)).text,'当前');
+    assert.equal((await draw('当前',52,{mode:'read',index:1})).text,'当前');
+    assert.equal(await page.locator('#detail').innerText(),'2 / 2');
     assert.deepEqual(await page.evaluate(() => clients[1].sent.filter(s => !s.startsWith('ping:'))),['ready','draw:52']);
     await page.evaluate(() => {
       clients[1].frame({mode:'think',text:'',revision:53});
