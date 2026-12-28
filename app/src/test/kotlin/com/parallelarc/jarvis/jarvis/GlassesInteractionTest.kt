@@ -7,6 +7,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GlassesInteractionTest {
+    @Test fun silentFollowUpReturnsToTheSameAnswerOnlyOnce() {
+        val hud = ThinkingHud()
+        hud.begin("next", "last")
+        fun finish(turn: String, current: String) = hud.finish(turn, current, THINKING_HUD, true, "last")
+        assertEquals(ThinkingHud.Finish.LEAVE, finish("old", "old"))
+        assertEquals(ThinkingHud.Finish.LEAVE, finish("next", "newer"))
+        assertEquals(ThinkingHud.Finish.RESTORE, finish("next", "next"))
+        assertEquals(ThinkingHud.Finish.LEAVE, finish("next", "next"))
+        hud.begin("wake", "")
+        assertEquals(ThinkingHud.Finish.CLOSE, finish("wake", "wake"))
+        hud.begin("next", "replaced")
+        assertEquals(ThinkingHud.Finish.CLOSE, finish("next", "next"))
+    }
+
+    @Test fun aLateIdleCannotReplaceReadingImagesOrNewAnswers() {
+        val hud = ThinkingHud()
+        for ((shown, allowed) in listOf("new answer" to true, null to true, THINKING_HUD to false)) {
+            hud.begin("turn", "last")
+            assertEquals(ThinkingHud.Finish.LEAVE, hud.finish("turn", "turn", shown, allowed, "last"))
+            assertEquals(ThinkingHud.Finish.LEAVE, hud.finish("turn", "turn", THINKING_HUD, true, "last"))
+        }
+    }
+
     @Test
     fun offHeadOrClosedOverridesALiveBluetoothConnection() {
         assertTrue(glassesAvailable(true, "DON", "OPEN"))

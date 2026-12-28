@@ -26,6 +26,30 @@ internal class GlassesPresentation {
         eventTurn.isNotBlank() && eventTurn == activeTurn
 }
 
+internal const val THINKING_HUD = "◐ Jarvis 思考中…"
+
+/** A silent Codex turn can finish with an empty summary or just an idle snapshot. */
+internal class ThinkingHud {
+    enum class Finish { LEAVE, CLOSE, RESTORE }
+
+    private var owner = ""
+    private var previousDeck = ""
+
+    @Synchronized fun begin(turn: String, followUpDeck: String) {
+        owner = turn
+        previousDeck = followUpDeck
+    }
+
+    @Synchronized fun finish(
+        event: String, current: String, shown: String?, canUpdate: Boolean, deck: String,
+    ): Finish {
+        if (event.isBlank() || event != owner || event != current) return Finish.LEAVE
+        owner = ""
+        if (!canUpdate || shown != THINKING_HUD) return Finish.LEAVE
+        return if (previousDeck.isNotBlank() && previousDeck == deck) Finish.RESTORE else Finish.CLOSE
+    }
+}
+
 /** A structured question names exactly one recording. Never reuse it for a later wake. */
 internal data class VoiceFollowUp(val afterTurn: String, val replyTurnId: String) {
     fun recordingId(newId: () -> String): String? = when {

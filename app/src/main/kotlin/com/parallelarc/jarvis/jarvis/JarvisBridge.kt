@@ -292,6 +292,7 @@ class JarvisBridge @Inject constructor(
     @Volatile private var localHudPages: List<String> = emptyList()
     @Volatile private var localHudPageOffsets: List<Int> = listOf(0)
 
+    private val thinkingHud = ThinkingHud()
     private val phoneTts = XiaoAiTts(context)
 
     // The phone segments glasses input locally. Only the finished file crosses the tunnel.
@@ -1536,6 +1537,7 @@ class JarvisBridge @Inject constructor(
                         onStreamedAnswerText(tid, finalAnswer, isFinal = true)
                     }
                 }
+                if (fullAns.isBlank()) finishThinkingHud(tid)
             }
             "camera.asset" -> {
                 scope.launch { assetTransfer.request(ws, msg) }
@@ -1656,6 +1658,25 @@ class JarvisBridge @Inject constructor(
                 hudPageIndex = hudObj?.optInt("pageIndex", cur.hudPageIndex) ?: cur.hudPageIndex,
                 hudPageCount = hudObj?.optInt("pageCount", cur.hudPageCount) ?: cur.hudPageCount,
             )
+        }
+        if (remote.optString("phase") == "idle") finishThinkingHud(remoteTurnId)
+    }
+
+    private fun finishThinkingHud(tid: String) {
+        val state = _state.value
+        val lens = teleprompter.state.value
+        val pages = localHudPages
+        val canUpdate = _config.value.hudEnabled && hasGlasses() && presentation.allows(tid) &&
+            !localHudManualOverride && !lensImage.active && phoneSpeech == null &&
+            (state.phase == JarvisPhase.THINKING || state.phase == JarvisPhase.IDLE) &&
+            (lens.phase == PrompterPhase.SHOWING || lens.phase == PrompterPhase.STARTING)
+        when (thinkingHud.finish(tid, state.turnId, lens.shown, canUpdate, if (pages.isEmpty()) "" else localHudTurnId)) {
+            ThinkingHud.Finish.LEAVE -> return
+            ThinkingHud.Finish.RESTORE -> restoreIdlePage(pages)
+            ThinkingHud.Finish.CLOSE -> {
+                teleprompter.close()
+                _state.update { it.copy(hudActive = false, hudShowingDeck = false, hudPageIndex = 0, hudPageCount = 0) }
+            }
         }
     }
 
@@ -1964,6 +1985,21 @@ class JarvisBridge @Inject constructor(
         }
     }
 
+    private fun restoreIdlePage(pages: List<String>) {
+        val idx = _state.value.hudPageIndex.coerceIn(0, pages.lastIndex)
+        if (_config.value.hudEnabled) {
+            showHudText(formatLocalHudPage(pages, idx))
+        }
+        _state.update {
+            it.copy(
+                hudActive = _config.value.hudEnabled && connection.state.value.link == LinkState.READY,
+                hudShowingDeck = pages.size > 1,
+                hudPageIndex = idx,
+                hudPageCount = pages.size,
+            )
+        }
+    }
+
     private fun cancelVoiceTurnWithoutSpeech(turnId: String, capture: PhoneVoiceCapture?, wasFollowUp: Boolean = false) {
         capture?.discard()
         consumeVoiceConversationTurn(turnId)
@@ -1974,18 +2010,7 @@ class JarvisBridge @Inject constructor(
         val pages = localHudPages
         if (wasFollowUp && pages.isNotEmpty()) {
             // 8-second follow-up window ended quietly: restore the clean idle answer page instead of wiping the lens.
-            val idx = _state.value.hudPageIndex.coerceIn(0, pages.lastIndex)
-            if (_config.value.hudEnabled) {
-                showHudText(formatLocalHudPage(pages, idx))
-            }
-            _state.update {
-                it.copy(
-                    hudActive = _config.value.hudEnabled && connection.state.value.link == LinkState.READY,
-                    hudShowingDeck = pages.size > 1,
-                    hudPageIndex = idx,
-                    hudPageCount = pages.size,
-                )
-            }
+            restoreIdlePage(pages)
         } else {
             showTransientHud("○ 未检测到语音")
         }
@@ -2037,7 +2062,10 @@ class JarvisBridge @Inject constructor(
         lastVoiceDisplayLabel = label
         pendingChatPushHud = _config.value.hudEnabled
         _state.update { it.copy(transcript = label) }
-        if (_config.value.hudEnabled) showHudText("◐ Jarvis 思考中…")
+        if (_config.value.hudEnabled && presentation.allows(turnId) && hasGlasses() && !lensImage.active) {
+            thinkingHud.begin(turnId, if (followUp && localHudPages.isNotEmpty()) localHudTurnId else "")
+            showHudText(THINKING_HUD)
+        }
         val optimisticId = "pending-$turnId"
         _history.update { list ->
             list + JarvisChatTurn(
@@ -3721,7 +3749,7 @@ class JarvisBridge @Inject constructor(
                     val text = if (pages.isNotEmpty()) formatLocalHudPage(pages, state.hudPageIndex) else remotePage
                     when {
                         state.hudActive && text != null -> showHudText(text)
-                        state.phase == JarvisPhase.THINKING -> showHudText("◐ Jarvis 思考中…")
+                        state.phase == JarvisPhase.THINKING -> showHudText(THINKING_HUD)
                         teleprompter.state.value.shown == hint -> teleprompter.close()
                     }
                 }
