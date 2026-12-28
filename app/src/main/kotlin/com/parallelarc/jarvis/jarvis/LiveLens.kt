@@ -111,6 +111,11 @@ class LiveLens @Inject constructor() {
         return active()
     }
 
+    /** A tool may show a chart while the rest of the same answer is still arriving. */
+    @Synchronized internal fun rememberUnderPicture(frame: LensFrame) {
+        if (imageAck != null && frame.turn.isNotBlank() && frame.turn == base.turn) base = frame
+    }
+
     @Synchronized internal fun picture(data: String): CompletableDeferred<Boolean>? {
         if (!active()) return null
         imageAck?.complete(false)

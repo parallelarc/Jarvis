@@ -28,6 +28,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.abs
@@ -643,6 +644,7 @@ internal class PhoneClauseSpeaker(
         repeat(maxOf(1, maxConcurrentSynthesis)) { ch.trySend(Unit) }
     }
     private val played = CopyOnWriteArrayList<ClauseAudio>()
+    private val queuedClauses = AtomicInteger()
 
     @Volatile private var writtenBytes = 0L
 
@@ -652,7 +654,17 @@ internal class PhoneClauseSpeaker(
     }
 
     fun onClause(clause: PhoneTtsClause) {
+        if (clause.text.isNotBlank()) queuedClauses.incrementAndGet()
         inbox.trySend(clause)
+    }
+
+    /** Codex can keep the turn open while running a tool. Count even clauses still awaiting their first PCM. */
+    fun playbackCaughtUp(playedBytes: Long): Boolean {
+        val count = played.size
+        if (count == 0) return false
+        val last = played[count - 1]
+        return last.complete && last.endByte > last.startByte && playedBytes >= last.endByte &&
+            count == queuedClauses.get() && !cancelled.get()
     }
 
     /** No further clauses will arrive; playback finishes once everything enqueued so far has been emitted. */

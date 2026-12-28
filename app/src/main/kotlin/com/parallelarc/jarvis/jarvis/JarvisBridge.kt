@@ -1930,7 +1930,11 @@ class JarvisBridge @Inject constructor(
         LensFrame(mode, pages[idx], idx, pages.size, localHudTurnId)
 
     private fun showHudText(text: String, frame: LensFrame = LensFrame("notice", text), streaming: Boolean = false) {
-        if (!hasGlasses() || lensImage.active) return
+        if (!hasGlasses()) return
+        if (lensImage.active) {
+            liveLens.rememberUnderPicture(frame)
+            return
+        }
         routeHud(text, frame, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false), streaming)
     }
 
@@ -2791,7 +2795,7 @@ class JarvisBridge @Inject constructor(
         @Volatile private var writtenBytes = 0L
         @Volatile private var hadSpeakableClause = false
         @Volatile private var lastClauseError: Throwable? = null
-        private var trackBroken = false
+        @Volatile private var trackBroken = false
         private var playing = false
         private var playThresholdBytes = PHONE_SPEECH_PREBUFFER_BYTES
         private var lastUnderruns = 0
@@ -2868,6 +2872,13 @@ class JarvisBridge @Inject constructor(
         fun routeType(): Int? = track?.routedDevice?.type
 
         fun playedCharacter(): Int? = track?.let { speaker.charPositionAt(playedFrames(it) * 2L) }
+
+        fun atToolPause(expectedTurn: String): Boolean {
+            val output = track ?: return false
+            if (turnId != expectedTurn || !syncHud || !notifyServerDone || endRequested || cancelled.get() ||
+                lastClauseError != null || trackBroken) return false
+            return speaker.playbackCaughtUp(playedFrames(output) * 2L)
+        }
 
         fun owns(candidate: AudioTrack): Boolean = track === candidate
 
@@ -3838,6 +3849,9 @@ class JarvisBridge @Inject constructor(
             return imageBlock(
                 isDisplay && hasGlasses() && connection.state.value.device?.mount == "DON" && _config.value.hudEnabled,
                 lastManualStop != null && localHudManualOverride, state.phase, web || (band.ready && band.gesturesSubscribed),
+                webSpeechGap = web && state.phase == JarvisPhase.SPEAKING && liveLens.active() &&
+                    activeVoiceCapture == null && micJob?.isActive != true && bargeMonitorJob?.isActive != true &&
+                    presentation.allows(turn) && phoneSpeech?.atToolPause(turn) == true,
             )
         }
         val hint = "Jarvis · 正在打开图片…"
