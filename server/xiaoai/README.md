@@ -10,7 +10,7 @@
 - [分流规则](device/route.go)结合本地文字和同轮原生动作筛选问题。只有被选中的最终文字会送出，没有原声附件。规则不能覆盖全部口语和自定义场景。小爱原生识别、家控和播报仍可能依赖小米服务。
 - 音箱要能运行自己的 Linux 程序、读取 `/tmp/mico_aivs_lab/instruction.log` 中的最终识别事件，并能执行 `/usr/sbin/tts_play.sh`。音箱时钟需正确，网络需能访问 Mac 的配对地址。仅凭型号、处理器或小爱账号无法判断兼容性。
 - 参考 [cxjava 的识别事件](https://github.com/cxjava/open-xiaoai/blob/main/apps/chat/engine.go)和 [coderzc 的设备播报路径](https://github.com/coderzc/open-xiaoai-bridge/blob/main/core/services/speaker.py)。Jarvis 自带设备程序与 JavaScript 网关，无需安装这两个项目。没有固件刷写、远程命令执行、音乐库或额外的模型服务。
-- 程序不会关闭小爱原来的回复服务。需在设备上验证能否收到事件、有无重复回答、播报是否顺序完整、打断后是否真的停声。当前只完成了本机模拟联测和交叉编译。两个参考项目的取舍、已知误判与真机验收重点见[小爱音箱接入 Codex 调研报告](ROUTING.md)。
+- 程序保留小爱原生服务。已通过实际音箱识别、提交到原主对话和原生播报链路。不同固件需重新核对抢答、打断与家控。上游实现、已知误判和验收重点见[小爱音箱接入 Codex 调研报告](ROUTING.md)。
 
 ## 在 Mac 上配对
 
@@ -38,7 +38,7 @@ out=$(mktemp -d)
 (cd server/xiaoai/device && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$out/jarvis-xiaoai" .)
 ```
 
-将对应的 `jarvis-xiaoai` 和该音箱的 `speaker.json` 放在同一目录，前者需有执行权限。先在音箱上运行 `./jarvis-xiaoai -check`。它只检查配对文件格式、事件文件可读性和播报程序是否可执行，不发请求、不播放声音。正式联测时在同一目录运行 `./jarvis-xiaoai`，保持进程运行。程序从启动时的文件末尾开始读。
+将对应的 `jarvis-xiaoai` 和该音箱的 `speaker.json` 放在同一目录，前者需有执行权限。先在音箱上运行 `./jarvis-xiaoai -check`。它只检查配对文件格式、事件文件可读性和播报程序是否可执行，不发请求、不播放声音。程序从启动时的文件末尾开始读。默认 `./jarvis-xiaoai` 只旁读识别事件，可能听到两份答复。
 
 ### 先观察分流
 
@@ -47,6 +47,14 @@ out=$(mktemp -d)
 1. 先问构建进度，观察是否依次出现 `pending` 和 `codex`。看到 `system-speech` 只代表系统发出了播报指令，需听辨实际声音。
 2. 再试家控、设备选择和自定义场景。应留在 `native`，不应出现 `codex`。如果 `native-action` 晚于同一轮的 `codex`，说明原生动作到达时问题已发出。
 3. 退出观察模式，正式联测时再核对三个结果。问答应只听到一份答复，家控应只执行一次且主对话没有新增输入，Mac 不在线时原有家控仍应可用。
+
+### 普通问答只听 Codex
+
+在符合[设备侧播报条件](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#小爱音箱入口)的直连设备上，在配对目录运行 `./jarvis-xiaoai -quiet-native -trace`。只运行一个客户端。`-trace` 只输出相对时间和事件类别，可省略。此模式不重启语音服务、不切换麦克风、不改开机项。短时压低的软件混音通道可能也承载其他声音，第一次验证时避免同时播放媒体。
+
+1. 问「十七加二十五是多少，回答前先说来自电脑」。应只听到 Codex 的回答。对照 `pending`、`gated`、`codex`、`native-end`、`released` 和 `player-ok`。系统仍可能产生 `system-speech`，需核对真实听感。
+2. 查询实际设备状态，例如「客厅灯开着吗」，再选择自己愿意操作的家电说一次控制指令。应出现 `native`，没有 `gated` 和 `codex`。另行检查家电状态和原生反馈。
+3. 看到 `gate-failed`、`gate-timeout`、`guard-exit` 或 `restore-failed` 时，检查固件日志、混音器和音量恢复。停止客户端即可退出试用。断线或进程异常退出后仍需确认声音正常。
 
 ## 行为与排查
 

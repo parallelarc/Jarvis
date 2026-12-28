@@ -132,28 +132,40 @@ func (s *speaker) ask(ctx context.Context, input utterance) error {
 
 func (s *speaker) newRouter(ctx context.Context) *router {
 	var cancel context.CancelFunc
+	var r *router
 	stop := func() {
 		if cancel != nil {
 			cancel()
 			cancel = nil
 		}
 	}
-	return &router{prefix: s.config.Prefix, stop: stop, send: func(input utterance) {
+	r = &router{prefix: s.config.Prefix, stop: stop, send: func(input utterance) {
 		turn, closeTurn := context.WithCancel(ctx)
 		cancel = closeTurn
+		gate := r.gate
+		current := *s
+		current.say = func(ctx context.Context, text string) error {
+			if err := gate.wait(ctx); err != nil {
+				return err
+			}
+			return s.say(ctx, text)
+		}
 		go func() {
 			defer closeTurn()
-			if err := s.ask(turn, input); err != nil && turn.Err() == nil {
-				_ = s.say(turn, "没有收到完整答复，任务状态未知。")
+			if err := current.ask(turn, input); err != nil && turn.Err() == nil {
+				_ = current.say(turn, "没有收到完整答复，任务状态未知。")
 			}
 		}()
 	}}
+	return r
 }
 
 func main() {
 	config := flag.String("config", "speaker.json", "path to Jarvis pairing file")
 	check := flag.Bool("check", false, "check local prerequisites without speaking or making a request")
 	observe := flag.Bool("observe", false, "show direct routing decisions locally without network, transcript output or TTS")
+	gate := flag.Bool("quiet-native", false, "temporarily silence native answers on compatible speakers")
+	trace := flag.Bool("trace", false, "report timing and categories only")
 	flag.Parse()
 	if *observe {
 		f, err := os.Open(instructions)
@@ -195,7 +207,25 @@ func main() {
 		return
 	}
 	ctx := context.Background()
+	var report func(string)
+	if *trace {
+		start := time.Now()
+		report = func(label string) { fmt.Fprintf(os.Stderr, "%dms %s\n", time.Since(start).Milliseconds(), label) }
+		s.say = func(ctx context.Context, text string) error {
+			err := play(ctx, text)
+			if err == nil {
+				report("player-ok")
+			} else if ctx.Err() == nil {
+				report("player-failed")
+			}
+			return err
+		}
+	}
 	r := s.newRouter(ctx)
-	defer r.stop()
+	r.report = report
+	if *gate && c.Mode == "direct" {
+		r.quiet = nativeGate
+	}
+	defer r.cancelTurn()
 	follow(ctx, instructions, r)
 }

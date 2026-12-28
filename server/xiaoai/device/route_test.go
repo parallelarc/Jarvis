@@ -131,3 +131,86 @@ func TestInvalidRouteNotDirect(t *testing.T) {
 		t.Fatal("legacy route lost")
 	}
 }
+
+func TestQuestionOwnsOnlyCurrentWake(t *testing.T) {
+	question := finalEvent("a", "天空为什么是蓝色的")
+	action := []byte(`{"header":{"namespace":"MiotController","name":"Operate","dialog_id":"a"}}`)
+	finish := []byte(`{"header":{"namespace":"Dialog","name":"Finish","dialog_id":"a"}}`)
+	partial := []byte(`{"header":{"namespace":"SpeechRecognizer","name":"RecognizeResult","dialog_id":"b"},"payload":{"is_final":false}}`)
+	speak := []byte(`{"header":{"namespace":"SpeechSynthesizer","name":"Speak","dialog_id":"a"}}`)
+	for _, tc := range []struct {
+		name                 string
+		lines                [][]byte
+		wantCancel, wantSent int
+	}{
+		{"question", [][]byte{question, question}, 1, 1},
+		{"question about appliance", [][]byte{finalEvent("a", "解释一下空调的制冷原理")}, 1, 1},
+		{"math", [][]byte{finalEvent("a", "十七加二十五")}, 1, 1},
+		{"native speech", [][]byte{question, speak}, 1, 1},
+		{"switch", [][]byte{finalEvent("a", "帮我把小白关了"), speak}, 0, 0},
+		{"status", [][]byte{finalEvent("a", "客厅空调开了吗"), speak}, 0, 0},
+		{"selection", [][]byte{finalEvent("a", "第二个")}, 0, 0},
+		{"scene", [][]byte{finalEvent("a", "开启晚安模式")}, 0, 0},
+		{"native earlier", [][]byte{action, question}, 0, 0},
+		{"native same batch", [][]byte{question, action}, 0, 0},
+		{"next wake", [][]byte{question, partial}, 0, 1},
+		{"replaced by control", [][]byte{question, finalEvent("b", "关灯")}, 0, 0},
+		{"finished", [][]byte{question, finish}, 0, 1},
+		{"unknown dialog", [][]byte{finalEvent("", "天空为什么是蓝色的")}, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, sent := 0, 0
+			now := time.Now()
+			r := router{stop: func() {}, quiet: func(func(string)) *volumeGate { n++; return nil }, send: func(utterance) { sent++ }}
+			for _, line := range tc.lines {
+				r.receive(line, now)
+			}
+			r.flush(now)
+			r.flush(now.Add(100 * time.Millisecond))
+			if sent != 0 {
+				t.Fatal("grace period lost")
+			}
+			r.flush(now.Add(decisionDelay))
+			r.receive(speak, now.Add(time.Second))
+			r.flush(now.Add(time.Second))
+			if n != tc.wantCancel || sent != tc.wantSent {
+				t.Fatalf("cancel=%d sent=%d", n, sent)
+			}
+		})
+	}
+}
+
+func TestHomeActionReleasesGateBeforeSending(t *testing.T) {
+	now := time.Now()
+	released := make(chan struct{})
+	gate := &volumeGate{done: released, release: make(chan struct{})}
+	go func() { <-gate.release; close(released) }()
+	defer gate.stop()
+	r := router{stop: func() {}, quiet: func(func(string)) *volumeGate { return gate },
+		send: func(utterance) { t.Fatal("home action sent to Mac") }}
+	r.receive(finalEvent("a", "帮我看看现在的状态"), now)
+	r.flush(now)
+	r.receive([]byte(`{"header":{"namespace":"MiotController","name":"Operate","dialog_id":"a"}}`), now.Add(200*time.Millisecond))
+	r.flush(now.Add(time.Second))
+	select {
+	case <-released:
+	default:
+		t.Fatal("home response left silent")
+	}
+}
+
+func TestPassiveAndLegacyRoutesDoNotGate(t *testing.T) {
+	now := time.Now()
+	for _, prefix := range []string{"", "贾维斯"} {
+		r := router{prefix: prefix, stop: func() {}, send: func(utterance) {}}
+		if prefix != "" {
+			r.quiet = func(func(string)) *volumeGate { t.Fatal("legacy changed mixer"); return nil }
+		}
+		r.receive(finalEvent("a", prefix+"检查构建"), now)
+		r.flush(now)
+		r.flush(now.Add(decisionDelay))
+		if r.gate != nil {
+			t.Fatal("unexpected gate")
+		}
+	}
+}

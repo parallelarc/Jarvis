@@ -93,7 +93,7 @@ func (t *tail) poll(name string, receive func([]byte)) {
 
 func follow(ctx context.Context, name string, r *router) {
 	var current tail
-	tick := time.NewTicker(200 * time.Millisecond)
+	tick := time.NewTicker(20 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		current.poll(name, func(line []byte) { r.receive(line, time.Now()) })

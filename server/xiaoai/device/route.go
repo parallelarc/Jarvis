@@ -58,11 +58,13 @@ var (
 		`音箱|门锁|门铃|摄像头|冰箱|洗衣机|热水器|地暖|电暖|电饭|水壶|米家|家居|客厅|卧室|厨房|阳台|房间|书房|室内|家里|温度|湿度|亮度|色温|风速`)
 	native = regexp.MustCompile(`(模式|场景)[？?]?$|我回来了|我出门了|我要睡了|调[高低大小亮暗快慢到成]|[亮暗冷热暖凉]一点|` +
 		`闹钟|音量|静音|放首|播放音乐|下一首|上一首|[开关]机$`)
-	operation = regexp.MustCompile(`打开|关上|关掉|关闭|开启|拉上|拉下|启动|切换|设为|设成|熄灭|[开关].{0,6}(灯|空调|窗帘|电视|风扇|插座)`)
+	operation = regexp.MustCompile(`打开|关上|关掉|关闭|开启|关了|开了$|关一下|开一下|关一关|开一开|关起来|拉上|拉下|启动|切换|设为|设成|熄灭|[开关].{0,6}(灯|空调|窗帘|电视|风扇|插座)`)
 	computer  = regexp.MustCompile(`(?i)电脑|mac\b|codex|代码|构建|编译|仓库|分支|提交|项目|脚本|程序|接口|文件|文档|日志|` +
 		`测试|部署|报错|终端|进度|任务|报告|邮件|数据|表格|网页|服务器|流水线|bug|github`)
-	question = regexp.MustCompile(`[?？]|什么|怎么|为什么|怎样|哪|几|多少|如何|谁|能否|是否|有没有|可不可以|能不能|是不是|为何|[吗呢么]$`)
-	request  = regexp.MustCompile(`请问|告诉我|解释|介绍|讲讲|讲个|讲一个|分析|总结|整理|对比|写|翻译|算|查一下|查查|看一下|看看|` +
+	explanation  = regexp.MustCompile(`原理|为什么|为何|区别|发明|科普|怎么工作|如何工作|怎么选|如何选|怎么修|如何修|介绍一下|解释一下`)
+	mathQuestion = regexp.MustCompile(`[零一二两三四五六七八九十百千万0-9][加减乘除+*/][以去上]?[零一二两三四五六七八九十百千万0-9]`)
+	question     = regexp.MustCompile(`[?？]|什么|怎么|为什么|怎样|哪|几|多少|如何|谁|能否|是否|有没有|可不可以|能不能|是不是|为何|[吗呢么]$`)
+	request      = regexp.MustCompile(`请问|告诉我|解释|介绍|讲讲|讲个|讲一个|分析|总结|整理|对比|写|翻译|算|查一下|查查|看一下|看看|` +
 		`搜索|研究|设计|生成|推荐|帮我|帮忙|^(你好|你好啊|继续说|继续讲|再说一遍)$`)
 	control = regexp.MustCompile(`^(麻烦|请|帮忙|帮我|给我|你|把|将|再|先)*(关|开|拉|设置|执行|让|调|停止|暂停|播放|取消|恢复)`)
 )
@@ -73,10 +75,10 @@ func toCodex(text string) bool {
 		return false
 	}
 	pc, action := computer.MatchString(t), operation.MatchString(t)
-	if home.MatchString(t) && (!pc || action) {
+	if home.MatchString(t) && (action || (!pc && !explanation.MatchString(t))) {
 		return false
 	}
-	if pc {
+	if pc || (!action && (explanation.MatchString(t) || mathQuestion.MatchString(t))) {
 		return true
 	}
 	// Keep unknown commands, scene names and short device selections with XiaoAI.
@@ -97,15 +99,24 @@ const decisionDelay = 600 * time.Millisecond
 
 // All callbacks run on the log reader goroutine. Only the transport is asynchronous.
 type router struct {
-	prefix  string
-	stop    func()
-	send    func(utterance)
-	report  func(string)
-	seen    map[string]time.Time
-	actions map[string]time.Time
-	pending utterance
-	due     time.Time
-	dialog  string
+	prefix   string
+	stop     func()
+	send     func(utterance)
+	report   func(string)
+	quiet    func(func(string)) *volumeGate
+	gate     *volumeGate
+	canQuiet bool
+	seen     map[string]time.Time
+	actions  map[string]time.Time
+	pending  utterance
+	due      time.Time
+	dialog   string
+}
+
+func (r *router) cancelTurn() {
+	r.stop()
+	r.gate.stop()
+	r.gate = nil
 }
 
 func (r *router) note(label string) {
@@ -120,6 +131,14 @@ func (r *router) receive(line []byte, now time.Time) {
 		return
 	}
 	dialog := e.Header.Dialog
+	if e.Header.Namespace == "SpeechRecognizer" && e.Header.Name == "RecognizeResult" && dialog != r.dialog {
+		r.canQuiet = false
+	}
+	if e.Header.Namespace == "Dialog" && e.Header.Name == "Finish" && dialog == r.dialog {
+		r.canQuiet = false
+		r.note("finish")
+		return
+	}
 	if r.prefix == "" && e.nativeAction() {
 		r.note("native-action")
 		if r.actions == nil {
@@ -131,7 +150,7 @@ func (r *router) receive(line []byte, now time.Time) {
 		uncertain := (dialog == "" || r.dialog == "") && r.pending.ID != ""
 		if linked || uncertain {
 			r.pending = utterance{}
-			r.stop()
+			r.cancelTurn()
 			r.note("native")
 		}
 		return
@@ -152,7 +171,7 @@ func (r *router) receive(line []byte, now time.Time) {
 		return
 	}
 	r.seen[in.ID] = now
-	r.stop()
+	r.cancelTurn()
 	r.pending = utterance{}
 	r.dialog = dialog
 	if strings.Trim(strings.TrimPrefix(in.Text, r.prefix), edges) == "停止播报" {
@@ -169,6 +188,7 @@ func (r *router) receive(line []byte, now time.Time) {
 		return
 	}
 	r.pending = in
+	r.canQuiet = dialog != ""
 	r.due = now.Add(decisionDelay)
 	r.note("pending")
 }
@@ -195,7 +215,22 @@ func prune(events map[string]time.Time, now time.Time) {
 }
 
 func (r *router) flush(now time.Time) {
-	if r.pending.ID == "" || now.Before(r.due) {
+	if r.pending.ID == "" {
+		return
+	}
+	// Drain the whole batch before acting. Keep the original grace period
+	// for later home actions, but suppress native replies before they start.
+	if r.canQuiet && r.quiet != nil && now.Before(r.due) {
+		r.canQuiet = false
+		r.gate = r.quiet(r.note)
+		if r.gate != nil {
+			r.note("gated")
+		} else {
+			r.note("gate-failed")
+		}
+		return
+	}
+	if now.Before(r.due) {
 		return
 	}
 	in := r.pending

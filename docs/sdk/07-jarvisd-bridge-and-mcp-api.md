@@ -33,7 +33,10 @@
 
 - 新配对两端明确写入 `mode: "direct"`，不要求额外呼叫词。旧配对只有非空 `prefix`，设备和网关仍按前缀筛选，网关去掉前缀后转交。缺失或冲突的配置无法开启直连。
 - [设备分流](../../server/xiaoai/device/route.go)只考虑 `SpeechRecognizer.RecognizeResult` 最终文字，去掉可能携带的「小爱同学」。直连模式先在本地保留常见家控、场景及无法明确归类的短指令。候选问题暂存 600 毫秒，每次先读完当批事件再提交。按 `header.dialog_id` 关联同轮设备动作，任一侧缺少标识时只在短窗口内保守让行。收到新的最终指令或同轮原生动作时，撤回待发问题、停止本地接收与播报。已发送的任务无法据此撤回。
-- [小爱协议的智能家居示例](https://developers.xiaoai.mi.com/documents/Home?type=%2Fapi%2Fdoc%2Frender_markdown%2FVoiceserviceAccess%2FDevice%2Fdevelop%2FProtocolDocument%2FEndpoint)中，无屏设备可能只收到 `Template.Toast` 与 `SpeechSynthesizer.Speak`。这两类消息不能单独证明家控归属。设备动作的可见性和到达时间需逐机核对，文本规则可能误判，程序不拦截小爱系统播报。
+- [小爱协议的智能家居示例](https://developers.xiaoai.mi.com/documents/Home?type=%2Fapi%2Fdoc%2Frender_markdown%2FVoiceserviceAccess%2FDevice%2Fdevelop%2FProtocolDocument%2FEndpoint)中，无屏设备可能只收到 `Template.Toast` 与 `SpeechSynthesizer.Speak`。这两类消息不能单独证明家控归属。设备动作的可见性和到达时间需逐机核对，文本规则可能误判。
+- [抑制原生播报](../../server/xiaoai/device/gate.go)仅在直连并启用 `-quiet-native` 时工作。设备每 20 毫秒检查识别文件。在同批事件处理完、问题尚未提交且有对话标识时尝试压低 `mysoftvol`，保留原生语音服务。家控、已结束的交互、旧呼叫词和观察模式不启用。新指令或同轮原生动作会释放音量控制。
+- 要求 `/usr/bin/amixer` 支持双声道数值读写，且 `/tmp/log/messages` 提供 `mico_aivs_lab` 的 `tts_start` 和 `mipns_speech_local_tts_finish`。只匹配新增状态，日志原文不转发。Mac 请求可并行处理，本地播放等待音量释放。未观察到开始时最多等待 4 秒，开始后最多等待 12 秒。守护进程在管道关闭或等待 18 秒后自行恢复。通道值被外部调高时不覆盖新值。混音器和播放结束标记没有对话标识，不能排除其他声音受影响、错误分流或超长回答漏声。
+- [设备播放器](../../server/xiaoai/device/native_tts.go)对已识别的无解释器声明版本 `tts_play.sh` 使用固定的系统 shell，正文按 JSON 字符串转义后通过单独参数传递。以实际 `miplayer` 的返回值判断播放器是否成功。
 - 请求带 `id` 和 `text`，标识优先由事件标识派生，缺失时用对话标识与文字派生，两者都缺失时随机生成。网关在进程内保留最近 512 个已接收标识，重复请求返回 409。单个请求未结束时其他请求返回 429。
 - [主服务](../../server/jarvis/xiaoai_gateway.py)通过原有 `CodexHub.ask_master` 发送带音箱上下文的文字，复用同一主对话与轮次锁。眼镜交互或主对话忙时返回 `busy`。音箱输入不追加到眼镜语音轮次，不自动授予权限，不使用眼镜输出队列。历史中移除本次设备提示，保留识别原文与回答。
 - 响应为逐行 JSON，`say` 是本句朗读文字，`done` 表示回答流正常结束，`error` 指示忙碌或结果未知。保留没有句末标点的尾句，代码块只读提示。Web 请求断开后已发出的电脑任务可能继续执行。网关不自动重发或把迟到回复转给另一轮。播放器实际发声、与系统回复是否重叠仍需真机核对。
