@@ -137,7 +137,7 @@ _ENDPOINT_CACHE: dict[int, tuple[float, dict[str, Any]]] = {}
 
 
 def detect_mac_endpoints(port: int = PORT, *, ttl_sec: float = 30.0) -> dict[str, Any]:
-    """Discover Mac LAN IPv4 and Tailscale 100.x.y.z IPv4 with 30s TTL cache so `snapshot()` never blocks the event loop."""
+    """Runs subprocesses on cache miss. Call only from outside the bridge event loop."""
     now = time.monotonic()
     cached = _ENDPOINT_CACHE.get(port)
     if cached is not None and (now - cached[0]) < ttl_sec:
@@ -727,6 +727,7 @@ class JarvisHubState:
         self._listen_after: str = ""
         self.question: PendingRecording | None = None
         self.last_playback: dict | None = None
+        self.endpoints: dict[str, Any] = {}
         self.voice_timing = VoiceTiming()
         self.direct_turn_watchdog: asyncio.Task | None = None
         self.direct_turn_watchdog_sec: float = DIRECT_TURN_WATCHDOG_SEC
@@ -806,7 +807,7 @@ class JarvisHubState:
             },
             "voice": self.speech.get_voice_config(),
             "device": dict(self.device),
-            "endpoints": detect_mac_endpoints(PORT),
+            "endpoints": dict(self.endpoints),
             "masterThread": {
                 "threadId": self.codex.master_thread_id,
                 "name": self.codex.master_name,
@@ -3358,9 +3359,20 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         with contextlib.suppress(Exception):
             await state.codex.ensure_master_thread()
             print("[jarvisd] Connected to Codex master thread", flush=True)
+        # Never run ipconfig or the Tailscale CLI on a voice, page or playback callback.
+        async def refresh_endpoints() -> None:
+            while True:
+                await asyncio.sleep(30)
+                state.endpoints = await asyncio.to_thread(detect_mac_endpoints, PORT)
+
+        state.endpoints = await asyncio.to_thread(detect_mac_endpoints, PORT)
+        discovery = asyncio.create_task(refresh_endpoints())
         try:
             yield
         finally:
+            discovery.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await discovery
             if getattr(state.speech, "neural", None) is not None:
                 with contextlib.suppress(Exception):
                     state.speech.neural.close()

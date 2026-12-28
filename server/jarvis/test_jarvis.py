@@ -780,6 +780,16 @@ class VoiceQuestionTests(unittest.TestCase):
 
 
 class JarvisHubTests(unittest.TestCase):
+    def test_voice_snapshots_never_wait_for_subprocesses(self):
+        from unittest.mock import patch
+
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        with patch("jarvisd.detect_mac_endpoints", return_value={"port": 18768}) as discover:
+            with TestClient(create_app(state)):
+                for _ in range(3):
+                    self.assertEqual(state.snapshot()["endpoints"], {"port": 18768})
+                discover.assert_called_once()
+
     def test_voice_timing_ignores_stale_events_and_only_keeps_observed_durations(self):
         from unittest.mock import patch
         from jarvisd import VoiceTiming
