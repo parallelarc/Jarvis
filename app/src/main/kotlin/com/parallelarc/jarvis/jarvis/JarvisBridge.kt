@@ -1324,12 +1324,12 @@ class JarvisBridge @Inject constructor(
                     ),
                     hint = msg.optString("promptHud"),
                     isFollowUp = isServerFollowUp,
-                    startEarcon = earcon,
+                    startEarcon = VoiceEarcon.fromWire(earcon),
                 )
             }
             "earcon.play" -> {
-                val kind = msg.optString("kind", "submit")
-                scope.launch { playEarconSync(kind) }
+                val cue = VoiceEarcon.fromWire(msg.optString("kind", "submit")) ?: return
+                playEarcon(cue, msg.optString("turnId").ifBlank { _state.value.turnId })
             }
             "mic.rejected" -> {
                 val tid = msg.optString("turnId")
@@ -1812,10 +1812,10 @@ class JarvisBridge @Inject constructor(
         noSpeechTimeoutSec: Double = DEFAULT_NO_SPEECH_TIMEOUT_SEC,
         hint: String = "",
         isFollowUp: Boolean = false,
-        startEarcon: String = when {
-            fromHardwareWake -> "ready"
-            isFollowUp -> "followup"
-            else -> ""
+        startEarcon: VoiceEarcon? = when {
+            fromHardwareWake -> VoiceEarcon.READY
+            isFollowUp -> VoiceEarcon.FOLLOW_UP
+            else -> null
         },
     ) {
         if (!hasGlasses() || requestedSource != "glasses") {
@@ -1873,10 +1873,8 @@ class JarvisBridge @Inject constructor(
                 )
             }
             if (activeVoiceCapture !== capture) return
+            if (startEarcon != null) playEarcon(startEarcon, turnId)
             showListeningHud()
-            if (startEarcon.isNotBlank()) scope.launch {
-                if (activeVoiceCapture === capture) playEarconSync(startEarcon)
-            }
             socket?.send(JSONObject().put("type", "mic.started").put("turnId", turnId).put("source", actualSource).toString())
             startListeningHudTicker(turnId, endpointer)
         }
@@ -2160,7 +2158,7 @@ class JarvisBridge @Inject constructor(
         }
         if (_state.value.turnId == turnId && presentation.allows(turnId) && hasGlasses()) {
             _state.update { it.copy(phase = JarvisPhase.THINKING, lastError = "") }
-            scope.launch { playEarconSync("submit") }
+            playEarcon(VoiceEarcon.SUBMIT, turnId)
         }
         val encoded = withContext(Dispatchers.IO) { capture.finish() }
         if (encoded == null) {
@@ -2416,58 +2414,64 @@ class JarvisBridge @Inject constructor(
         false
     }.getOrDefault(false)
 
-    /** Play a soft, non-intrusive 24kHz PCM earcon on the glasses over Bluetooth A2DP for pocket confirmation. */
-    private suspend fun playEarconSync(kind: String) = withContext(Dispatchers.IO) {
-        val rate = 24_000
-        val notes: List<Pair<Double, Int>> = when (kind) {
-            "ready" -> listOf(587.33 to 45, 880.0 to 55)
-            "followup" -> listOf(659.25 to 40, 783.99 to 50)
-            "cancel" -> listOf(523.25 to 40, 392.0 to 55)
-            else -> listOf(739.99 to 35, 587.33 to 35) // "submit"
+    private fun playEarcon(cue: VoiceEarcon, turnId: String) {
+        val capture = activeVoiceCapture
+        val closing = if (cue == VoiceEarcon.SUBMIT) closingMicJob else null
+        fun current(): Boolean {
+            val state = _state.value
+            return _config.value.enabled && hasGlasses() && state.turnId == turnId &&
+                presentation.allows(turnId) && activeVoiceCapture === capture &&
+                cue.canPlay(state.phase, capture != null)
         }
-        val totalSamples = notes.sumOf { (_, ms) -> (rate * ms) / 1000 }
-        val pcm = ShortArray(totalSamples)
-        var cursor = 0
-        for ((freq, ms) in notes) {
-            val n = (rate * ms) / 1000
-            for (i in 0 until n) {
-                val env = kotlin.math.sin(Math.PI * i.toDouble() / n.coerceAtLeast(1).toDouble())
-                val sample = kotlin.math.sin(2.0 * Math.PI * freq * i.toDouble() / rate) * env * 0.12
-                pcm[cursor + i] = (sample * 32767.0).toInt().coerceIn(-32767, 32767).toShort()
+        if (!current()) return
+        scope.launch {
+            // The glasses may attenuate media until capture closes. Never hold up encoding or upload.
+            if (closing != null) withTimeoutOrNull(300L) { closing.join() }
+            if (!current()) return@launch
+            val pcm = cue.pcm
+            val output = glassesOutput(context.getSystemService(AudioManager::class.java))
+            if (output == null) {
+                Log.d("JarvisEarcon", "$cue skipped: no glasses media route")
+                return@launch
             }
-            cursor += n
-        }
-        val am = context.getSystemService(AudioManager::class.java)
-        val explicitOut = glassesOutput(am)
-        val minBuf = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val track = runCatching {
-            AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build(),
+            val track = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(VoiceEarcon.SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build(),
+                    )
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .setBufferSizeInBytes(pcm.size * Short.SIZE_BYTES)
+                    .build()
+            }.getOrNull() ?: return@launch
+            try {
+                if (!bindGlasses(track, output) || track.write(pcm, 0, pcm.size) != pcm.size || !current()) return@launch
+                track.play()
+                val played = awaitStreamingTrackDrain(
+                    expectedFrames = pcm.size.toLong(),
+                    sampleRate = VoiceEarcon.SAMPLE_RATE,
+                    stopTrack = { track.stop() },
+                    playedFrames = { track.playbackHeadPosition.toLong() },
+                    isCancelled = { !current() || track.playState == AudioTrack.PLAYSTATE_PAUSED },
                 )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(rate)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build(),
-                )
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .setBufferSizeInBytes(maxOf(pcm.size * 2, minBuf))
-                .build()
-        }.getOrNull() ?: return@withContext
-        try {
-            if (!bindGlasses(track, explicitOut)) return@withContext
-            track.write(pcm, 0, pcm.size)
-            track.play()
-            delay((totalSamples * 1000L / rate) + 45L)
-        } catch (_: Exception) {
-        } finally {
-            runCatching { track.stop() }
-            track.release()
+                Log.d("JarvisEarcon", "$cue playedFrames=$played expectedFrames=${pcm.size}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("JarvisEarcon", "$cue failed: ${e.javaClass.simpleName}")
+            } finally {
+                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) runCatching { track.pause() }
+                track.release()
+            }
         }
     }
 

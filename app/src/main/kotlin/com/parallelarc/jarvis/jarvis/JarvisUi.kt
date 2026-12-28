@@ -178,7 +178,7 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
                     title = "免掏手机语音唤醒与自动提交",
                     on = cfg.handsFreeWake,
                     onChange = { on -> bridge.updateConfig { it.copy(handsFreeWake = on) } },
-                    sub = "喊唤醒词或长按右镜腿，听到提示音后说话。停顿后自动发送，单次最长 2 分钟",
+                    sub = "喊唤醒词或长按右镜腿。上扬音表示正在听，下行音表示开始思考。停顿后自动发送，单次最长 2 分钟",
                 )
             }) else null,
             if (cfg.enabled) ({
@@ -210,7 +210,7 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
                     title = "静音原生唤醒提示音",
                     on = cfg.disableNativeHeyMeta,
                     onChange = { on -> bridge.updateConfig { it.copy(disableNativeHeyMeta = on) } },
-                    sub = "保留自定义唤醒词，Jarvis 接管唤醒后会尝试收起原生浮层",
+                    sub = "只静音眼镜原生提示音，保留自定义唤醒词和 Jarvis 的收音提示音",
                 )
             }) else null,
             if (cfg.enabled) ({
