@@ -53,6 +53,11 @@ bin/
 .env
 .env.*
 *.token
+# Local XiaoAI pairings and native speaker builds
+server/xiaoai/**/speaker.json
+server/xiaoai/**/server.json
+server/xiaoai/device/device
+server/xiaoai/device/jarvis-xiaoai*
 *.key
 *.p12
 *.pfx
