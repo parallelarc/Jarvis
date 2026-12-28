@@ -15,7 +15,11 @@ import com.parallelarc.jarvis.log.EventLog
 import com.parallelarc.jarvis.log.responderScope
 import com.parallelarc.jarvis.outside.KitWebApps
 import com.parallelarc.jarvis.ui.allows
+import dagger.Module
+import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.Multibinds
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -25,6 +29,18 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+
+/** Optional consumers for non-radio messages. Standard builds contribute none. */
+interface WebScanMessages {
+    fun accept(link: DataXConnection, channel: Int, request: String, filters: List<ByteArray>): Boolean
+    fun closed(channel: Int)
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+interface ScanMessageBindings {
+    @Multibinds fun handlers(): Set<WebScanMessages>
+}
 
 /**
  * BLE scans for the Display's web apps (navigator.bluetooth.requestLEScan, the browser's NativeBluetoothLeScanBridge):
@@ -37,6 +53,7 @@ import kotlinx.coroutines.launch
 class WebBleScans @Inject constructor(
     @ApplicationContext private val context: Context,
     private val kit: Provider<KitWebApps>,
+    private val messages: Set<@JvmSuppressWildcards WebScanMessages>,
     private val log: EventLog,
 ) {
     private val scope = responderScope(log, "Web app scans")
@@ -56,13 +73,18 @@ class WebBleScans @Inject constructor(
         val id = f.bytes(1).decodeToString()
         val reply = DataXConnection.mirror(channel)
         scans.remove(channel)?.stop()
+        val filters = f.repeatedBytes(4)
+        for (handler in messages) {
+            handler.closed(channel)
+            if (handler.accept(connection, channel, id, filters)) return
+        }
         // A web app speaking to Jarvis through visor-kit, not a scan.
-        kit.get().frameOf(f.repeatedBytes(4))?.let { frame ->
+        kit.get().frameOf(filters)?.let { frame ->
             scope.launch { runCatching { connection.send(reply, Wire.fieldString(1, id), messageType = MT_START_RESPONSE) } }
             kit.get().onScan(connection, channel, id, frame)
             return
         }
-        val scan = Scan(connection, reply, id, f.varint(2) != 0L, f.varint(3) != 0L, f.repeatedBytes(4).mapNotNull(::filter))
+        val scan = Scan(connection, reply, id, f.varint(2) != 0L, f.varint(3) != 0L, filters.mapNotNull(::filter))
         scans[channel] = scan
         scope.launch { runCatching { connection.send(reply, Wire.fieldString(1, id), messageType = MT_START_RESPONSE) } }
         scan.start()
@@ -70,6 +92,7 @@ class WebBleScans @Inject constructor(
 
     fun stop(channel: Int) {
         scans.remove(channel)?.stop()
+        messages.forEach { it.closed(channel) }
         kit.get().onScanEnd(channel)
     }
 
@@ -192,7 +215,7 @@ class WebBleScans @Inject constructor(
             val name = record?.deviceName ?: runCatching { r.device.name }.getOrNull()
             var b = Wire.fieldString(1, id) + Wire.fieldString(2, r.device.address)
             if (name != null) b += Wire.fieldString(3, name)
-            b += Wire.fieldVarint(4, r.rssi.toLong()) + Wire.fieldVarint(11, 1)
+            b += Wire.fieldVarintUnsigned(4, r.rssi.toLong()) + Wire.fieldVarint(11, 1)
             if (r.txPower != ScanResult.TX_POWER_NOT_PRESENT) b += Wire.fieldVarint(5, r.txPower.toLong()) + Wire.fieldVarint(6, 1)
             record?.serviceUuids.orEmpty().forEach { b += Wire.fieldString(7, it.uuid.toString()) }
             val makers = record?.manufacturerSpecificData

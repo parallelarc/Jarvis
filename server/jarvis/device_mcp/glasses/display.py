@@ -29,7 +29,7 @@ _IMAGE_GUIDANCE = {
 
 @service.tool("direct")
 async def glasses_hud_show(text: str, size_sp: int = 28, page: int = 0) -> str:
-    """在 Meta Ray-Ban Display 眼镜镜片（原生提词器 HUD）上投送中文提示或长文内容。超长文本会自动按镜片可视宽度分页并显示页码（如 1/3），不会截断末尾内容。"""
+    """在 Meta Ray-Ban Display 眼镜镜片上投送中文提示或长文内容。手机会将文稿送至就绪的全屏页面或原生提词器。超长文本会自动按镜片可视宽度分页并显示页码（如 1/3），不会截断末尾内容。"""
     data = await post_json(
         "/internal/glasses/hud",
         {"text": text, "sizeSp": max(24, min(size_sp, 56)), "page": max(0, int(page)), "paged": True},
@@ -40,7 +40,7 @@ async def glasses_hud_show(text: str, size_sp: int = 28, page: int = 0) -> str:
 
 @service.tool("direct")
 async def glasses_hud_page(action: str = "next", page: int = 0) -> str:
-    """控制眼镜镜片 HUD 多页内容的翻页：action 可取 'next'（下一页）、'prev'（上一页）、'first'（第一页）、'last'（最后一页）、'goto'（跳转到 0 基页码 page）或 'close'（关屏）。"""
+    """控制眼镜镜片 HUD 多页内容的翻页：action 可取 'next'（下一页）、'prev'（上一页）、'first'（第一页）、'last'（最后一页）、'goto'（跳转到 0 基页码 page）或 'close'（关闭当前文稿）。"""
     clean_act = action.strip().lower()
     if clean_act not in ("next", "prev", "first", "last", "goto", "close"):
         return json.dumps({"ok": False, "error": "INVALID_PAGE_ACTION"})
@@ -54,7 +54,7 @@ async def glasses_hud_page(action: str = "next", page: int = 0) -> str:
 
 @service.tool("direct")
 async def glasses_show_image(path: str) -> str:
-    """将 Mac 上指定的 PNG 或 JPEG 结果图送到镜片，使用绝对路径。无需登录 Meta。连续换图请逐张调用，等上一张返回后再发下一张。正常对话或投送文字可切回文稿。submitted 表示卡片已发送，imageTransferred 表示手机完成图片传输，displayed 为空时不能声称用户已看到。"""
+    """将 Mac 上指定的 PNG 或 JPEG 结果图送到镜片，使用绝对路径。无需登录 Meta。连续换图请逐张调用，等上一张返回后再发下一张。正常对话或投送文字可切回文稿。submitted 表示已提交，imageTransferred 表示图片传输完成。route=web 时 drawn=true 表示全屏页面已报告绘制。displayed 为空时不能声称用户已看到。"""
     file = Path(path)
     try:
         if not file.is_absolute() or not file.is_file():
@@ -77,7 +77,9 @@ async def glasses_show_image(path: str) -> str:
     if not data.get("ok"):
         if not data.get("error"):
             data["error"] = "DISPLAY_UNCONFIRMED"
-        if guidance := _IMAGE_GUIDANCE.get(data["error"]):
+        if data.get("route") == "web" and data["error"] == "IMAGE_FETCH_TIMEOUT":
+            data["message"] = "未收到全屏页面的图片绘制回执，未确认显示。"
+        elif guidance := _IMAGE_GUIDANCE.get(data["error"]):
             data["message"] = guidance
     data.setdefault("displayed", None)
     return json.dumps(data, ensure_ascii=False)

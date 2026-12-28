@@ -63,9 +63,9 @@ internal suspend fun enterBriefing(
     send(VirtualGesture.SCROLL_UP)
 }
 
-internal fun imageSize(width: Int, height: Int): Pair<Int, Int> {
+internal fun imageSize(width: Int, height: Int, fullScreen: Boolean = false): Pair<Int, Int> {
     require(width > 0 && height > 0)
-    val scale = minOf(504.0 / width, 320.0 / height, 1.0)
+    val scale = if (fullScreen) minOf(600.0 / width, 600.0 / height, 1.0) else minOf(504.0 / width, 320.0 / height, 1.0)
     return maxOf(1, (width * scale).roundToInt()) to maxOf(1, (height * scale).roundToInt())
 }
 
@@ -88,14 +88,14 @@ internal class LensPhoto(val bytes: ByteArray, val png: Boolean) {
     val transferred = CompletableDeferred<Unit>()
 
     companion object {
-        fun decode(data: String): LensPhoto {
+        fun decode(data: String, fullScreen: Boolean = false): LensPhoto {
             require(data.length in 1..11_184_812)
             val raw = Base64.getDecoder().decode(data)
             require(raw.size in 1..8 * 1024 * 1024)
             val source = ImageDecoder.createSource(ByteBuffer.wrap(raw))
             val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
                 require(info.mimeType in setOf("image/png", "image/jpeg") && !info.isAnimated)
-                val (w, h) = imageSize(info.size.width, info.size.height)
+                val (w, h) = imageSize(info.size.width, info.size.height, fullScreen)
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 decoder.setTargetSize(w, h)
             }

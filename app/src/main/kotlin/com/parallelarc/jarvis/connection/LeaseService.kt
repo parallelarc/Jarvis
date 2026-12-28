@@ -56,7 +56,7 @@ class LeaseService @Inject constructor(
                 log.add(line)
                 if (wifi == false) held[key] = "link"
                 connection.send(channel, reply, messageType = MT_LINK_RESPONSE)
-                // Answered on the Bluetooth session first: the move to Wi-Fi ends it.
+                // Answer first. The added Wi-Fi transport shares the existing session.
                 if (wifi == true && unavailable == null) {
                     held[key] = "Wi-Fi link"
                     wifiLink.get().hold(key)

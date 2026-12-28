@@ -4,18 +4,11 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
-import com.parallelarc.jarvis.band.VirtualBand
-import com.parallelarc.jarvis.band.VirtualGesture
-import com.parallelarc.jarvis.core.assistant.Assistant
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.PrompterPhase
 import com.parallelarc.jarvis.core.connection.Teleprompter
-import com.parallelarc.jarvis.core.media.Screencast
-import com.parallelarc.jarvis.core.media.GlassesConfig
-import com.parallelarc.jarvis.core.media.SCREENCAST_FLAG
 import com.parallelarc.jarvis.core.media.LiveStream
 import com.parallelarc.jarvis.core.media.MediaImport
-import com.parallelarc.jarvis.core.protocol.Wire
 import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.core.settings.GlassesSettings
 import com.parallelarc.jarvis.core.settings.asBool
@@ -23,186 +16,144 @@ import com.parallelarc.jarvis.jarvis.JarvisBridge
 import com.parallelarc.jarvis.jarvis.LensImage
 import com.parallelarc.jarvis.login.MetaLogin
 import dagger.hilt.android.AndroidEntryPoint
-import java.util.UUID
 import javax.inject.Inject
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONObject
+import kotlinx.coroutines.sync.withLock
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-/** Disposable, explicit ADB probes. No listeners remain alive after a command. */
+internal const val WEB_PROBE_PREFS = "web_probe_only"
+
+/** Shell-only registration and test cards. The wearer owns opening and closing the page. */
 @AndroidEntryPoint
 class WebProbeReceiver : BroadcastReceiver() {
+    @Inject lateinit var paired: PairedLens
+    @Inject lateinit var portal: LensPortal
+    @Inject lateinit var linkCheck: LabLinkCheck
+    @Inject lateinit var page: LabPage
+    @Inject lateinit var direct: LabScanTransport
     @Inject lateinit var glasses: GlassesConnection
     @Inject lateinit var bridge: JarvisBridge
-    @Inject lateinit var band: VirtualBand
-    @Inject lateinit var assistant: Assistant
     @Inject lateinit var apps: WebApps
     @Inject lateinit var settings: GlassesSettings
     @Inject lateinit var login: MetaLogin
     @Inject lateinit var lens: LensImage
     @Inject lateinit var prompter: Teleprompter
-    @Inject lateinit var screen: Screencast
-    @Inject lateinit var config: GlassesConfig
     @Inject lateinit var live: LiveStream
     @Inject lateinit var imports: MediaImport
 
     override fun onReceive(context: Context, intent: Intent) {
-        val result = goAsync()
+        val reply = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val prefs = context.getSharedPreferences("web_probe_only", Context.MODE_PRIVATE)
-                result.resultData = when {
-                    intent.getStringExtra("op") == "status" -> status(prefs)
-                    !gate.tryLock() -> "busy"
-                    else -> try {
-                        withTimeoutOrNull(8_500) { runProbe(context.applicationContext, prefs, intent) } ?: "timed out"
-                    } finally {
-                        gate.unlock()
-                    }
+                reply.resultData = gate.withLock {
+                    command(context.getSharedPreferences(WEB_PROBE_PREFS, Context.MODE_PRIVATE), intent)
                 }
             } catch (e: Exception) {
-                result.resultData = "failed " + e.javaClass.simpleName
+                reply.resultData = "failed " + e.javaClass.simpleName
             } finally {
-                result.finish()
+                reply.finish()
             }
         }
     }
 
-    private fun status(prefs: SharedPreferences): String {
-        val s = settings.state.value
-        val g = glasses.state.value
-        val list = apps.apps.value
-        val index = list.indexOfFirst { it.url == prefs.getString("url", null) && it.name == NAME }
-        return "link=${g.link} worn=${g.device?.mount} sleep=${band.displayAsleep} band=${band.state.value.ready}" +
-            " phase=${bridge.state.value.phase} hud=${prompter.state.value.phase} image=${lens.active}" +
-            " login=${login.status.value.javaClass.simpleName} cached=${login.source.hasCachedLogin}" +
-            " read=${s.readAt != null} reading=${s.reading} count=${list.size} labIndex=$index" +
-            " dev=${asBool(settings.value(DEV))} appPending=${LIST in s.pending} devPending=${DEV in s.pending}" +
-            " listRejected=${LIST in s.kept} devRejected=${DEV in s.kept} saved=${prefs.contains("url")}"
+    private fun stopLab(): String {
+        portal.stop()
+        page.stop()
+        direct.stop()
+        return lab.stop()
     }
 
-    private fun idle(): Boolean {
-        val g = glasses.state.value
-        return g.link == LinkState.READY && !bridge.state.value.active && !lens.active &&
-            !bridge.state.value.hudActive && prompter.state.value.phase == PrompterPhase.IDLE &&
-            g.device?.camera !in setOf("CAPTURE_VIDEO_STARTED", "CAPTURE_PREVIEW_STARTED", "CAPTURE_READY_PREVIEW_ON")
-    }
-
-    private suspend fun runProbe(context: Context, prefs: SharedPreferences, intent: Intent): String {
+    private fun command(prefs: SharedPreferences, intent: Intent): String {
         val op = intent.getStringExtra("op")
-        if (op == "mirror-stop") return LensFeed.stop()
-        if (op == "mirror-state") return LensFeed.status() + " addedWifi=" + glasses.onAddedWifi
-        if (!idle()) return "busy or offline"
+        if (op == "stop") return stopLab()
+        if (op == "sample") return portal.sample(intent.getStringExtra("counts"))
         val s = settings.state.value
-        if (s.readAt == null || s.unserved || s.reading || LIST in s.pending || DEV in s.pending) return "wait for settings"
-        val saved = prefs.getString("url", null)
+        val g = glasses.state.value
         val list = apps.apps.value
+        val saved = prefs.getString("url", null)
         val mine = list.singleOrNull { it.url == saved && it.name == NAME }
-        if (op == "read") {
-            settings.read(full = true)
-            return "requested fresh settings"
+        val dev = asBool(settings.value(DEV))
+        val signedOut = !login.source.hasCachedLogin && login.status.value is MetaLogin.Status.LoggedOut
+        val ready = g.link == LinkState.READY && s.readAt != null && !s.reading && !s.unserved &&
+            LIST !in s.pending && DEV !in s.pending
+        if (op == "live-measure" || op == "live-finish") {
+            paired.measurement.reset(op == "live-measure")
+            return paired.measurement.status()
         }
-        if (op == "remove") {
-            if (mine == null) return "no matching entry"
-            return if (apps.remove(mine.key)) "removal requested" else "not removed"
+        if (op == "live-status") {
+            return "entry=${list.any { it.url == paired.url }} dev=$dev ${portal.status()} " + paired.status() + " " + paired.measurement.status()
         }
-        if (op == "restore") {
-            if (saved == null || list.any { it.url == saved } || prefs.getInt("count", -1) != list.size) return "check list"
-            val previous = prefs.getBoolean("dev", false)
-            if (previous != asBool(settings.value(DEV))) {
-                return if (settings.write(DEV, previous.toString())) "restore requested" else "restore failed"
+        if (op == "live-prepare") return paired.prepare()
+        if (op == "status") {
+            return "portal=${portal.active} ${portal.status()} link=${g.link} signedOut=$signedOut ready=$ready dev=$dev count=${list.size}" +
+                " saved=${saved != null} registered=${mine != null} voice=${bridge.state.value.phase} " +
+                "wifi=${glasses.onAddedWifi} check=${linkCheck.status} " +
+                (page.status() ?: direct.status() ?: "mode=relay " + lab.status())
+        }
+        if (!ready) return "wait for settings"
+        if (op == "next" && page.status() != null) return "page check only"
+        if (op == "next") return if (mine != null && signedOut) direct.next() ?: lab.next() else "unavailable"
+        if (bridge.state.value.active || bridge.state.value.hudActive || lens.active ||
+            prompter.state.value.phase != PrompterPhase.IDLE || imports.importing.value || live.running.value ||
+            g.device?.led?.privacyLedActive == true) return "busy"
+        if (op == "live-add") {
+            if (saved != null || list.any { it.name == "Jarvis" && it.url != paired.url }) return "entry in use"
+            val address = paired.install()
+            if (list.any { it.url == address }) return "updated"
+            return apps.add("Jarvis", address).name
+        }
+        if (op == "live-remove") {
+            val entry = list.singleOrNull { it.url == paired.url }
+            if (entry != null && !apps.remove(entry.key)) return "not removed"
+            paired.remove()
+            return "removed"
+        }
+        if (op == "portal") {
+            if (!signedOut || linkCheck.busy) return "unavailable"
+            portal.page(mine?.url)
+            return portal.start()
+        }
+        if (op == "check-link" || op == "check-shared") {
+            if (!signedOut || saved != null || glasses.onWifi) return "busy"
+            return linkCheck.start(shared = op == "check-shared")
+        }
+        if (linkCheck.busy) return "busy"
+        when (op) {
+            "read" -> {
+                settings.read(full = true)
+                return "requested fresh settings"
             }
-            return if (prefs.edit().clear().commit()) "restored" else "prefs error"
-        }
-        if (login.source.hasCachedLogin || login.status.value !is MetaLogin.Status.LoggedOut) return "not signed out"
-        val url = intent.getStringExtra("url") ?: saved
-        if (op == "add" || op == "url") {
-            if (url == null || !LAB_URL.matches(url)) return "invalid lab URL"
-            if (op == "add") {
-                if (saved != null || list.any { it.url == url || it.name == NAME }) return "already present"
-                if (!prefs.edit().putString("url", url).putInt("count", list.size)
-                        .putBoolean("dev", asBool(settings.value(DEV))).commit()) return "prefs error"
-                return apps.add(NAME, url).name
+            "remove" -> {
+                stopLab()
+                if (mine == null) return "no matching entry"
+                return if (apps.remove(mine.key)) "removal requested" else "not removed"
             }
-        }
-        if (glasses.state.value.device?.mount != "DON") return "not worn"
-        return when (op) {
-            "mirror-separate" -> {
-                val cfg = config.state.value
-                if (!intent.getBooleanExtra("allowPause", false)) return "pause not authorized"
-                if (cfg.busy != null || SCREENCAST_FLAG !in cfg.params || cfg.values[SCREENCAST_FLAG] != true) {
-                    return "not enabled"
+            "restore" -> {
+                stopLab()
+                if (saved == null || list.any { it.url == saved } || prefs.getInt("count", -1) != list.size) return "check list"
+                val previous = prefs.getBoolean("dev", false)
+                if (previous != dev) {
+                    return if (settings.write(DEV, previous.toString())) "restore requested" else "restore failed"
                 }
-                if (glasses.onWifi || live.running.value || imports.importing.value) return "media busy"
-                LensFeed.separate(screen)
-            }
-            "mirror", "mirror-wifi" -> LensFeed.start(glasses, screen, bridge, lens,
-                live, imports, context.takeIf { op == "mirror-wifi" })
-            "url" -> {
-                val response = assistant.callDisplayTool("openUrl", JSONObject().put("url", url), timeoutMs = 3_000L)
-                when {
-                    !response.isError -> "tool answered"
-                    response.text.contains("no MCP answer", true) -> "tool unanswered"
-                    else -> "tool error"
-                }
-            }
-            "open" -> if (mine == null) "no lab" else open(mine)
-            "apps", "wake", "back", "left", "right", "up", "down", "select" -> {
-                val gesture = when (op) {
-                    "apps" -> VirtualGesture.APPS
-                    "wake" -> VirtualGesture.WAKE
-                    "back" -> VirtualGesture.BACK
-                    "left" -> VirtualGesture.SCROLL_LEFT
-                    "right" -> VirtualGesture.SCROLL_RIGHT
-                    "up" -> VirtualGesture.SCROLL_UP
-                    "down" -> VirtualGesture.SCROLL_DOWN
-                    else -> if (mine != null && intent.getBooleanExtra("focusConfirmed", false)) VirtualGesture.SELECT
-                        else return "confirm focus first"
-                }
-                if (band.sendGesture(gesture, readyOnly = true).isSuccess) "gesture sent" else "unavailable"
-            }
-            else -> "unknown operation"
-        }
-    }
-
-    // WebappManageAppsRequest, only for the temporary entry confirmed in partner_app_settings.
-    private suspend fun open(app: WebApp): String = coroutineScope {
-        val id = UUID.randomUUID().toString().encodeToByteArray()
-        val body = Wire.fieldBytes(1, id) + Wire.fieldVarint(2, 5) + Wire.fieldString(3, app.name) +
-            Wire.fieldString(4, app.url) + Wire.fieldString(5, app.key)
-        val reply = CompletableDeferred<String>()
-        val data = launch(start = CoroutineStart.UNDISPATCHED) {
-            glasses.serviceData.collect {
-                if (it.serviceId == WebApps.SVC && it.messageType == 16) {
-                    val fields = runCatching { Wire.parse(it.payload) }.getOrNull()
-                    if (fields != null && fields.bytes(1).contentEquals(id)) reply.complete("response=${fields.varint(2)}")
-                }
+                return if (prefs.edit().clear().commit()) "restored" else "prefs error"
             }
         }
-        val errors = launch(start = CoroutineStart.UNDISPATCHED) {
-            glasses.errors.collect {
-                if (it.serviceId == WebApps.SVC && it.errorId != 0) reply.complete("service status=0x${it.errorId.toString(16)}")
-            }
+        if (!signedOut) return "not signed out"
+        if (op == "start") {
+            if (mine == null || !dev || !labUrl(mine.url)) return "unavailable"
+            if (mine.url.startsWith(LabPage.BASE)) return page.start(mine.url)
+            return if (mine.url.endsWith("/local/")) direct.start(mine.url) else lab.start(mine.url)
         }
-        try {
-            glasses.submit { mux ->
-                if (reply.isActive && idle() && glasses.state.value.device?.mount == "DON") {
-                    runCatching { mux.sendOnService(WebApps.SVC, 15, body) }.onFailure { reply.complete("send failed") }
-                }
-            }
-            withTimeoutOrNull(4_000) { reply.await() } ?: "no reply"
-        } finally {
-            reply.cancel()
-            data.cancel()
-            errors.cancel()
-        }
+        if (op != "add") return "unknown operation"
+        val url = intent.getStringExtra("url") ?: return "missing URL"
+        if (!labUrl(url)) return "invalid lab URL"
+        if (saved != null || list.any { it.url == url || it.name == NAME }) return "already present"
+        if (!prefs.edit().putString("url", url).putInt("count", list.size).putBoolean("dev", dev).commit()) return "prefs error"
+        portal.page(url)
+        return apps.add(NAME, url).name
     }
 
     private companion object {
@@ -210,6 +161,13 @@ class WebProbeReceiver : BroadcastReceiver() {
         const val DEV = "developer_mode"
         const val NAME = "Jarvis Lab"
         val gate = Mutex()
-        val LAB_URL = Regex("""https://[a-z0-9-]+\.(?:trycloudflare\.com|(?:app\.)?lhr\.life)/[a-f0-9]{24}/""")
+        val lab by lazy { WebLab() }
+
+        fun labUrl(value: String): Boolean {
+            val url = value.toHttpUrlOrNull() ?: return false
+            return url.isHttps && url.username.isEmpty() && url.password.isEmpty() &&
+                url.query == null && url.fragment == null && url.toString() == value &&
+                Regex("/lab/[0-9a-f]{24}/(?:local/)?").matches(url.encodedPath)
+        }
     }
 }

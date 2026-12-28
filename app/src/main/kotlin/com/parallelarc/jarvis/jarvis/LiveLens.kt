@@ -1,0 +1,138 @@
+package com.parallelarc.jarvis.jarvis
+
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** Latest presentation only. A browser has no voice, approval, camera or conversation commands. */
+internal data class LensFrame(
+    val mode: String = "home",
+    val text: String = "",
+    val index: Int = 0,
+    val count: Int = 0,
+    val turn: String = "",
+    val revision: Long = 0,
+    val picture: String? = null,
+) {
+    val pageable get() = count > 1 && mode in setOf("read", "speak", "follow", "stream")
+}
+
+@Singleton
+class LiveLens @Inject constructor() {
+    internal var now: () -> Long = { System.nanoTime() / 1_000_000L }
+    internal var onPage: (LensFrame, String) -> Unit = { _, _ -> }
+    private val current = MutableStateFlow(LensFrame())
+    internal val frames = current.asStateFlow()
+    private var client: Any? = null
+    private var leaseUntil = 0L
+    private var drawn = -1L
+    private var lastPaint = -1L
+    private var lastInput: Long? = null
+    private var imageAck: CompletableDeferred<Boolean>? = null
+    private var base = LensFrame()
+    private var sequence = 0L
+    @Volatile internal var enabled = false
+        private set
+
+    @Synchronized internal fun enable(value: Boolean) {
+        enabled = value
+        if (!value) {
+            client = null
+            leaseUntil = 0L
+            clear()
+        }
+    }
+
+    @Synchronized internal fun active() = enabled && client != null && now() < leaseUntil
+    @Synchronized internal fun isOwner(owner: Any) = enabled && client === owner
+
+    // Ready is sent only by a visible page. Older sockets cannot renew, turn or dismiss its replacement.
+    @Synchronized internal fun attach(owner: Any) {
+        if (!enabled) return
+        client = owner
+        drawn = -1L
+        leaseUntil = now() + LEASE_MS
+    }
+
+    @Synchronized internal fun detach(owner: Any, hidden: Boolean = false) {
+        if (client !== owner) return
+        client = null
+        if (hidden) leaseUntil = 0L
+    }
+
+    // A tunnel can reset while the browser is still visible. Keep only the last unpainted update
+    // for the remainder of the existing lease. An explicit page hide relinquishes it immediately.
+    @Synchronized internal fun handoffDelay() = if (enabled && client == null) {
+        (leaseUntil - now()).coerceIn(0L, LEASE_MS)
+    } else 0L
+
+    @Synchronized internal fun needsNative(revision: Long) =
+        enabled && !active() && current.value.revision == revision && lastPaint != revision
+
+
+    @Synchronized internal fun heartbeat(owner: Any): Boolean {
+        if (!enabled || client !== owner) return false
+        leaseUntil = now() + LEASE_MS
+        return true
+    }
+
+    @Synchronized internal fun acknowledge(owner: Any, revision: Long): Boolean {
+        if (!heartbeat(owner) || revision != current.value.revision) return false
+        drawn = revision
+        lastPaint = revision
+        imageAck?.complete(true)
+        return true
+    }
+
+    @Synchronized internal fun step(owner: Any, revision: Long, action: String): Boolean {
+        val f = current.value
+        if (client !== owner || !active() || drawn != revision || f.revision != revision || !f.pageable) return false
+        if (action !in setOf("next", "prev")) return false
+        if (action == "next" && f.index >= f.count - 1 || action == "prev" && f.index == 0) return false
+        val time = now()
+        if (lastInput?.let { time - it < 200L } == true) return false
+        lastInput = time
+        drawn = -1L
+        onPage(f, action)
+        return true
+    }
+
+    /** True means the foreground web page owns this update. Otherwise keep using the native HUD. */
+    @Synchronized internal fun present(frame: LensFrame): Boolean {
+        if (!enabled) return false
+        base = frame
+        if (imageAck == null && current.value.copy(revision = 0) != frame) {
+            current.value = frame.copy(revision = ++sequence)
+        }
+        return active()
+    }
+
+    @Synchronized internal fun picture(data: String): CompletableDeferred<Boolean>? {
+        if (!active()) return null
+        imageAck?.complete(false)
+        val ack = CompletableDeferred<Boolean>()
+        imageAck = ack
+        current.value = LensFrame(mode = "image", picture = data, revision = ++sequence)
+        return ack
+    }
+
+    @Synchronized internal fun restorePicture(ack: CompletableDeferred<Boolean>) {
+        if (imageAck !== ack) return
+        imageAck = null
+        ack.complete(false)
+        current.value = base.copy(revision = ++sequence)
+    }
+
+    @Synchronized internal fun clear() {
+        base = LensFrame()
+        imageAck?.complete(false)
+        imageAck = null
+        current.value = base.copy(revision = ++sequence)
+    }
+
+    private companion object {
+        const val LEASE_MS = 3500L
+    }
+}

@@ -2,7 +2,7 @@
 
 > **本文维护规则（Agent）**　显示或手势行为变化时，对照排版测试、手势映射和设备反馈核对可见结果。注明适用屏幕与输入设备，区分发出指令和实际显示或响应。（[项目总纲](../../AGENTS.md)）
 
-镜片文稿由 [Teleprompter.kt](../../core/connection/src/main/kotlin/com/parallelarc/jarvis/core/connection/Teleprompter.kt) 投送。Android 中的 [DisplaySquare.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/display/DisplaySquare.kt) 仅用于预览。阅读与打断见[场景 03、04](../SPEC.md#语音与阅读)，显示图片与设备范围见[场景 15](../SPEC.md#设备与连接)。
+手动打开的[全屏应用](#手动打开全屏应用)就绪后接收当前文稿。未打开时由 [Teleprompter.kt](../../core/connection/src/main/kotlin/com/parallelarc/jarvis/core/connection/Teleprompter.kt) 投送。Android 中的 [DisplaySquare.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/display/DisplaySquare.kt) 仅用于预览。阅读与打断见[场景 03、04](../SPEC.md#语音与阅读)，显示图片与设备范围见[场景 15](../SPEC.md#设备与连接)。
 
 ---
 
@@ -22,6 +22,10 @@
 - 手机自绘的回答使用 `JarvisBridge.kt` 的 `paginateLocalHudWithOffsets`。Mac 生成文稿使用 `speech_engine.paginate_for_hud`。两者都需遵守每行最多 30 半角视觉列、单页至多 7 行的约束。每行约 15 个汉字。多页时留一行页眉与六行正文。长回答按朗读进度自动跟页，手动翻页后停止跟随，不能截成固定几行。避免标点落到行首时仍须遵守行宽。
 - 手机按原文偏移和播放头位置估计当前页，并以 `hud.local_page` 同步页码。行内格式会清理，围栏代码可替换为「代码详见电脑」，因此不应把当前输出称作逐字全文显示。验证时对照完整回答检查中英文、标点、跨页数字和末页。
 - 现有翻页入口包括手机翻页条、虚拟手势及 `glasses_hud_page`。旧桥按发送的音频字节估算时间轴。直通语音交给 Codex 处理。
+
+### 无回答时的收尾
+
+若 Codex 没有输出，手机在同轮空回答或明确的空闲回执到达时只清理仍由本轮占用的「思考中」。普通唤醒收起提示，连续追问恢复同一份文稿的当前页，不恢复声音。用迟到的旧轮回执、重复空闲回执、手动阅读、投图和新唤醒复测，均不得覆盖已有内容。眼镜系统是否回到之前的网页仍需观察，手机不模拟手势。
 
 ### 手动阅读
 
@@ -48,7 +52,7 @@
 
 [DisplayCards.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/phone/DisplayCards.kt) 有天气、日历等专用卡片。`openUrl` 能请求打开网页。两者都不能证明任意一张 Codex 回答中的图片已正确显示。验收须在镜片上核对目标图片和关联文字，手机预览、环境字幕与网页启动回执均不足以通过。
 
-[场景 15](../SPEC.md#设备与连接)使用 [glasses_show_image](../../server/jarvis/device_mcp/glasses/display.py)。输入为 Mac 上可读的静态 PNG 或 JPEG 绝对路径，文件上限 8 MiB。无需登录 Meta、安装 Toolkit 或在手机上确认。其他应用的 Toolkit 设置与此路径独立。
+[场景 15](../SPEC.md#设备与连接)使用 [glasses_show_image](../../server/jarvis/device_mcp/glasses/display.py)。输入为 Mac 上可读的静态 PNG 或 JPEG 绝对路径，文件上限 8 MiB。无需登录 Meta、安装 Toolkit 或在手机上确认。其他应用的 Toolkit 设置与此路径独立。前台全屏页面就绪时按[网页图片回执](#手动打开全屏应用)验收。以下步骤描述未打开全屏页面时的简报路径。
 
 - [LensImage](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/LensImage.kt) 在手机按方向和比例缩放至简报卡片可用区域，内存只保留当前图片。每次投送都使用新地址，即使再次显示同一文件，卡片内容和缓存标识也会变。临时地址只由 [DataFetcher](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/DataFetcher.kt) 或 [PhoneHttpRelay](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/PhoneHttpRelay.kt) 在手机上响应，旧地址不返回新图。
 - [手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 只在已佩戴、显示控制就绪、空闲或思考中且未手动阅读时接受投图。录像、取景期间不切换页面。收音、播报、手动阅读和新文稿优先，取消旧图后不得迟到翻页或恢复旧文字。未被接管时，计时结束后恢复可用的当前文稿。
@@ -56,6 +60,31 @@
 - **连续换图**　主页可能预取卡片甚至图片。即使图片已传完，首次导航完成前仍不允许新图替换。已打开且未休眠时先等简报刷新，同页换图不重复手势。休眠或未收到刷新请求时，重新走打开流程。
 - 每次调用等待卡片请求和独立图片请求。回执的 `submitted` 表示手机已发送卡片，`imageTransferred` 表示手机已完成该地址的图片传输，`displayed = null` 表示没有像素证明。分别检查未打开卡片、图片获取超时和被新交互取消。`glasses_status` 的 `runtime.imageSetup = briefing` 标明图片路径，`imageActive` 表示手机正在处理或持有临时图。`imageDelivery` 中的请求次数和缓存命中次数只用于定位传输问题。
 - 验收时从音量亮度页和普通文稿分别进入，连续投两张容易辨认的不同照片，最后换回第一张。逐张比对佩戴者看到的顺序、方向和裁切，再核对回到文字及语音追问。只收到卡片回执、显示旧图或手机预览均不足以通过。
+
+### 手动打开全屏应用
+
+[真实对话试用](../../app/src/webProbe/README.md#真实对话试用)在眼镜应用列表登记「Jarvis」。[镜片状态](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/LiveLens.kt)复用 [JarvisBridge](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 的首帧门控、思考、回答分页和播报游标。打开或重连只发送当前视图。等待追问时保留整页回答，检测到说话后才切换收音页。提问按既有语音链路回答。网页不承担确认操作。
+
+- 前台页面建立同源 WSS 并报告就绪后接管显示。页面隐藏时主动交还显示。若网络隧道意外中断，手机在最近一次心跳的剩余有效期内暂存最新文字，避免马上弹出提词器。短时重连只重新绘制当前页。到期仍未恢复时只交接尚未绘制且未被取代的更新。后续显示请求使用原提词器或简报。不会用系统手势重开页面，也不补播声音。
+- 手动翻页须来自当前连接，且页面已回传当前画面编号。手机核对轮次、页码与页数后，调用同一套手动阅读逻辑。重复操作、旧连接和过期页面均不能作用于下一轮。
+- 网页前台的图片在手机上按镜片尺寸等比缩小。对应视图完成图片加载和绘制回调后才上报传输，`route=web` 且 `drawn=true`。保留 `displayed=null`，由佩戴者或录屏核对实际可见性。展示图片期间不另开简报。
+- 验收依次检查实际唤醒、短答与追问、长答时翻页停播、从文字看图、离开页面后的普通问答。分别记录网页回执、实际看到的内容和实际听到的声音。桌面原型的预设台词、选择按钮和图表样例不作为真实对话证据。
+
+真机试用时未登录 Meta，佩戴者手动打开并确认看到了待机光环。锁屏、无线连接时，Codex 用已有文字工具静音投送一页，网页依次回传待机、正文和收起后的待机绘制。新页面内完整语音问答、手动停播、看图与连续追问仍待佩戴者验收。
+
+[自动联网验证](07-jarvisd-bridge-and-mcp-api.md#镜片联网验证)启用后，真机在拔线、手机锁定的近十四分钟内保持同一条镜片 WSS，双向心跳持续返回，没有复现周期性重连。期间手机曾短暂亮屏，系统锁屏并未解除。严格要求持续熄屏时，最长连续段不足十分钟。手机与 Mac 的桥接曾断开重建，不能从镜片稳定推断 Codex 始终可达。[复测方法](../../app/src/webProbe/README.md#通过已连接的-mac-验证联网)把这两条连接分别计量。
+
+### 校准与通信对照
+
+[独立网页实验](../../app/src/webProbe/README.md#校准实验)只在用户打开的页面内操作。未登录 Meta 时已在 Display 上看到校准页四角，视窗报告 600×600。中继模式已收到按键、换图和重连后的绘制回执。语音唤醒会使网页失去前台，恢复时应回到当前内容。收到了回执仍需核对镜片可见性。不要根据应用排列推断焦点或向系统菜单发送点选手势。
+
+[手机托管实验](../../app/src/webProbe/README.md#手机独立托管与断线复测)用手机独立进程提供 HTTPS 页面和同源 WSS。真机已验证图文状态、按键和 600×600 绘制回执。试验中的局域网地址和 Wi-Fi Direct 地址都经过手机代理。判定是否直连要核对连接两端，不能只看目标地址。
+
+网页保持前台时，眼镜可能重新发起 [`svc41111`](02-service-catalog.md) 网络隧道。未通过联网验证时，曾多次约半分钟后出现 WSS 异常关闭，与代理启动事件几乎同步。此时附加 Wi-Fi 链路可以保持连接。心跳未阻止隧道重建，按[周期重连排查](08-pitfalls-and-troubleshooting.md)核对联网验证。短断线时网页保留原图，收到新快照并绘制后恢复按键。真机观察到恢复前后同一图像节点仍在，较长等待的提示和清图时限由网页测试覆盖。
+
+[网页蓝牙实验](../../app/src/webProbe/kotlin/com/parallelarc/jarvis/connection/LabScanTransport.kt)复用 `svc55074` 扫描通道。网页打开时用 `requestLEScan` 建立订阅。实验消息的制造商字段包含 `JLV1`、本轮地址中的随机值和本页标识。输入使用同前缀的短请求，回复沿订阅通道返回，保留完整前缀供浏览器过滤。收到绘制回执后，手机才接受同页同版本的翻页操作。重开时重发当前位置，过期和重复事件不生效。
+
+实验处理器只在网页包注册。眼镜扫描请求不提供来源，登记本地模式期间仅响应当前测试前缀，不转给实际扫描器和通用工具。手机检查来源与眼镜报告一致。实测即使报告中包含本次授权，浏览器也可能返回 `NotAllowedError` 且手机未收到扫描请求。浏览器是否转发过滤字段、连续请求是否需要额外手势、通道容量及实机延迟均待核对。消息沿眼镜现有连接传输，不能由接口名推断底层始终是蓝牙。网页蓝牙权限按来源生效，参见[网页蓝牙设置](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WebAppBluetooth.kt)。
 
 ## 3. 虚拟手环（`VirtualBand` · `svc52822`）
 

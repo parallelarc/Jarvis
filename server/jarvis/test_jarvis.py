@@ -1141,6 +1141,15 @@ class JarvisHubTests(unittest.TestCase):
             self.assertFalse(frame["imageTransferred"])
             self.assertIn("未确认", frame["message"])
             self.assertIsNone(frame["displayed"])
+            rpc.return_value = {**rpc.return_value, "route": "web", "drawn": False}
+            web = json.loads(asyncio.run(display.glasses_show_image(str(path))))
+            self.assertIn("绘制回执", web["message"])
+            self.assertFalse(web["drawn"])
+            self.assertIsNone(web["displayed"])
+            rpc.return_value = {"ok": True, "route": "web", "drawn": True, "imageTransferred": True}
+            web = json.loads(asyncio.run(display.glasses_show_image(str(path))))
+            self.assertTrue(web["drawn"])
+            self.assertIsNone(web["displayed"])
             rpc.return_value = {"ok": False, "error": ""}
             timed_out = json.loads(asyncio.run(display.glasses_show_image(str(path))))
             self.assertEqual(timed_out["error"], "DISPLAY_UNCONFIRMED")
@@ -1898,6 +1907,67 @@ class JarvisHubTests(unittest.TestCase):
                         break
                 self.assertTrue(flipped_to_p2)
                 self.assertEqual(state.hud_page_index, 1)
+
+    def test_portal_available_on_normal_start_and_only_dials_on_demand(self) -> None:
+        import asyncio
+        from unittest.mock import Mock, patch
+
+        async def exercise_origin():
+            return asyncio.StreamReader(), Mock(), 200
+
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        with patch("portal_probe._origin", side_effect=exercise_origin) as dial:
+            with TestClient(create_app(state)) as client, client.websocket_connect(BRIDGE_URL) as ws:
+                self.assertTrue(ws.receive_json()["lensPortal"])
+                ws.send_json({"type": "lens.portal", "op": "open", "id": "invalid"})
+                ws.send_json({"type": "ping", "ts": 23})
+                self.assertEqual(ws.receive_json(), {"type": "pong", "ts": 23})
+                dial.assert_not_called()
+                for kind, key in (("lens.portal", "a" * 36), ("lab.portal", "b" * 36)):
+                    ws.send_json({"type": kind, "op": "open", "id": key})
+                    self.assertEqual(ws.receive_json(), {"type": kind, "op": "ready", "id": key})
+                    ws.send_json({"type": kind, "op": "close", "id": key})
+                self.assertEqual(dial.call_count, 2)
+                self.assertEqual(state.phase, "idle")
+
+    def test_failed_portal_does_not_claim_connectivity(self) -> None:
+        from unittest.mock import patch
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        with patch("portal_probe._origin", side_effect=ConnectionError("offline")):
+            with TestClient(create_app(state)) as client, client.websocket_connect(BRIDGE_URL) as ws:
+                ws.receive_json()
+                key = "e" * 36
+                ws.send_json({"type": "lens.portal", "op": "open", "id": key})
+                self.assertEqual(ws.receive_json(), {"type": "lens.portal", "op": "end", "id": key})
+                ws.send_json({"type": "ping", "ts": 4})
+                self.assertEqual(ws.receive_json(), {"type": "pong", "ts": 4})
+
+    def test_slow_portal_probe_does_not_block_the_bridge(self) -> None:
+        import asyncio
+        from unittest.mock import patch
+
+        started = threading.Event()
+        cancelled = threading.Event()
+
+        async def slow_origin():
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        with patch("portal_probe._origin", slow_origin):
+            with TestClient(create_app(state)) as client, client.websocket_connect(BRIDGE_URL) as ws:
+                ws.receive_json()
+                ws.send_json({"type": "lens.portal", "op": "open", "id": "b" * 36})
+                self.assertTrue(started.wait(2))
+                ws.send_json({"type": "ping", "ts": 90})
+                self.assertEqual(ws.receive_json(), {"type": "pong", "ts": 90})
+                self.assertFalse(cancelled.is_set())
+                ws.send_json({"type": "lens.portal", "op": "close", "id": "b" * 36})
+                self.assertTrue(cancelled.wait(2))
+                self.assertEqual(state.phase, "idle")
 
     def test_phone_composer_and_rebinding_disabled(self) -> None:
         codex = FakeCodexHub()

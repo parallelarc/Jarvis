@@ -48,6 +48,8 @@ class PhoneInternet @Inject constructor(
     private val requests: RequestLog,
     private val log: EventLog,
     private val relay: PhoneHttpRelay,
+    private val probes: Set<@JvmSuppressWildcards InternetProbe>,
+    private val interactionPower: InteractionPower,
 ) : Responder {
     // A connection that fails ends alone; nothing in here may take the app down.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> log.add("Internet: a connection failed: $e") })
@@ -163,6 +165,7 @@ class PhoneInternet @Inject constructor(
         private val logId = requests.start("tcp://${p.dstAddress.hostAddress}:$remotePort", RequestSource.TUNNEL)
 
         private var socket: Socket? = null
+        private var localPage = false
         private var output: OutputStream? = null
         private val iss = Random.nextLong(0, MASK)
         private var sndUna = iss
@@ -181,12 +184,21 @@ class PhoneInternet @Inject constructor(
 
         private suspend fun run() {
             val connected = runCatching {
-                runInterruptible { Socket().apply { connect(InetSocketAddress(remoteAddress, remotePort), CONNECT_MS); tcpNoDelay = true } }
+                runInterruptible {
+                    probes.firstNotNullOfOrNull { it.connect(remote, remotePort) }
+                        ?: Socket().apply { connect(InetSocketAddress(remoteAddress, remotePort), CONNECT_MS); tcpNoDelay = true }
+                }
             }.getOrElse {
                 send(TcpSegment.RST or TcpSegment.ACK, 0, ByteArray(0))
                 return finish("unreachable", failed = true)
             }
             socket = connected
+            if (finished) {
+                connected.close()
+                return
+            }
+            localPage = probes.any { it.ownsLocalPage(remotePort) } &&
+                (connected.localAddress == remoteAddress || connected.localAddress.isLoopbackAddress)
             output = connected.getOutputStream()
             lock.withLock { synAck() }
             while (true) {
@@ -233,6 +245,10 @@ class PhoneInternet @Inject constructor(
                 return
             }
             if (seg.data.isNotEmpty()) {
+                if (localPage && !finished && !peerFin && probes.any { it.ownsLocalPage(remotePort) }) {
+                    interactionPower.lease.traffic(this)
+                    if (finished) interactionPower.lease.closed(this)
+                }
                 if (!named) {
                     named = true
                     tlsServerName(seg.data)?.let { requests.rename(logId, "tls://$it:$remotePort") }
@@ -249,6 +265,7 @@ class PhoneInternet @Inject constructor(
                 rcvNxt = (rcvNxt + seg.data.size) and MASK
                 if (seg.fin && !peerFin) {
                     peerFin = true
+                    if (localPage) interactionPower.lease.closed(this)
                     rcvNxt = (rcvNxt + 1) and MASK
                     runCatching { socket?.shutdownOutput() }
                 }
@@ -317,6 +334,7 @@ class PhoneInternet @Inject constructor(
             if (!finished) requests.finish(logId, "the tunnel ended", failed = false, bytes = bytes.get())
             finished = true
             s.forget(key)
+            if (localPage) interactionPower.lease.closed(this)
             runCatching { socket?.close() }
             pumpJob?.cancel()
             job.cancel()
@@ -362,7 +380,9 @@ class PhoneInternet @Inject constructor(
                 }
                 lastUsed = System.currentTimeMillis()
                 bytes.addAndGet(packet.length.toLong())
-                val u = UdpDatagram.build(remotePort, displayPort, buffer.copyOf(packet.length))
+                val payload = buffer.copyOf(packet.length)
+                if (remotePort == 53) probes.forEach { it.observeDns(payload) }
+                val u = UdpDatagram.build(remotePort, displayPort, payload)
                 runCatching { s.deliver(version, remote, display, IpPacket.UDP, u) }
             }
             requests.finish(logId, "done", failed = false, bytes = bytes.get())

@@ -47,6 +47,8 @@ import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.core.settings.GlassesSettings
 import com.parallelarc.jarvis.gallery.AutoImport
 import com.parallelarc.jarvis.gallery.ImportChoice
+import com.parallelarc.jarvis.connection.InternetProbe
+import com.parallelarc.jarvis.connection.InteractionPower
 import com.parallelarc.jarvis.log.EventLog
 import com.parallelarc.jarvis.outside.ROBUSTA
 import com.parallelarc.jarvis.pairs.pairPrefs
@@ -69,6 +71,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -248,6 +251,7 @@ class JarvisBridge @Inject constructor(
     private val assistantStore: AssistantConfigStore,
     private val teleprompter: Teleprompter,
     private val lensImage: LensImage,
+    private val liveLens: LiveLens,
     private val shutter: Shutter,
     private val media: MediaImport,
     private val live: LiveStream,
@@ -259,6 +263,8 @@ class JarvisBridge @Inject constructor(
     private val phoneLine: PhoneLine,
     private val phonePosition: PhonePosition,
     private val eventLog: EventLog,
+    private val interactionPower: InteractionPower,
+    private val internetProbes: Set<@JvmSuppressWildcards InternetProbe>,
 ) {
     private val prefs = context.getSharedPreferences("jarvis_bridge_v2", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -292,6 +298,7 @@ class JarvisBridge @Inject constructor(
     @Volatile private var localHudPages: List<String> = emptyList()
     @Volatile private var localHudPageOffsets: List<Int> = listOf(0)
 
+    private val thinkingHud = ThinkingHud()
     private val phoneTts = XiaoAiTts(context)
 
     // The phone segments glasses input locally. Only the finished file crosses the tunnel.
@@ -327,6 +334,8 @@ class JarvisBridge @Inject constructor(
 
     @Volatile private var loopJob: Job? = null
     @Volatile private var socket: WebSocket? = null
+    @Volatile private var connectedBase: String? = null
+    @Volatile private var networkHints: BridgeSignals? = null
     @Volatile private var micJob: Job? = null
     @Volatile private var closingMicJob: Job? = null
     @Volatile private var autoEndpointFiredTurnId: String = ""
@@ -352,6 +361,16 @@ class JarvisBridge @Inject constructor(
     @Volatile private var bargePromotedTurnId: String = ""
     @Volatile private var lastArmedWakeSig: String = ""
     private var watchingDevice = false
+
+    init {
+        liveLens.onPage = { frame, action ->
+            val current = _state.value
+            val doc = localHudTurnId.ifBlank { current.turnId }
+            if (_config.value.hudEnabled && current.hudActive && frame.turn == doc &&
+                frame.index == current.hudPageIndex && frame.count == current.hudPageCount
+            ) requestHudPage(action)
+        }
+    }
 
     val voicePreviewAvailable = connection.state.map {
         glassesAvailable(it.link == LinkState.READY, it.device?.mount, it.device?.hinge)
@@ -408,21 +427,14 @@ class JarvisBridge @Inject constructor(
         )
     }
 
+    private fun routes(cfg: JarvisConfig) = bridgeRoutes(
+        cfg, prefs.getString("last_tailscale_url", null), prefs.getString("last_lan_url", null), ::onLocalWifi,
+    )
+
     private fun candidateHttpBases(): List<String> {
-        val cfg = _config.value
-        val hasToken = cfg.token.isNotBlank()
-        return buildList {
-            if (cfg.serverUrl.isNotBlank()) runCatching { normalizeHttpBaseUrl(cfg.serverUrl) }.getOrNull()?.let(::add)
-            if (hasToken) add("http://127.0.0.1:18768")
-            prefs.getString("last_tailscale_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                runCatching { normalizeHttpBaseUrl(it) }.getOrNull()?.let(::add)
-            }
-            if (hasToken) {
-                prefs.getString("last_lan_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                    runCatching { normalizeHttpBaseUrl(it) }.getOrNull()?.let(::add)
-                }
-            }
-        }.distinct()
+        val known = routes(_config.value)
+        val live = connectedBase
+        return if (live != null && live in known) listOf(live) + (known - live) else known
     }
 
     /** Keep the last successful conversation view readable when the Mac or Codex is unavailable. */
@@ -582,7 +594,7 @@ class JarvisBridge @Inject constructor(
         localHudPages = emptyList()
         localHudPageOffsets = listOf(0)
         localHudTurnId = ""
-        if (_config.value.hudEnabled) teleprompter.close()
+        if (_config.value.hudEnabled) closeHud()
         _state.update { state ->
             if (state.turnId != tid) state else state.copy(
                 phase = JarvisPhase.IDLE, hudActive = false, hudShowingDeck = false,
@@ -619,7 +631,7 @@ class JarvisBridge @Inject constructor(
         if (act == "close") {
             localHudPages = emptyList()
             localHudTurnId = ""
-            teleprompter.close()
+            closeHud()
             _state.update { it.copy(hudActive = false, hudShowingDeck = false, hudPageIndex = 0) }
         } else if (pages.isNotEmpty() && connection.state.value.link == LinkState.READY) {
             // A manual flip wins over voice-synced auto-paging for the rest of this turn's playback.
@@ -638,7 +650,7 @@ class JarvisBridge @Inject constructor(
             } else {
                 formatLocalHudPage(pages, nxt)
             }
-            teleprompter.show(rendered, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
+            showHudText(rendered, deckFrame(pages, nxt, "read"))
             _state.update { it.copy(hudActive = true, hudShowingDeck = pages.size > 1, hudPageIndex = nxt, hudPageCount = pages.size) }
         }
         if (act != "close" && pages.isNotEmpty() && localHudTurnId.isNotBlank()) {
@@ -752,7 +764,7 @@ class JarvisBridge @Inject constructor(
             if (next.handsFreeWake) ensureGlassesWakeArmed(force = next.disableNativeHeyMeta != prevDisableMeta)
         }
         if (!next.hudEnabled || reconnectNeeded) lensImage.dismiss()
-        if (!next.hudEnabled) teleprompter.close()
+        if (!next.hudEnabled) closeHud()
         if (reconnectNeeded) {
             pendingVoiceUpload = null
             stopLocalMic()
@@ -913,6 +925,7 @@ class JarvisBridge @Inject constructor(
                     .collect {
                         if (!hasGlasses()) {
                             assetTransfer.disconnected()
+                            liveLens.clear()
                             lensImage.dismiss()
                             stopPresentation(_state.value.turnId)
                             stopLocalSpeaker()
@@ -974,6 +987,7 @@ class JarvisBridge @Inject constructor(
         loopJob?.cancel()
         socket?.cancel()
         socket = null
+        connectedBase = null
         val cfg = _config.value
         if (!cfg.enabled || !cfg.configured) {
             _state.update { it.copy(connected = false, phase = JarvisPhase.IDLE) }
@@ -1081,117 +1095,146 @@ class JarvisBridge @Inject constructor(
         "v" + java.util.UUID.randomUUID().toString().replace("-", "")
 
     private suspend fun maintainWebSocket() {
+        val hints = BridgeSignals(context)
+        val owner = kotlinx.coroutines.currentCoroutineContext()[Job]!!
+        synchronized(this) {
+            if (!owner.isActive) return
+            networkHints = hints
+        }
+        hints.start()
+        try {
+            reconnectLoop(hints)
+        } finally {
+            hints.close()
+            synchronized(this) { if (networkHints === hints) networkHints = null }
+        }
+    }
+
+    private suspend fun reconnectLoop(linkSignals: BridgeSignals) {
         var backoffMs = 1_000L
         var candidateIndex = 0
-        while (scope.isActive) {
+        val owner = kotlinx.coroutines.currentCoroutineContext()[Job]!!
+        while (owner.isActive) {
             val cfg = _config.value
-            if (!cfg.enabled || !cfg.configured) {
-                _state.update { it.copy(connected = false) }
-                return
+            if (!cfg.enabled) return
+            val candidates = routes(cfg)
+            if (candidates.isEmpty()) return
+            val base = candidates[candidateIndex % candidates.size]
+            val path = when {
+                isTailscaleServerUrl(base) -> "tailnet"
+                base.startsWith("http://127.0.0.1:") -> "loopback"
+                else -> "configured"
             }
-            val onWifi = hasLocalWifiIpv4()
-            val primary = cfg.serverUrl.trim()
-            val hasToken = cfg.token.isNotBlank()
-            val candidates = buildList {
-                add(primary)
-                prefs.getString("last_tailscale_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-                if (onWifi && hasToken) {
-                    prefs.getString("last_lan_url", null)?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-                }
-                if (hasToken && (onWifi || !isTailscaleServerUrl(primary))) {
-                    add("http://127.0.0.1:18768")
-                }
-            }.distinct()
-            val chosenBase = candidates[candidateIndex % candidates.size]
-            if (!isValidJarvisServerUrl(chosenBase)) {
-                candidateIndex++
-                continue
-            }
+            val hello = kotlinx.coroutines.CompletableDeferred<Boolean>()
             val closed = kotlinx.coroutines.CompletableDeferred<Unit>()
-            var opened = false
-            val wsUrl = runCatching { normalizeBridgeWsUrl(chosenBase) }.getOrElse {
-                candidateIndex++
-                if (candidateIndex >= candidates.size) {
-                    _state.update { s -> s.copy(connected = false, lastError = "地址格式无效") }
-                    return
-                }
-                continue
-            }
-            val req = Request.Builder()
-                .url(wsUrl)
-                .applyJarvisClientAuth(cfg.token)
-                .build()
-            val owner = kotlinx.coroutines.currentCoroutineContext()[Job]!!
+            val health = BridgeHealth()
+            val req = Request.Builder().url(normalizeBridgeWsUrl(base)).applyJarvisClientAuth(cfg.token).build()
             val ws = http.newWebSocket(req, object : WebSocketListener() {
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (!owner.isActive) {
-                        webSocket.cancel()
-                        return
-                    }
-                    opened = true
-                    socket = webSocket
-                    backoffMs = 1_000L
-                    _state.update { it.copy(connected = true, lastError = "") }
-                    pushDeviceState(webSocket)
-                    flushOutbox(webSocket)
-                    refreshHistory()
-                }
-
+                // Only a welcome from jarvisd authorizes flushing pending voice turns.
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (owner.isActive && socket === webSocket) runCatching { handleServerJson(webSocket, JSONObject(text)) }
+                    if (!owner.isActive || closed.isCompleted) return
+                    val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
+                    if (socket !== webSocket) {
+                        if (msg.optString("type") != "bridge.welcome") return
+                        synchronized(this@JarvisBridge) {
+                            if (!owner.isActive || closed.isCompleted || hello.isCompleted) return
+                            socket = webSocket
+                            connectedBase = base
+                            hello.complete(true)
+                            internetProbes.forEach { it.online(webSocket, msg.optBoolean("lensPortal")) }
+                            _state.update { it.copy(connected = true, lastError = "") }
+                        }
+                        eventLog.add("Bridge: ready via $path")
+                        pushDeviceState(webSocket)
+                        flushOutbox(webSocket)
+                        refreshHistory()
+                    }
+                    health.received()
+                    if (socket === webSocket) runCatching { handleServerJson(webSocket, msg) }
                 }
 
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    speakerQueue?.trySend(decodeTtsWireFrame(bytes.toByteArray()))
+                    if (owner.isActive && socket === webSocket) {
+                        health.received()
+                        speakerQueue?.trySend(decodeTtsWireFrame(bytes.toByteArray()))
+                    }
+                }
+
+                private fun finish() {
+                    hello.complete(false)
+                    if (closed.complete(Unit) && owner.isActive && socket != null) linkSignals.notifyChange()
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     webSocket.close(code, null)
-                    closed.complete(Unit)
+                    finish()
                 }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    closed.complete(Unit)
-                }
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finish()
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    val err = if (response?.code == 401 || response?.code == 403) "Token 校验失败" else ""
-                    if (err.isNotEmpty()) _state.update { it.copy(lastError = err) }
-                    closed.complete(Unit)
+                    if (owner.isActive && !closed.isCompleted && (response?.code == 401 || response?.code == 403)) {
+                        _state.update { it.copy(lastError = "Token 校验失败") }
+                    }
+                    finish()
                 }
             })
+            var opened = false
             try {
-                closed.await()
-            } finally {
-                if (socket === ws) {
-                    lensImage.dismiss()
-                    socket = null
-                    if (_state.value.phase == JarvisPhase.SPEAKING) stopPresentation(_state.value.turnId, notify = false)
+                withTimeoutOrNull(9_000L) { hello.await() }
+                synchronized(this) {
+                    opened = socket === ws
+                    if (!opened) closed.complete(Unit)
                 }
+                while (opened && !closed.isCompleted && owner.isActive) {
+                    val changed = linkSignals.await(health.delayMs())
+                    if (closed.isCompleted) break
+                    val active = _state.value.active || interactionPower.lease.active()
+                    when (health.check(changed, active, ws.queueSize() > 0L)) {
+                        BridgeHealth.Action.WAIT -> Unit
+                        BridgeHealth.Action.PING -> if (!ws.send("""{"type":"ping"}""")) break
+                        BridgeHealth.Action.RECONNECT -> {
+                            eventLog.add("Bridge: no replies via $path")
+                            break
+                        }
+                    }
+                }
+            } finally {
+                synchronized(this) {
+                    closed.complete(Unit)
+                    if (socket === ws) {
+                        socket = null
+                        connectedBase = null
+                        if (_state.value.phase != JarvisPhase.RECORDING) liveLens.clear()
+                        lensImage.dismiss()
+                        if (_state.value.phase == JarvisPhase.SPEAKING) stopPresentation(_state.value.turnId, notify = false)
+                    }
+                }
+                internetProbes.forEach { it.offline(ws) }
                 ws.cancel()
                 owner.ensureActive()
-                // A phone-owned voice turn keeps recording across a tunnel flap: the finished utterance is retried over
-                // HTTP. Only jarvisd-driven playback is bound to this socket.
-                speakerQueue?.close()
-                _state.update {
-                    val recording = it.phase == JarvisPhase.STARTING || it.phase == JarvisPhase.RECORDING
-                    val uploading = it.phase == JarvisPhase.THINKING && pendingVoiceUpload?.turnId == it.turnId
-                    val playing = speakerJob?.isActive == true || phoneSpeech != null
-                    it.copy(
-                        connected = false,
-                        phase = if (recording || uploading || playing) it.phase else JarvisPhase.IDLE,
-                    )
+                if (opened) {
+                    // A phone-owned recording survives a tunnel flap. Never replay the last presentation.
+                    speakerQueue?.close()
+                    _state.update {
+                        val recording = it.phase == JarvisPhase.STARTING || it.phase == JarvisPhase.RECORDING
+                        val uploading = it.phase == JarvisPhase.THINKING && pendingVoiceUpload?.turnId == it.turnId
+                        val playing = speakerJob?.isActive == true || phoneSpeech != null
+                        it.copy(connected = false, phase = if (recording || uploading || playing) it.phase else JarvisPhase.IDLE)
+                    }
+                    retryUnacknowledgedVoiceUpload()
                 }
-                retryUnacknowledgedVoiceUpload()
             }
-            if (!opened) {
-                candidateIndex++
-                delay(if (candidateIndex % candidates.size != 0) 250L else backoffMs)
-                if (candidateIndex % candidates.size == 0) {
-                    backoffMs = minOf(backoffMs * 2, 6_000L)
-                }
+            if (opened) {
+                backoffMs = 1_000L
+                candidateIndex = 0
+                delay(300L)
             } else {
-                delay(1_000L)
+                candidateIndex++
+                if (candidateIndex % candidates.size == 0) {
+                    if (linkSignals.await(backoffMs)) backoffMs = 1_000L
+                    else backoffMs = minOf(backoffMs * 2, 6_000L)
+                }
             }
         }
     }
@@ -1241,6 +1284,7 @@ class JarvisBridge @Inject constructor(
             return
         }
         when (type) {
+            "lens.portal" -> internetProbes.forEach { it.receive(ws, msg) }
             "conversation.end" -> endConversation(ws, msg)
             "history.updated" -> refreshHistory()
             "mic.accepted" -> {
@@ -1381,7 +1425,11 @@ class JarvisBridge @Inject constructor(
                         )
                     } else {
                         if (text.isNotBlank()) {
-                            teleprompter.show(text, PrompterLook(sizeSp = sizeSp, paged = paged, followVoice = false))
+                            val frame = LensFrame(
+                                "read", text, msg.optInt("pageIndex", 0), msg.optInt("pageCount", 1),
+                                target.ifBlank { _state.value.turnId },
+                            )
+                            routeHud(text, frame, PrompterLook(sizeSp = sizeSp, paged = paged, followVoice = false))
                         }
                         if (msg.has("pageIndex")) {
                             remotePage = text
@@ -1407,7 +1455,7 @@ class JarvisBridge @Inject constructor(
                 remotePage = null
                 localHudPages = emptyList()
                 localHudTurnId = ""
-                teleprompter.close()
+                closeHud()
                 localHudManualOverride = true
                 _state.update { it.copy(hudActive = false, hudShowingDeck = false, hudPageIndex = 0) }
             }
@@ -1536,6 +1584,7 @@ class JarvisBridge @Inject constructor(
                         onStreamedAnswerText(tid, finalAnswer, isFinal = true)
                     }
                 }
+                if (fullAns.isBlank()) finishThinkingHud(tid)
             }
             "camera.asset" -> {
                 scope.launch { assetTransfer.request(ws, msg) }
@@ -1657,6 +1706,26 @@ class JarvisBridge @Inject constructor(
                 hudPageCount = hudObj?.optInt("pageCount", cur.hudPageCount) ?: cur.hudPageCount,
             )
         }
+        if (remote.optString("phase") == "idle") finishThinkingHud(remoteTurnId)
+    }
+
+    private fun finishThinkingHud(tid: String) {
+        val state = _state.value
+        val lens = teleprompter.state.value
+        val webThinking = liveLens.frames.value.let { it.mode == "think" && it.turn == tid }
+        val pages = localHudPages
+        val canUpdate = _config.value.hudEnabled && hasGlasses() && presentation.allows(tid) &&
+            !localHudManualOverride && !lensImage.active && phoneSpeech == null &&
+            (state.phase == JarvisPhase.THINKING || state.phase == JarvisPhase.IDLE) &&
+            (webThinking || lens.phase == PrompterPhase.SHOWING || lens.phase == PrompterPhase.STARTING)
+        when (thinkingHud.finish(tid, state.turnId, if (webThinking) THINKING_HUD else lens.shown, canUpdate, if (pages.isEmpty()) "" else localHudTurnId)) {
+            ThinkingHud.Finish.LEAVE -> return
+            ThinkingHud.Finish.RESTORE -> restoreIdlePage(pages)
+            ThinkingHud.Finish.CLOSE -> {
+                closeHud()
+                _state.update { it.copy(hudActive = false, hudShowingDeck = false, hudPageIndex = 0, hudPageCount = 0) }
+            }
+        }
     }
 
     /**
@@ -1766,7 +1835,7 @@ class JarvisBridge @Inject constructor(
             scope.launch {
                 delay(240L)
                 if (_state.value.phase == JarvisPhase.STARTING && _state.value.turnId == turnId) {
-                    showHudText("◌ 正在开启麦克风…")
+                    showHudText("◌ 正在开启麦克风…", LensFrame("start", turn = turnId))
                 }
             }
         } else null
@@ -1837,9 +1906,37 @@ class JarvisBridge @Inject constructor(
         return turnId.isBlank() || turnId == _state.value.turnId
     }
 
-    private fun showHudText(text: String) {
+    private fun closeHud() {
+        liveLens.clear()
+        if (!liveLens.active() || teleprompter.state.value.phase != PrompterPhase.IDLE) teleprompter.close()
+    }
+
+    private fun deckFrame(pages: List<String>, idx: Int, mode: String) =
+        LensFrame(mode, pages[idx], idx, pages.size, localHudTurnId)
+
+    private fun showHudText(text: String, frame: LensFrame = LensFrame("notice", text)) {
         if (!hasGlasses() || lensImage.active) return
-        runCatching { teleprompter.show(text, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false)) }
+        routeHud(text, frame, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
+    }
+
+    private fun routeHud(text: String, frame: LensFrame, look: PrompterLook) {
+        val wait: Long
+        val revision: Long
+        synchronized(liveLens) {
+            if (liveLens.present(frame)) return
+            wait = liveLens.handoffDelay()
+            revision = liveLens.frames.value.revision
+        }
+        if (wait == 0L) {
+            runCatching { teleprompter.show(text, look) }
+            return
+        }
+        scope.launch {
+            delay(wait)
+            if (hasGlasses() && _config.value.hudEnabled && !lensImage.active && liveLens.needsNative(revision)) {
+                runCatching { teleprompter.show(text, look) }
+            }
+        }
     }
 
     private fun listeningHudText(): String {
@@ -1863,9 +1960,17 @@ class JarvisBridge @Inject constructor(
         val pages = localHudPages
         if (isPreservingFollowUpDeckHud() && pages.isNotEmpty()) {
             val idx = _state.value.hudPageIndex.coerceIn(0, pages.lastIndex)
-            showHudText(formatFollowUpHudPage(pages, idx))
+            showHudText(formatFollowUpHudPage(pages, idx), deckFrame(pages, idx, "follow"))
         } else {
-            showHudText(listeningHudText())
+            val state = _state.value
+            val elapsed = (SystemClock.elapsedRealtime() - state.recordingStartedElapsedMs).coerceAtLeast(0L)
+            val clock = String.format(Locale.US, "%02d:%02d", elapsed / 60_000, elapsed / 1_000 % 60)
+            val frame = if (activeTurnPromptHud.isNotBlank()) {
+                LensFrame("ask", activeTurnPromptHud, turn = state.turnId)
+            } else {
+                LensFrame("listen", clock, turn = state.turnId)
+            }
+            showHudText(listeningHudText(), frame)
         }
     }
 
@@ -1964,6 +2069,21 @@ class JarvisBridge @Inject constructor(
         }
     }
 
+    private fun restoreIdlePage(pages: List<String>) {
+        val idx = _state.value.hudPageIndex.coerceIn(0, pages.lastIndex)
+        if (_config.value.hudEnabled) {
+            showHudText(formatLocalHudPage(pages, idx), deckFrame(pages, idx, "read"))
+        }
+        _state.update {
+            it.copy(
+                hudActive = _config.value.hudEnabled && connection.state.value.link == LinkState.READY,
+                hudShowingDeck = pages.size > 1,
+                hudPageIndex = idx,
+                hudPageCount = pages.size,
+            )
+        }
+    }
+
     private fun cancelVoiceTurnWithoutSpeech(turnId: String, capture: PhoneVoiceCapture?, wasFollowUp: Boolean = false) {
         capture?.discard()
         consumeVoiceConversationTurn(turnId)
@@ -1974,18 +2094,7 @@ class JarvisBridge @Inject constructor(
         val pages = localHudPages
         if (wasFollowUp && pages.isNotEmpty()) {
             // 8-second follow-up window ended quietly: restore the clean idle answer page instead of wiping the lens.
-            val idx = _state.value.hudPageIndex.coerceIn(0, pages.lastIndex)
-            if (_config.value.hudEnabled) {
-                showHudText(formatLocalHudPage(pages, idx))
-            }
-            _state.update {
-                it.copy(
-                    hudActive = _config.value.hudEnabled && connection.state.value.link == LinkState.READY,
-                    hudShowingDeck = pages.size > 1,
-                    hudPageIndex = idx,
-                    hudPageCount = pages.size,
-                )
-            }
+            restoreIdlePage(pages)
         } else {
             showTransientHud("○ 未检测到语音")
         }
@@ -1999,7 +2108,7 @@ class JarvisBridge @Inject constructor(
         scope.launch {
             delay(1_200L)
             if (_state.value.phase == JarvisPhase.IDLE && !_state.value.hudActive) {
-                runCatching { teleprompter.close() }
+                runCatching { closeHud() }
             }
         }
     }
@@ -2037,7 +2146,10 @@ class JarvisBridge @Inject constructor(
         lastVoiceDisplayLabel = label
         pendingChatPushHud = _config.value.hudEnabled
         _state.update { it.copy(transcript = label) }
-        if (_config.value.hudEnabled) showHudText("◐ Jarvis 思考中…")
+        if (_config.value.hudEnabled && presentation.allows(turnId) && hasGlasses() && !lensImage.active) {
+            thinkingHud.begin(turnId, if (followUp && localHudPages.isNotEmpty()) localHudTurnId else "")
+            showHudText(THINKING_HUD, LensFrame("think", turn = _state.value.turnId))
+        }
         val optimisticId = "pending-$turnId"
         _history.update { list ->
             list + JarvisChatTurn(
@@ -2181,6 +2293,7 @@ class JarvisBridge @Inject constructor(
     private fun handleHardwareWakeDetected(interactionId: String, customWakePhrase: String?) {
         if (!hasGlasses() || !_config.value.enabled || !_config.value.configured) return
         cancelScheduledFollowUp()
+        networkHints?.notifyChange()
         wakeContext = openingContext("wake")
         lensImage.dismiss()
         if (socket == null && loopJob?.isActive != true) restartConnection()
@@ -2575,6 +2688,11 @@ class JarvisBridge @Inject constructor(
                     speaking = mode == LocalHudMode.SPEAKING,
                     streaming = mode == LocalHudMode.STREAMING,
                 ),
+                deckFrame(deck.pages, pageIndex, when (mode) {
+                    LocalHudMode.STREAMING -> "stream"
+                    LocalHudMode.SPEAKING -> "speak"
+                    LocalHudMode.IDLE -> "read"
+                }),
             )
         }
     }
@@ -2594,7 +2712,11 @@ class JarvisBridge @Inject constructor(
         } else {
             formatLocalHudPage(pages, idx, speaking = speaking)
         }
-        showHudText(rendered)
+        showHudText(rendered, deckFrame(pages, idx, when {
+            speaking -> "speak"
+            isPreservingFollowUpDeckHud() -> "follow"
+            else -> "read"
+        }))
         if (!report) return
         // Keep jarvisd's cursor in step without asking it to re-render the page with its own pagination.
         socket?.send(
@@ -3666,6 +3788,7 @@ class JarvisBridge @Inject constructor(
 
     private suspend fun showLensImage(ws: WebSocket, requestId: String, msg: JSONObject, isDisplay: Boolean) {
         val turn = _state.value.turnId
+        val web = liveLens.active()
         fun blocked(): String? {
             val state = _state.value
             if (socket !== ws || state.turnId != turn) return "IMAGE_CANCELLED"
@@ -3675,58 +3798,77 @@ class JarvisBridge @Inject constructor(
             val band = virtualBand.state.value
             return imageBlock(
                 isDisplay && hasGlasses() && connection.state.value.device?.mount == "DON" && _config.value.hudEnabled,
-                lastManualStop != null && localHudManualOverride, state.phase, band.ready && band.gesturesSubscribed,
+                lastManualStop != null && localHudManualOverride, state.phase, web || (band.ready && band.gesturesSubscribed),
             )
         }
         val hint = "Jarvis · 正在打开图片…"
-        lensImage.show(
-            decode = { LensPhoto.decode(msg.optString("imageBase64")) },
-            guard = ::blocked,
-            openPanel = { photo ->
-                fun checkOwner() {
-                    blocked()?.let { throw ImageFailure(it) }
-                    if (lensImage.current !== photo) throw ImageFailure("IMAGE_CANCELLED")
-                }
-                enterBriefing(
-                    prepare = {
-                        checkOwner()
-                        teleprompter.show(hint, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
-                        delay(2_000L)
-                        checkOwner()
-                        val hud = teleprompter.state.value
-                        if (hud.shown != hint || hud.refusal != null) throw ImageFailure("DISPLAY_UNAVAILABLE")
-                        teleprompter.close()
-                        withTimeoutOrNull(1_800L) {
-                            teleprompter.state.first { it.phase != PrompterPhase.CLOSING }
-                        } ?: throw ImageFailure("DISPLAY_CLOSE_TIMEOUT")
-                        delay(300L)
-                    },
-                    asleep = { virtualBand.displayAsleep },
-                    send = { gesture ->
-                        checkOwner()
-                        if (teleprompter.state.value.phase != PrompterPhase.IDLE) throw ImageFailure("IMAGE_CANCELLED")
-                        // The public gesture handler would also turn or close the conversation page.
-                        if (virtualBand.sendGesture(gesture, readyOnly = true).isFailure) {
-                            throw ImageFailure("DISPLAY_CONTROL_UNAVAILABLE")
-                        }
-                    },
-                )
-            },
-            asleep = { virtualBand.displayAsleep },
-            reply = { sendRpcResult(ws, requestId, it) },
-            restore = {
-                if (blocked() == null) {
-                    val state = _state.value
-                    val pages = localHudPages
-                    val text = if (pages.isNotEmpty()) formatLocalHudPage(pages, state.hudPageIndex) else remotePage
-                    when {
-                        state.hudActive && text != null -> showHudText(text)
-                        state.phase == JarvisPhase.THINKING -> showHudText("◐ Jarvis 思考中…")
-                        teleprompter.state.value.shown == hint -> teleprompter.close()
+        var webAck: CompletableDeferred<Boolean>? = null
+        try {
+            lensImage.show(
+                decode = { LensPhoto.decode(msg.optString("imageBase64"), fullScreen = web) },
+                guard = ::blocked,
+                openPanel = { photo ->
+                    fun checkOwner() {
+                        blocked()?.let { throw ImageFailure(it) }
+                        if (lensImage.current !== photo) throw ImageFailure("IMAGE_CANCELLED")
                     }
-                }
-            },
-        )
+                    if (web) {
+                        checkOwner()
+                        val data = "data:" + photo.type + ";base64," + Base64.getEncoder().encodeToString(photo.bytes)
+                        val ack = liveLens.picture(data) ?: throw ImageFailure("DISPLAY_UNAVAILABLE")
+                        webAck = ack
+                        photo.submitted.complete(Unit)
+                        if (!ack.await()) throw ImageFailure("IMAGE_CANCELLED")
+                        photo.transferred.complete(Unit)
+                        return@show
+                    }
+                    enterBriefing(
+                        prepare = {
+                            checkOwner()
+                            teleprompter.show(hint, PrompterLook(sizeSp = 28.0, paged = true, followVoice = false))
+                            delay(2_000L)
+                            checkOwner()
+                            val hud = teleprompter.state.value
+                            if (hud.shown != hint || hud.refusal != null) throw ImageFailure("DISPLAY_UNAVAILABLE")
+                            teleprompter.close()
+                            withTimeoutOrNull(1_800L) {
+                                teleprompter.state.first { it.phase != PrompterPhase.CLOSING }
+                            } ?: throw ImageFailure("DISPLAY_CLOSE_TIMEOUT")
+                            delay(300L)
+                        },
+                        asleep = { web || virtualBand.displayAsleep },
+                        send = { gesture ->
+                            checkOwner()
+                            if (teleprompter.state.value.phase != PrompterPhase.IDLE) throw ImageFailure("IMAGE_CANCELLED")
+                            // The public gesture handler would also turn or close the conversation page.
+                            if (virtualBand.sendGesture(gesture, readyOnly = true).isFailure) {
+                                throw ImageFailure("DISPLAY_CONTROL_UNAVAILABLE")
+                            }
+                        },
+                    )
+                },
+                asleep = { web || virtualBand.displayAsleep },
+                reply = {
+                    if (web) it.put("route", "web").put("drawn", webAck?.isCompleted == true && it.optBoolean("ok"))
+                    sendRpcResult(ws, requestId, it)
+                },
+                restore = {
+                    if (!web && blocked() == null) {
+                        val state = _state.value
+                        val pages = localHudPages
+                        val text = if (pages.isNotEmpty()) formatLocalHudPage(pages, state.hudPageIndex) else remotePage
+                        when {
+                            state.hudActive && pages.isNotEmpty() -> restoreIdlePage(pages)
+                            state.hudActive && text != null -> showHudText(text)
+                            state.phase == JarvisPhase.THINKING -> showHudText(THINKING_HUD, LensFrame("think", turn = _state.value.turnId))
+                            teleprompter.state.value.shown == hint -> teleprompter.close()
+                        }
+                    }
+                },
+            )
+        } finally {
+            webAck?.let(liveLens::restorePicture)
+        }
     }
 
     private suspend fun handleGlassesControl(ws: WebSocket, requestId: String, msg: JSONObject) {

@@ -21,6 +21,8 @@
 | 移动网络下的 Tailscale 地址 | `http://<Mac-Tailscale-IP>:18768` |
 | 本机工具请求 | `/internal/glasses/*` 和 `/internal/phone/*` |
 
+[手机选址](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/BridgeLink.kt)先试配置地址，再依次考虑这台 Mac 上报的同网段 Wi-Fi 地址、Tailscale 地址和 USB 回环，去重后逐个尝试。追加局域网地址和回环要求已配置令牌。网段判断使用手机实际 IPv4 前缀，不能据此认定目标一定可达。HTTP 请求优先尝试当前已连通且仍符合条件的地址。
+
 `device.state` 分别声明输入与合成能力。两项同时上报时，手机与 Mac 之间不得传实时音频帧。第 3 节按方向说明兼容行为。
 
 ---
@@ -46,6 +48,22 @@
 ## 3. `/ws/bridge` 持久双向多路复用协议
 
 WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
+
+### 连接就绪与熄屏
+
+[手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)收到 `bridge.welcome` 才发布在线状态、上报设备和补交队列。单次建连含等待欢迎消息最多 9 秒。候选全部失败后退避 1 至 6 秒，默认网络变化或眼镜唤醒可提前结束等待。补交仍按[原轮次](#34-重传与留存)处理。
+
+默认网络变化或唤醒时，先向现有连接发送应用层 `ping`，服务返回 `pong`。交互期间长时间没有下行消息也会触发检查。有效下行即可清除未应答计数。连续两次各等 8 秒仍无应答才重连，发送队列有积压时最多等四次。计时用手机运行时间，排除深睡。底层明确报告关闭或失败时直接进入重连。
+
+[前台服务](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/GlassesService.kt)仅在眼镜可用且有交互时申请[限时 CPU 唤醒锁](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/InteractionPower.kt)，不点亮屏幕。启动、收音、思考、播报每阶段上限依次为 15、150、30、150 秒。轮次或阶段变化时重新计算，倒计时刷新不续期。全屏网页仅对已启用的本机页面端口按实际入站流量续期，静默 30 秒到期。语音和网页分别结束，最后一项结束、摘下眼镜、眼镜断连或服务停止时释放。仅保持桥接或配对不占锁。
+
+### 镜片联网验证
+
+眼镜可能在网页加载前验证联网。[LensPortal](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/LensPortal.kt) 在已安装的「Jarvis」地址与眼镜应用列表匹配，且已认证的 `/ws/bridge` 收到 `bridge.welcome` 中的 `lensPortal=true` 后自动生效。手机进程重启或桥接重连时重新核对，无需手动开关，没有会话总时限。移除入口或 Mac 不支持该能力时，新的请求沿用手机直连。网页关闭不触发探测，不改变语音和相机状态。
+
+[DNS 匹配](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/PortalAnswers.kt) 只观察眼镜代理收到的 `portal.fb.com` 应答，按有效期限定目标 A 或 AAAA 地址、TCP 80 端口。手机不主动定时访问，其他目的地址和端口继续走原路径。Mac 连接失败、超时或不支持时保留手机原有直连。探测并发上限和单次超时不限制网页连接时长。
+
+双方用 `type=lens.portal`、`id` 和 `op` 关联一次操作。Mac 兼容旧校准客户端发出的 `lab.portal`。[Mac 处理器](../../server/jarvis/portal_probe.py)异步处理 `open`，对固定站点发出 HEAD，检查实际响应后返回 `ready`，失败返回 `end`。若眼镜另行请求根路径，手机只传 `get` 或 `head`，Mac 在同一连接上请求并以 `reply` 返回 Base64 编码的响应，原始响应不超过 64 KiB。不能指定其他路径、目的地或请求头。手机以 `close` 结束，桥接断开时释放该连接的所有探测。无新增 MCP、监听端口或网页内容转发。
 
 ### 3.1 二进制帧（Binary Frames）
 

@@ -9,10 +9,13 @@ import com.parallelarc.jarvis.core.connection.GlassesWifi
 import com.parallelarc.jarvis.core.media.BAND_2GHZ
 import com.parallelarc.jarvis.core.media.BW_20MHZ
 import com.parallelarc.jarvis.core.media.BW_UNSPECIFIED
+import com.parallelarc.jarvis.core.media.ImportProblem
+import com.parallelarc.jarvis.core.media.ImportWifi
 import com.parallelarc.jarvis.core.media.JoinResult
 import com.parallelarc.jarvis.core.media.LiveStream
-import com.parallelarc.jarvis.core.media.MediaImport
+import com.parallelarc.jarvis.core.media.MT_LEAVE_ACCESS_POINT
 import com.parallelarc.jarvis.core.media.PhoneGroup
+import com.parallelarc.jarvis.core.media.SVC_ATC
 import com.parallelarc.jarvis.core.media.Screencast
 import com.parallelarc.jarvis.core.media.ScreencastPhase
 import com.parallelarc.jarvis.core.media.WifiUnavailable
@@ -22,7 +25,6 @@ import com.parallelarc.jarvis.core.media.wifiIsOn
 import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.log.EventLog
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -35,122 +37,126 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
-/** svc41107 leases: the session moves to Wi-Fi (the phone's network, else a Wi-Fi Direct group) and back after [IDLE_MS] idle. */
+/** Owns the secondary transport used by both svc41107 leases and high-resolution imports. */
 @Singleton
 class WifiLink @Inject constructor(
     @ApplicationContext private val context: Context,
     private val connection: GlassesConnection,
     private val networks: GlassesWifi,
     private val live: Provider<LiveStream>,
-    private val media: Provider<MediaImport>,
     private val mirror: Provider<Screencast>,
     private val log: EventLog,
-) {
+) : ImportWifi {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> say("failed: $e") })
-    private val lock = Mutex()
-    private val leases = ConcurrentHashMap.newKeySet<String>()
+    private val users = WifiUsers(
+        connected = { connection.onAddedWifi && connection.state.value.link == LinkState.READY },
+        open = ::attach,
+        close = ::detach,
+    )
     private var group: PhoneGroup? = null
     private var idle: Job? = null
 
-    // Guarded by [lock]; a watcher acts only while its move is the latest.
+    // Guarded by [users]; a watcher acts only while its move is the latest.
     private var moves = 0
+    private var watcher: Job? = null
 
     /** Why the phone cannot give a Wi-Fi link now, or null when it can. */
     fun refusal(): String? = when {
         !wifiIsOn(context) -> "the phone's Wi-Fi is off"
         connection.state.value.link != LinkState.READY -> "the glasses are not connected"
         live.get().running.value -> "the Live view is using Wi-Fi"
-        media.get().importing.value -> "a media import is using Wi-Fi"
         // Mirror runs its own Wi-Fi Direct session, which a lease's move would end.
         mirror.get().state.value.phase.let { it == ScreencastPhase.STARTING || it == ScreencastPhase.LIVE } -> "the mirror is using Wi-Fi"
         else -> null
     }
 
-    /** A granted lease that needs Wi-Fi: the session moves there unless it is already. */
-    fun hold(id: String) {
-        leases += id
+    /** Lease messages arrive on DataX. No setup, teardown or waiting on that reader. */
+    @Synchronized fun hold(id: String) {
+        users.hold(id)
         idle?.cancel()
-        scope.launch { lock.withLock { if (!connection.onWifi && leases.isNotEmpty()) moveToWifi() } }
-    }
-
-    /** A lease ended: with none left, back to Bluetooth after [IDLE_MS]. */
-    fun release(id: String) {
-        if (!leases.remove(id) || leases.isNotEmpty()) return
-        idle?.cancel()
-        idle = scope.launch {
-            delay(IDLE_MS)
-            // hold() may cancel the wait, not a return under way.
-            lock.withLock { if (leases.isEmpty() && connection.onWifi) withContext(NonCancellable) { back("no lease needs Wi-Fi") } }
-        }
-    }
-
-    private suspend fun moveToWifi() {
-        val serial = connection.state.value.target?.serial ?: return
-        val joined = sameNetwork() ?: phoneGroup() ?: return say("staying on Bluetooth")
-        val target = GlassesTarget(GlassesLink.Wifi(checkNotNull(joined.address), joined.port), serial)
-        say("adding ${joined.address}:${joined.port} beside Bluetooth")
-        val added = connection.addWifi(target)
-        say(added.detail)
-        val gen = ++moves
-        if (added.ok) {
-            scope.launch { watchAdded(gen) }
-            return
-        }
-        say("moving the whole session to Wi-Fi instead")
-        connection.moveToWifi(target)
-        scope.launch { watch(gen) }
-    }
-
-    /** Forget the lease state when the session ends while Wi-Fi carries it: it opens again on Bluetooth by itself. */
-    private suspend fun watchAdded(gen: Int) {
-        connection.state.first { it.link != LinkState.READY || !connection.onAddedWifi }
-        lock.withLock {
-            if (gen != moves) return@withLock
-            say("the session left Wi-Fi")
-            group?.remove()
-            forget()
-        }
-    }
-
-    /** Back on Bluetooth if the session does not come up on Wi-Fi, or when it drops there. */
-    private suspend fun watch(gen: Int) {
-        val up = withTimeoutOrNull(UP_MS) { connection.state.first { it.target?.link is GlassesLink.Wifi && it.link == LinkState.READY } }
-        if (up == null) return lock.withLock { if (gen == moves && connection.onWifi) back("the session did not come up over Wi-Fi") }
-        say("the session runs over Wi-Fi")
-        connection.state.first { it.link != LinkState.READY || !connection.onWifi }
-        lock.withLock {
-            if (gen != moves) return@withLock
-            when {
-                connection.onWifi -> back("the Wi-Fi session dropped")
-                // The Live or a media import took the glasses for a Wi-Fi session of their own, and the group with it.
-                connection.paused -> forget()
-                // The session was opened again on Bluetooth some other way.
-                else -> {
-                    group?.remove()
-                    forget()
-                }
+        scope.launch {
+            try {
+                users.connectIfNeeded()
+            } catch (failure: WifiUnavailable) {
+                say("Keeping Bluetooth: ${failure.kind}")
             }
         }
     }
 
-    private fun forget() {
-        moves++
-        group = null
-        leases.clear()
+    @Synchronized fun release(id: String) {
+        if (!users.release(id)) return
+        idle?.cancel()
+        idle = scope.launch {
+            delay(IDLE_MS)
+            users.closeIfIdle()
+        }
     }
 
-    private suspend fun back(why: String) {
-        moves++
-        say("back to Bluetooth: $why")
-        leases.clear()
-        if (connection.onAddedWifi) say(connection.dropWifi().detail) else connection.backToBluetooth()
-        group?.remove()
-        group = null
+    override suspend fun transfer(receive: suspend () -> Boolean) = users.transfer(receive)
+
+    private suspend fun attach(forImport: Boolean) {
+        refusal()?.let { throw WifiUnavailable(it, ImportProblem.Kind.NO_WIFI_SESSION) }
+        val serial = connection.state.value.target?.serial ?: throw WifiUnavailable("no glasses connected")
+        // A watcher for a previous transport can still be waiting for the same lock.
+        watcher?.cancel()
+        val gen = ++moves
+        var attached = false
+        try {
+            group?.remove()
+            group = null
+            val joined = if (forImport) {
+                val direct = PhoneGroup(context, ::say)
+                group = direct
+                direct.create()
+                val result = joinGlasses(connection, direct.ssid, direct.passphrase, BW_20MHZ, IMPORT_JOIN_MS)
+                if (result?.ok != true) throw WifiUnavailable(
+                    "Wi-Fi Direct join failed (${result?.statusName ?: "no reply"})", ImportProblem.Kind.GLASSES_DID_NOT_JOIN,
+                )
+                result
+            } else {
+                sameNetwork() ?: phoneGroup() ?: throw WifiUnavailable("could not join Wi-Fi")
+            }
+            if (connection.state.value.target?.serial != serial) {
+                throw WifiUnavailable("glasses changed", ImportProblem.Kind.NO_WIFI_SESSION)
+            }
+            val target = GlassesTarget(GlassesLink.Wifi(checkNotNull(joined.address), joined.port), serial)
+            val added = connection.addWifi(target)
+            if (!added.ok) throw WifiUnavailable(added.detail, ImportProblem.Kind.NO_WIFI_SESSION)
+            attached = true
+            say("Wi-Fi attached alongside Bluetooth")
+            watcher = scope.launch {
+                connection.state.first { it.link != LinkState.READY || !connection.onAddedWifi }
+                users.lost({ moves == gen }) {
+                    group?.remove()
+                    group = null
+                }
+            }
+        } finally {
+            if (!attached) withContext(NonCancellable) {
+                group?.remove()
+                group = null
+            }
+        }
+    }
+
+    private suspend fun detach() {
+        watcher?.cancel()
+        watcher = null
+        ++moves
+        try {
+            if (connection.onAddedWifi) {
+                say(connection.dropWifi().detail)
+                if (group != null) {
+                    connection.submit { runCatching { it.sendOnService(SVC_ATC, MT_LEAVE_ACCESS_POINT, ByteArray(0)) } }
+                    delay(120)
+                }
+            }
+        } finally {
+            group?.remove()
+            group = null
+        }
     }
 
     /** The glasses joined to the network the phone is on, when they keep its passphrase. */
@@ -201,7 +207,7 @@ class WifiLink @Inject constructor(
 
     private companion object {
         const val IDLE_MS = 30_000L
-        const val UP_MS = 20_000L
+        const val IMPORT_JOIN_MS = 45_000L
         const val JOIN_MS = 30_000L
         const val RETRY_MS = 4_000L
         const val JOIN_TRIES = 3

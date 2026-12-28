@@ -6,19 +6,12 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.MediaStore
 import com.parallelarc.jarvis.core.connection.GlassesConnection
-import com.parallelarc.jarvis.core.connection.GlassesLink
-import com.parallelarc.jarvis.core.connection.GlassesTarget
-import com.parallelarc.jarvis.core.connection.SessionHostFactory
 import com.parallelarc.jarvis.core.connection.hasCamera
 import com.parallelarc.jarvis.core.connection.productId
 import com.parallelarc.jarvis.core.connection.subscribeOn
-import com.parallelarc.jarvis.core.identity.IdentityBundle
-import com.parallelarc.jarvis.core.identity.IdentityStore
 import com.parallelarc.jarvis.core.protocol.Wire
 import com.parallelarc.jarvis.core.session.DataXConnection
 import com.parallelarc.jarvis.core.session.LinkState
-import com.parallelarc.jarvis.core.session.LinkStateChanged
-import com.parallelarc.jarvis.core.session.ProtocolError
 import com.parallelarc.jarvis.core.session.ServiceData
 import java.io.File
 import java.time.ZonedDateTime
@@ -26,15 +19,12 @@ import java.time.format.DateTimeFormatter
 import java.util.Collections
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -54,7 +44,6 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 // svc7006 wearables_bug_reporter.
@@ -88,6 +77,11 @@ data class ImportProblem(val kind: Kind, val handles: Set<String> = emptySet()) 
     }
 }
 
+/** The owner of the added Wi-Fi transport also coordinates system link leases. */
+fun interface ImportWifi {
+    suspend fun transfer(receive: suspend () -> Boolean): Boolean
+}
+
 /**
  * Lists the captures on the glasses, fetches them over Wi-Fi Direct, and saves them to the gallery.
  * Bluetooth is only the fallback when Wi-Fi Direct fails.
@@ -97,8 +91,7 @@ class MediaImport(
     private val albums: Albums,
     private val connection: GlassesConnection,
     private val receiver: AirshipReceiver,
-    private val store: IdentityStore,
-    private val hosts: SessionHostFactory,
+    private val wifi: ImportWifi,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -238,18 +231,9 @@ class MediaImport(
     /** Every status line, for the event log. */
     val notes: SharedFlow<String> = _notes.asSharedFlow()
 
-    private val _wifiSession = MutableStateFlow<DataXConnection?>(null)
-
-    /** Fallback secondary Wi-Fi session when seamless `addWifi` could not switch in place. */
-    val wifiSession: StateFlow<DataXConnection?> = _wifiSession.asStateFlow()
-
     // The main files asked for over Wi-Fi and not saved yet: once none are left, Wi-Fi is let go at once.
     @Volatile
     private var awaited: Set<String> = emptySet()
-
-    // True from the join request until Bluetooth is back, so its drop does not abandon Wi-Fi files.
-    @Volatile
-    private var onWifi = false
 
     // The pair the capture list came from.
     private var listedFor: String? = null
@@ -285,7 +269,7 @@ class MediaImport(
                         deleteAsked.clear()
                         refresh()
                     }
-                    LinkState.LOST, LinkState.DISCONNECTED -> if (!onWifi) receiver.abandon()
+                    LinkState.LOST, LinkState.DISCONNECTED -> receiver.abandon()
                     else -> Unit
                 }
             }
@@ -411,6 +395,11 @@ class MediaImport(
                 }
             }
         } catch (unavailable: WifiUnavailable) {
+            if (unavailable.kind == ImportProblem.Kind.NO_WIFI_SESSION) {
+                say("Wi-Fi was not attached. Keep the Bluetooth session and retry the same capture.")
+                _problem.value = ImportProblem(unavailable.kind, handles)
+                return
+            }
             say("${unavailable.message}. Falling back to Bluetooth, which is slow")
             // Said only if Bluetooth does not bring them either: while it might, the import is still running.
             val why = ImportProblem(unavailable.kind, handles)
@@ -461,105 +450,27 @@ class MediaImport(
         running?.cancelAndJoin()
     }
 
-    /** True when everything asked for came. Uses svc10 SwitchTransportLink (addWifi) first so the companion session never drops! */
-    private suspend fun overWifi(captures: List<Capture>): Boolean {
-        val target = connection.state.value.target ?: throw WifiUnavailable("no glasses connected")
-        val bundle = store.load(target.serial) ?: throw WifiUnavailable("these glasses have no key on this phone")
-        fun queueAllOnWifi(link: DataXConnection) {
-            scope.launch {
+    /** Request assets only after the shared owner has attached Wi-Fi to the current Bluetooth session. */
+    private suspend fun overWifi(captures: List<Capture>): Boolean = wifi.transfer {
+        awaited = captures.flatMap { c -> c.wanted.map { it.id } }.toSet()
+        try {
+            val readyAt = now()
+            connection.submit { link ->
                 for (capture in captures) {
                     for (asset in capture.wanted) if (asset.delivered) requestAsset(link, capture.handle, asset.id)
                     requestCapture(link, capture.handle, LINK_WIFI)
                 }
             }
-        }
-
-        // Fast path 0: session is already riding an added Wi-Fi link (e.g. active lease) — zero setup, zero drop!
-        if (connection.onAddedWifi && connection.state.value.link == LinkState.READY) {
-            awaited = captures.flatMap { c -> c.wanted.map { it.id } }.toSet()
-            try {
-                val readyAt = now()
-                connection.submit { link ->
-                    for (capture in captures) {
-                        for (asset in capture.wanted) if (asset.delivered) requestAsset(link, capture.handle, asset.id)
-                        requestCapture(link, capture.handle, LINK_WIFI)
-                    }
-                }
-                return awaitOnCurrentSession(readyAt)
-            } finally {
-                awaited = emptySet()
-            }
-        }
-
-        val group = PhoneGroup(context, ::say)
-        var usedAddedWifi = false
-        var pausedBluetooth = false
-        try {
-            say("Starting Wi-Fi Direct")
-            awaited = captures.flatMap { c -> c.wanted.map { it.id } }.toSet()
-            group.create()
-            onWifi = true
-            say("Asking the glasses to join ${group.ssid}")
-            val result = joinGlasses(connection, group.ssid, group.passphrase, BW_20MHZ, timeoutMs = JOIN_TIMEOUT_MILLIS)
-                ?: throw WifiUnavailable("the glasses did not answer the Wi-Fi join", ImportProblem.Kind.GLASSES_DID_NOT_JOIN)
-            if (!result.ok) throw WifiUnavailable("the glasses could not join Wi-Fi Direct (${result.statusName})", ImportProblem.Kind.GLASSES_DID_NOT_JOIN)
-            val wifiTarget = GlassesTarget(GlassesLink.Wifi(checkNotNull(result.address), result.port), target.serial)
-            say("The glasses joined at ${result.address}:${result.port}; switching transport seamlessly")
-
-            // Primary path: svc10 SwitchTransportLink (`addWifi`) keeps the primary DataX session, svc15, and HUD alive
-            // so Meta Ray-Ban Display NEVER flashes "Open the Meta AI app to reconnect"!
-            val added = connection.addWifi(wifiTarget)
-            if (added.ok) {
-                usedAddedWifi = true
-                say("Switched session onto Wi-Fi (${added.detail})")
-                val readyAt = now()
-                connection.submit { link ->
-                    for (capture in captures) {
-                        for (asset in capture.wanted) if (asset.delivered) requestAsset(link, capture.handle, asset.id)
-                        requestCapture(link, capture.handle, LINK_WIFI)
-                    }
-                }
-                return awaitOnCurrentSession(readyAt)
-            }
-
-            // Fallback path only if SwitchTransportLink was rejected: queue over Bluetooth (if still up) and open secondary session
-            say("Seamless Wi-Fi switch unavailable (${added.detail}); falling back to secondary Wi-Fi session")
-            if (connection.state.value.link == LinkState.READY) {
-                connection.submit(::queueAllOnWifi)
-                delay(120)
-            }
-            pausedBluetooth = true
-            return receive(wifiTarget, bundle)
+            awaitOnCurrentSession(readyAt)
         } finally {
             awaited = emptySet()
-            withContext(NonCancellable) {
-                if (usedAddedWifi) {
-                    if (connection.onAddedWifi) {
-                        val dropped = connection.dropWifi()
-                        say("Switched session back to Bluetooth (${dropped.detail})")
-                    }
-                    connection.submit { runCatching { it.sendOnService(SVC_ATC, MT_LEAVE_ACCESS_POINT, ByteArray(0)) } }
-                    delay(120)
-                    onWifi = false
-                    group.remove()
-                } else {
-                    group.remove()
-                    if (onWifi) {
-                        onWifi = false
-                        if (pausedBluetooth) {
-                            receiver.abandon()
-                            connection.resume()
-                        }
-                    }
-                }
-            }
         }
     }
 
     /** Wait for Airship transfers on the existing seamless [connection] session without ever disconnecting Bluetooth. */
     private suspend fun awaitOnCurrentSession(readyAt: Long): Boolean {
         val expecting = awaited.isNotEmpty()
-        while (connection.state.value.link == LinkState.READY) {
+        while (connection.state.value.link == LinkState.READY && connection.onAddedWifi) {
             delay(200)
             val idle = receiver.transfers.value.isEmpty()
             if (idle && expecting && awaited.isEmpty()) break
@@ -570,57 +481,6 @@ class MediaImport(
         val ok = !expecting || awaited.isEmpty()
         say(if (ok) "Done over seamless Wi-Fi link" else "Seamless Wi-Fi transfer ended incomplete")
         return ok
-    }
-
-    /** One session over Wi-Fi, held until airship has been quiet for a while. True when everything asked for came. */
-    private suspend fun receive(target: GlassesTarget, bundle: IdentityBundle): Boolean = coroutineScope {
-        val host = hosts.create(target, bundle)
-        val ready = CompletableDeferred<Boolean>()
-        var lost = false
-        // Connect first and let go of Bluetooth after: the window to connect is short.
-        host.start(this)
-        val watcher = launch {
-            host.events.collect { event ->
-                when (event) {
-                    is LinkStateChanged -> when (event.state) {
-                        LinkState.READY -> ready.complete(true)
-                        LinkState.LOST, LinkState.DISCONNECTED -> if (ready.isCompleted) lost = true
-                        else -> Unit
-                    }
-                    is ProtocolError -> _notes.tryEmit("Wi-Fi: ${event.detail}")
-                    else -> Unit
-                }
-            }
-        }
-        try {
-            connection.pause("Paused while media comes over Wi-Fi")
-            receiver.abandon()
-            if (withTimeoutOrNull(SESSION_TIMEOUT_MILLIS) { ready.await() } != true) {
-                throw WifiUnavailable("the glasses did not open a session over Wi-Fi", ImportProblem.Kind.NO_WIFI_SESSION)
-            }
-            host.submit {
-                subscribeOn(it, null)
-                _wifiSession.value = it
-            }
-            say("Connected over Wi-Fi")
-            val readyAt = now()
-            val expecting = awaited.isNotEmpty()
-            while (!lost) {
-                delay(250)
-                val idle = receiver.transfers.value.isEmpty()
-                // Done once every named file is saved or the glasses report an empty queue.
-                if (idle && expecting && awaited.isEmpty()) break
-                if (idle && !expecting && receiver.queueEmptyAt > readyAt) break
-                val quiet = now() - maxOf(receiver.lastActivity, readyAt)
-                if (quiet > IDLE_MILLIS || now() - readyAt > MAX_MILLIS) break
-            }
-            say(if (lost) "The Wi-Fi link dropped" else "Done over Wi-Fi")
-            !expecting || awaited.isEmpty()
-        } finally {
-            _wifiSession.value = null
-            host.stop()
-            watcher.cancel()
-        }
     }
 
     /**
@@ -840,12 +700,10 @@ class MediaImport(
     }
 
     private companion object {
-        const val JOIN_TIMEOUT_MILLIS = 45_000L
         const val BLUETOOTH_DELIVERY_MILLIS = 9 * 60_000L
         const val STUCK_MILLIS = 90_000L
         const val STUCK_JOIN_MILLIS = 15_000L
         const val PREVIEW_MAX_BYTES = 500_000L
-        const val SESSION_TIMEOUT_MILLIS = 45_000L
         const val IDLE_MILLIS = 12_000L
         const val MAX_MILLIS = 30 * 60_000L
         const val BLUETOOTH_BACK_MILLIS = 60_000L

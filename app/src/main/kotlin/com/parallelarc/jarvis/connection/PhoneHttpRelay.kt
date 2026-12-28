@@ -6,6 +6,10 @@ import com.parallelarc.jarvis.core.session.DataXMessage
 import com.parallelarc.jarvis.jarvis.LENS_BASE
 import com.parallelarc.jarvis.jarvis.LensImage
 import com.parallelarc.jarvis.log.EventLog
+import dagger.Module
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.Multibinds
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -18,6 +22,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
+interface LocalProbePage {
+    fun get(url: String): ByteArray?
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+interface LocalProbeBindings {
+    @Multibinds fun providers(): Set<LocalProbePage>
+}
+
 /**
  * svc41111, internet_proxy_remote, HTTP relay: the Display sends an HttpRequest (type 8) on a channel of its own, then a
  * streamed request's body in pieces (9) and its end (10). The phone answers on that channel with an HttpResponse
@@ -28,6 +42,7 @@ import kotlinx.coroutines.launch
 class PhoneHttpRelay @Inject constructor(
     private val requests: RequestLog,
     private val lens: LensImage,
+    private val pages: Set<@JvmSuppressWildcards LocalProbePage>,
     private val log: EventLog,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, e -> log.add("Internet: a request failed: $e") })
@@ -66,25 +81,26 @@ class PhoneHttpRelay @Inject constructor(
         val reply = DataXConnection.mirror(channel)
         var conn: HttpURLConnection? = null
         try {
-            if (request.url.startsWith(LENS_BASE)) {
-                val photo = lens.lookup(request.url)
-                if (photo == null || request.method != "GET") {
+            val page = if (request.method == "GET") pages.firstNotNullOfOrNull { it.get(request.url) } else null
+            if (page != null || request.url.startsWith(LENS_BASE)) {
+                val photo = if (page == null) lens.lookup(request.url) else null
+                if ((photo == null && page == null) || request.method != "GET") {
                     requests.finish(id, "image unavailable", failed = true)
                     return failed(channel, mux)
                 }
-                val bytes = photo.bytes
+                val bytes = page ?: checkNotNull(photo).bytes
                 fun header(name: String, value: String) = Wire.fieldBytes(3, Wire.fieldString(1, name) + Wire.fieldString(2, value))
                 val out = Wire.fieldVarint(1, 200) + Wire.fieldString(2, "OK") +
-                    header("Content-Type", photo.type) + header("Content-Length", bytes.size.toString()) +
+                    header("Content-Type", photo?.type ?: "text/html; charset=UTF-8") + header("Content-Length", bytes.size.toString()) +
                     header("Cache-Control", "no-store")
                 mux.send(reply, out, messageType = MT_RESPONSE)
                 for (i in bytes.indices step CHUNK) {
-                    check(lens.current === photo) { "image expired" }
+                    check(photo == null || lens.current === photo) { "image expired" }
                     mux.send(reply, bytes.copyOfRange(i, minOf(i + CHUNK, bytes.size)), messageType = MT_BODY)
                 }
                 mux.send(reply, Wire.fieldVarint(4, END_OK), messageType = MT_END)
-                photo.transferred.complete(Unit)
-                requests.finish(id, "local image", failed = false, bytes = bytes.size.toLong())
+                photo?.transferred?.complete(Unit)
+                requests.finish(id, if (page == null) "local image" else "lab page", failed = false, bytes = bytes.size.toLong())
                 return
             }
             val url = URL(request.url)

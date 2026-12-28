@@ -18,6 +18,7 @@ ensure_ready() {
 }
 
 setup_usb_reverse() {
+  if [[ "${JARVIS_SKIP_USB_REVERSE:-0}" == 1 ]]; then return; fi
   if command -v adb >/dev/null 2>&1 && adb -d get-state >/dev/null 2>&1; then
     adb -d reverse "tcp:${PORT}" "tcp:${PORT}" >/dev/null 2>&1 || true
   fi
