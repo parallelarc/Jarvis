@@ -1,0 +1,97 @@
+/* 镜片内按原始像素排版。所有触发入口都使用同一个坐标系。 */
+#lens {--cyan:#43e3fb;--sub:#a6b6c7;color:#f6f8ff;font-family:var(--ui);font-size:28px;line-height:1.35}
+#surface,#ticker {position:absolute;inset:0}
+#ticker {pointer-events:none}
+.screen {width:600px;height:600px;position:relative;background:#020509;animation:arrive .2s ease-out}
+@keyframes arrive {from {opacity:.45}to{opacity:1}}
+.screen.home,.screen.wait {background:radial-gradient(ellipse at 50% 42%,#041424,#01060c 47%,#010306 73%)}
+.lens-head,.lens-foot,.lens-id,.status-line,.right-info,.choice,.history-item,.pager,.echo {display:flex;align-items:center}
+.lens-head,.lens-foot {position:absolute;left:40px;right:40px;justify-content:space-between;letter-spacing:.25px;line-height:32px}
+.lens-head {top:34px;color:var(--sub);font-size:22px;z-index:2}
+.lens-id {gap:12px;font-weight:570;color:#e0edf6;letter-spacing:.1px}
+.lens-id svg {color:var(--cyan)}
+.right-info {font-size:21px;gap:12px;font-variant-numeric:tabular-nums;color:#a4b3c3}
+.orb {position:absolute;left:0;top:46px;width:600px;height:400px;pointer-events:none}
+.invite {position:absolute;top:410px;left:34px;right:34px;text-align:center}
+.invite h2 {font-size:36px;font-weight:570;letter-spacing:1px;color:#f3f8ff}
+.invite p {margin-top:17px;font-size:23px;color:#99abbd;letter-spacing:.3px}
+.invite p b {font-weight:490;color:#c4d8e6}
+.home {cursor:pointer}
+.wait .orb {transform:translateY(-33px) scale(.7)}
+.wait .invite {top:358px}
+.wait h2 {font-size:31px;color:var(--cyan);font-weight:500}
+.wait p {max-width:483px;margin:23px auto 0;font-size:29px;line-height:1.55;color:#f2f8fd}
+.wait .pulse::after {content:"";display:inline-block;width:3px;height:27px;margin-left:4px;background:var(--cyan);vertical-align:-4px;animation:blink .7s infinite}
+@keyframes blink {50%{opacity:.15}}
+.copy {position:absolute;left:44px;right:44px;top:103px}
+.copy h2 {font-size:36px;font-weight:630;line-height:1.3;letter-spacing:.3px;display:flex;gap:14px;align-items:center}
+.copy h2 svg {color:#57eabc}
+.lines {margin-top:26px;line-height:49px;font-size:29px;letter-spacing:.5px;color:#e1e8f2}
+.lines div {height:49px;white-space:nowrap}
+.lines .now {color:#fff}
+.lines .future {color:#9eafbf}
+.lines .revealing {animation:reveal .42s ease-out both}
+@keyframes reveal {from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 0 0 0)}}
+.lens-foot {position:absolute;bottom:34px;height:34px;color:var(--sub);font-size:21px}
+.status-line {gap:11px}
+.status-line.live {color:var(--cyan)}
+.echo {gap:4px;height:25px;width:28px}
+.echo i {border-radius:4px;background:currentColor;width:4px;height:11px;animation:voice .75s ease-in-out infinite alternate}
+.echo i:nth-child(2) {animation-delay:-.4s;height:22px}
+.echo i:nth-child(3) {animation-delay:-.15s;height:17px}
+.echo i:nth-child(4) {animation-delay:-.6s;height:14px}
+@keyframes voice {0% {transform:scaleY(.4)}100% { transform:scaleY(1.18)}}
+.pager {gap:8px}
+.pager i {height:6px;border-radius:9px;width:12px;background:#354252}
+.pager i.active {width:28px;background:var(--cyan)}
+.timeline {position:absolute;bottom:16px;left:40px;right:40px;height:3px;border-radius:3px;background:#829aac33;overflow:hidden}
+.timeline div {height:100%;background:var(--cyan);transform-origin:left}
+.screen.poster {background:#020509;cursor:zoom-in}
+.poster.clean {cursor:zoom-out}
+.poster canvas {display:block}
+.poster:not(.clean)::before,.poster:not(.clean)::after {content:"";position:absolute;inset:0 0 auto 0;height:130px;background:linear-gradient(#01040ba6,transparent);pointer-events:none}
+.poster:not(.clean)::after {inset:auto 0 0 0;background:linear-gradient(transparent,#01040be6)}
+.poster .lens-id,.poster .right-info {color:white}
+.poster .lens-id svg {color:white}
+.caption {font-size:29px;color:white;font-weight:590}
+.readout {display:flex;align-items:baseline;gap:22px;margin-top:16px;color:#60e2ba;font-size:24px}
+.readout strong {font-size:48px;font-weight:580;color:white;font-variant-numeric:tabular-nums;letter-spacing:-1px}
+.graph {display:block;margin-top:15px;font:19px var(--ui);color:#94aab8}
+table {width:100%;font-size:24px;font-variant-numeric:tabular-nums;margin-top:14px;border-collapse:collapse}
+th,td {padding:0;height:41px;text-align:right;font-weight:450}
+th {color:var(--sub);font-size:21px}
+td {border-top:1px solid var(--hair)}
+th:first-child,td:first-child {text-align:left}
+td.down {color:#63ddbd}
+td.up {color:#ffc284}
+.code {font:23px/45px var(--mono);margin:25px 0 19px;border-block:1px solid #ffffff22;padding:14px 0;color:#d5e7f2}
+.code div {display:flex;min-height:45px}
+.code span {display:inline-block;width:2.4ch;color:#8a9dae}
+.code em {font-style:normal;white-space:pre}
+.code b,.code strong {font-weight:500;color:#bbabff}
+.code strong {color:#8fdafc}
+.code mark {background:#ff867626;color:#ff9d89;border-bottom:2px solid #f29386}
+.code.fixed mark {color:#78ead1;background:#5ce8c01a;border-color:#53ceb0}
+.explain {font-size:26px;line-height:1.62;color:#dae6f0}
+.target {margin-top:12px;font-size:25px;color:var(--sub)}
+.choices {margin-top:30px;display:grid;gap:13px}
+.choice,.history-item {justify-content:flex-start;padding:0 24px;height:74px;gap:22px;width:100%;border-radius:17px;
+  border:2px solid #27313c;background:#0b1119;color:#e9f2fa;font-size:28px;white-space:nowrap}
+.choice .ordinal {color:#7c91a7;font-size:24px}
+.choice:disabled {opacity:.85}
+.choice:not(:disabled):hover,.history-item:hover {background:#112431}
+.choice.selected,.history-item.selected {border-color:var(--cyan);color:#70ebff;background:#08232f}
+.choice.selected .ordinal {color:var(--cyan)}
+.choice svg {margin-left:auto}
+.history .copy {top:100px}
+.history-item {font-size:25px;height:69px;gap:16px;padding:0 18px}
+.history-item span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.history-item small {margin-left:auto;font-size:18px;font-variant-numeric:tabular-nums;color:var(--sub)}
+.history-list {display:grid;gap:13px}
+.history-empty {position:absolute;top:212px;left:0;right:0;display:flex;align-items:center;flex-direction:column;gap:22px}
+.history-empty svg {color:var(--sub)}
+.history-empty p {font-size:23px;color:var(--sub)}
+.history-empty h2 {font-size:31px}
+.receipt .copy {top:183px}
+.receipt .copy h2 {color:#82ead1}
+.receipt .lines {margin-top:32px}

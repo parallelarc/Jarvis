@@ -1,0 +1,230 @@
+package com.parallelarc.jarvis.connection
+
+import com.parallelarc.jarvis.jarvis.LensFrame
+import com.parallelarc.jarvis.jarvis.LiveLens
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCallPipeline
+import io.ktor.server.application.call
+import io.ktor.server.application.install
+import io.ktor.server.cio.CIO
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.response.header
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.get
+import io.ktor.server.routing.route
+import io.ktor.server.routing.routing
+import io.ktor.server.websocket.WebSockets
+import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.Frame
+import io.ktor.websocket.readText
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+
+/** No LAN listener. Only TCP streams supplied by the paired Display can reach the loopback HTTP engine. */
+internal class LensServer(
+    private val tls: SSLContext,
+    private val path: String,
+    private val page: String,
+    private val lens: LiveLens,
+    private val measurement: LensCheck? = null,
+) {
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val slots = Semaphore(6)
+    private val allowed = ConcurrentHashMap.newKeySet<Int>()
+    private val sockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val requests = AtomicInteger()
+    private val opens = AtomicInteger()
+    private val connections = AtomicInteger()
+    private val steps = AtomicInteger()
+    @Volatile private var seen = "-"
+    @Volatile private var failure = "-"
+    private val loopback = InetAddress.getByName("127.0.0.1")
+    private val http = embeddedServer(CIO, host = loopback.hostAddress!!, port = 0) {
+        install(WebSockets) { maxFrameSize = 1024 }
+        routing {
+            route(path) {
+                intercept(ApplicationCallPipeline.Plugins) {
+                    val r = call.request
+                    if (r.local.remotePort !in allowed || r.headers[HttpHeaders.Host] != HOST ||
+                        r.headers[HttpHeaders.Origin]?.let { it != ORIGIN } == true || !lens.enabled
+                    ) {
+                        call.respond(HttpStatusCode.Forbidden)
+                        finish()
+                    }
+                }
+                get {
+                    requests.incrementAndGet()
+                    call.response.header("Cache-Control", "no-store")
+                    call.response.header("Referrer-Policy", "no-referrer")
+                    call.response.header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src wss://$HOST; frame-ancestors 'none'")
+                    call.respondText(page, ContentType.Text.Html)
+                }
+                webSocket("view") {
+                    if (call.request.headers[HttpHeaders.Origin] != ORIGIN) return@webSocket
+                    val owner = Any()
+                    var runId = 0
+                    try {
+                        if (withTimeoutOrNull(5_000) { (incoming.receiveCatching().getOrNull() as? Frame.Text)?.readText() } != "ready") return@webSocket
+                        lens.attach(owner)
+                        opens.incrementAndGet()
+                        runId = measurement?.start() ?: 0
+                        val writer = launch {
+                            lens.frames.collectLatest { f ->
+                                if (!lens.isOwner(owner)) return@collectLatest
+                                outgoing.send(Frame.Text(f.json()))
+                            }
+                        }
+                        try {
+                            while (lens.enabled) {
+                                val frame = withTimeoutOrNull(6_000) { incoming.receiveCatching().getOrNull() } as? Frame.Text ?: break
+                                val input = frame.readText()
+                                if (input == "hide") {
+                                    lens.detach(owner, hidden = true)
+                                    break
+                                }
+                                if (input == "ping" || input.startsWith("ping:")) {
+                                    if (!lens.heartbeat(owner)) break
+                                    val received = input.substringAfter(':', "").toIntOrNull()
+                                    val sequence = if (runId != 0 && received != null) measurement?.ping(runId, received) ?: 0 else 0
+                                    outgoing.send(Frame.Text(if (sequence > 0) "pong:$sequence" else "pong"))
+                                    continue
+                                }
+                                val revision = input.substringAfter(':', "").toLongOrNull() ?: break
+                                when (val op = input.substringBefore(':')) {
+                                    "draw" -> if (lens.acknowledge(owner, revision)) {
+                                        val f = lens.frames.value
+                                        if (f.revision == revision) {
+                                            val pageNo = if (f.count > 0) "-${f.index + 1}/${f.count}" else ""
+                                            seen = "${f.mode}$pageNo-$revision"
+                                        }
+                                    }
+                                    "next", "prev" -> if (lens.step(owner, revision, op)) steps.incrementAndGet()
+                                    else -> break
+                                }
+                            }
+                        } finally {
+                            writer.cancel()
+                        }
+                    } finally {
+                        measurement?.stop(runId)
+                        lens.detach(owner)
+                    }
+                }
+            }
+        }
+    }.start(wait = false)
+    private val port = runBlocking { http.engine.resolvedConnectors().single().port }
+
+    fun status() = "tcp=$connections loads=$requests opens=$opens live=${lens.active()} seen=$seen steps=$steps fault=$failure"
+
+    /** Make a new connected pair and immediately close its ephemeral acceptor, before handing off TCP. */
+    fun connect(): Socket {
+        check(slots.tryAcquire())
+        connections.incrementAndGet()
+        try {
+            ServerSocket(0, 1, loopback).use { listener ->
+                val client = Socket(loopback, listener.localPort)
+                try {
+                    client.tcpNoDelay = true
+                    val peer = listener.accept()
+                    if (peer.port != client.localPort) {
+                        peer.close()
+                        error("Unexpected peer")
+                    }
+                    sockets.add(peer)
+                    scope.launch {
+                        try {
+                            peer.use { serve(it) }
+                        } catch (_: java.net.SocketTimeoutException) {
+                            // The browser can leave its HTML connection idle after upgrading a second socket.
+                        } catch (_: java.net.SocketException) {
+                            // Normal when the paired tunnel closes during a read.
+                        } catch (e: Exception) {
+                            failure = e.javaClass.simpleName
+                        } finally {
+                            sockets.remove(peer)
+                            slots.release()
+                        }
+                    }
+                    return client
+                } catch (e: Exception) {
+                    client.close()
+                    throw e
+                }
+            }
+        } catch (e: Exception) {
+            slots.release()
+            throw e
+        }
+    }
+
+    private suspend fun serve(peer: Socket) {
+        val ssl = tls.socketFactory.createSocket(peer, "localhost", peer.port, true) as SSLSocket
+        ssl.use {
+            ssl.useClientMode = false
+            ssl.tcpNoDelay = true
+            ssl.soTimeout = 10_000
+            ssl.startHandshake()
+            failure = "-"
+            Socket(loopback, port).use { backend ->
+                backend.tcpNoDelay = true
+                val source = backend.localPort
+                allowed.add(source)
+                try {
+                    coroutineScope {
+                        launch {
+                            try {
+                                backend.getInputStream().copyTo(ssl.outputStream)
+                            } finally {
+                                peer.close()
+                            }
+                        }
+                        try {
+                            ssl.inputStream.copyTo(backend.getOutputStream())
+                        } finally {
+                            backend.close()
+                        }
+                    }
+                } finally {
+                    allowed.remove(source)
+                }
+            }
+        }
+    }
+
+    fun close() {
+        sockets.forEach { runCatching { it.close() } }
+        scope.cancel()
+        http.stop(0, 1000)
+    }
+
+    companion object {
+        const val PORT = 38449
+        // A virtual destination within PhoneInternet, never bound on the device or dialled over Wi-Fi.
+        const val HOST = "10-209-31-69.lanip.dev:$PORT"
+        const val ORIGIN = "https://$HOST"
+        fun matches(address: ByteArray, port: Int) = port == PORT && address.contentEquals(byteArrayOf(10, -47, 31, 69))
+    }
+}
+
+private fun LensFrame.json() = JSONObject().put("revision", revision).put("mode", mode).put("text", text)
+    .put("index", index).put("count", count).put("picture", picture).toString()
