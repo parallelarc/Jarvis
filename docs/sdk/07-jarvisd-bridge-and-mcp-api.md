@@ -31,7 +31,10 @@
 
 [配对](../../server/xiaoai/README.md)后，`jarvisd` 按配置启动 [Node.js 子进程](../../server/xiaoai/gateway.mjs)。音箱以独立凭据向配对的 Mac 地址发起 HTTPS `POST /utterance`，使用 `Authorization: Bearer`。只信任配对文件内的证书。音箱不持有手机桥接令牌。网关与主服务用进程管道交换逐行 JSON，不开放通用文字对话、工具调用或远程命令接口。
 
-- [设备端](../../server/xiaoai/device/main.go)只提交命中呼叫词的 `SpeechRecognizer.RecognizeResult` 最终文本。请求带 `id` 和 `text`。存在事件标识时由它派生请求标识，否则本次生成。网关核对前缀后只提交本次问题。进程内保留最近 512 个已接收标识，重复请求返回 409。单个请求未结束时其他请求返回 429。
+- 新配对两端明确写入 `mode: "direct"`，不要求额外呼叫词。旧配对只有非空 `prefix`，设备和网关仍按前缀筛选，网关去掉前缀后转交。缺失或冲突的配置无法开启直连。
+- [设备分流](../../server/xiaoai/device/route.go)只考虑 `SpeechRecognizer.RecognizeResult` 最终文字，去掉可能携带的「小爱同学」。直连模式先在本地保留常见家控、场景及无法明确归类的短指令。候选问题暂存 600 毫秒，每次先读完当批事件再提交。按 `header.dialog_id` 关联同轮设备动作，任一侧缺少标识时只在短窗口内保守让行。收到新的最终指令或同轮原生动作时，撤回待发问题、停止本地接收与播报。已发送的任务无法据此撤回。
+- [小爱协议的智能家居示例](https://developers.xiaoai.mi.com/documents/Home?type=%2Fapi%2Fdoc%2Frender_markdown%2FVoiceserviceAccess%2FDevice%2Fdevelop%2FProtocolDocument%2FEndpoint)中，无屏设备可能只收到 `Template.Toast` 与 `SpeechSynthesizer.Speak`。这两类消息不能单独证明家控归属。设备动作的可见性和到达时间需逐机核对，文本规则可能误判，程序不拦截小爱系统播报。
+- 请求带 `id` 和 `text`，标识优先由事件标识派生，缺失时用对话标识与文字派生，两者都缺失时随机生成。网关在进程内保留最近 512 个已接收标识，重复请求返回 409。单个请求未结束时其他请求返回 429。
 - [主服务](../../server/jarvis/xiaoai_gateway.py)通过原有 `CodexHub.ask_master` 发送带音箱上下文的文字，复用同一主对话与轮次锁。眼镜交互或主对话忙时返回 `busy`。音箱输入不追加到眼镜语音轮次，不自动授予权限，不使用眼镜输出队列。历史中移除本次设备提示，保留识别原文与回答。
 - 响应为逐行 JSON，`say` 是本句朗读文字，`done` 表示回答流正常结束，`error` 指示忙碌或结果未知。保留没有句末标点的尾句，代码块只读提示。Web 请求断开后已发出的电脑任务可能继续执行。网关不自动重发或把迟到回复转给另一轮。播放器实际发声、与系统回复是否重叠仍需真机核对。
 
