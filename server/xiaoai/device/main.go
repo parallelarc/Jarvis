@@ -69,10 +69,9 @@ func newSpeaker(c pairing) (*speaker, error) {
 }
 
 func play(ctx context.Context, text string) error {
-	// No shell evaluation, dynamic commands or remote choice of executable.
 	child, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	return exec.CommandContext(child, tts, text).Run()
+	return playNative(child, tts, text)
 }
 
 func (s *speaker) ask(ctx context.Context, input utterance) error {
