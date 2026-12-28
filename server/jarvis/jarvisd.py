@@ -34,6 +34,7 @@ from codex_hub import APP_SUPPORT, VOICE_DIRECT_NOTE, VOICE_TURN_LABEL, CodexHub
 from voice_archive import VoiceArchive, voice_context
 from asset_transfer import AssetReceiver
 from portal_probe import PortalProbe
+from xiaoai_gateway import speaker_gateway
 from voice_questions import QUESTION_HINT, PendingRecording
 from speech_engine import (
     SpeechEngine,
@@ -3359,7 +3360,8 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             await state.codex.ensure_master_thread()
             print("[jarvisd] Connected to Codex master thread", flush=True)
         try:
-            yield
+            async with speaker_gateway(state, APP_SUPPORT / "xiaoai" if hub is None else None):
+                yield
         finally:
             if getattr(state.speech, "neural", None) is not None:
                 with contextlib.suppress(Exception):
