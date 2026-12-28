@@ -79,7 +79,6 @@
     const paged = reading && count > 1;
     show('track',paged);
     node('surface').className = 'screen' + (orb ? mode === 'home' ? ' home' : ' wait' : '');
-    if (reading) node('surface').classList.add('document');
     if (paged) node('surface').classList.add('paged');
     label('title',mode === 'ask' ? 'Codex 提问' : orb || mode === 'notice' ? 'Jarvis' : 'Codex');
     label('detail',paged ? (index + 1) + ' / ' + count : clock());

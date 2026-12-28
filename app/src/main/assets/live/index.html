@@ -11,22 +11,27 @@
 * {box-sizing:border-box}
 html,body {margin:0;width:100%;height:100%;overflow:hidden;background:black;color:#f1f6fc;font-family:var(--ui)}
 h2,p {margin:0}
-#lens {position:absolute;top:50%;left:50%;width:600px;height:600px;overflow:hidden;transform-origin:center;user-select:none;touch-action:none}
 /*LENS_CSS*/
-#lens .screen {animation:none}
-#lens .lens-head,#lens .lens-foot,#lens .timeline,#lens .copy,#lens .invite {left:76px;right:76px}
-#lens .invite p {color:#bac9d8;overflow-wrap:anywhere}
-#lens .copy {top:89px;bottom:89px;display:flex;align-items:center}
-/* Fit the entire reading view in the calibrated band, including playback and page controls. */
-#lens .document .lens-head,#lens .document .lens-foot {justify-content:center;gap:24px}
-#lens .document .lens-head {top:148px}
+/* One centered content area on the 600px reference canvas, including images and connection hints. */
+#lens {position:absolute;top:50%;left:50%;width:448px;height:304px;overflow:hidden;transform-origin:center;user-select:none;touch-action:none}
+#lens .screen {animation:none;width:100%;height:100%;background:transparent}
+#lens .lens-head,#lens .lens-foot,#lens .timeline,#lens .copy {left:0;right:0}
+#lens .lens-head,#lens .lens-foot {justify-content:center;gap:24px}
+#lens .lens-head {top:0}
+#lens .right-info {color:#d2dfec;font-size:23px}
 #lens .paged .right-info {font-size:28px;font-weight:600;color:var(--cyan)}
-#lens .document .copy {top:184px;bottom:188px}
-#lens .document .lens-foot {bottom:152px;height:32px;font-size:24px;color:#e0edf6}
-#lens .document .timeline {bottom:147px}
+#orbPane {position:absolute;inset:36px 0 0;display:flex;flex-direction:column;align-items:center}
+#lens .orb {position:static;transform:none;flex:1 1 0;min-height:0;width:100%;object-fit:contain}
+#lens .invite {position:static;width:100%;padding-bottom:4px}
+#lens .invite h2 {font-size:32px;line-height:1.25}
+#lens .invite p {margin:6px auto 0;font-size:24px;line-height:1.35;color:#d2dfec;overflow-wrap:anywhere}
+#lens .invite p:empty {display:none}
+#lens .copy {top:36px;bottom:40px;display:flex;align-items:center}
+#lens .lens-foot {bottom:4px;height:32px;font-size:24px;color:#e0edf6}
+#lens .timeline {bottom:0}
 #lens .lines {width:100%;min-width:0;margin:0;white-space:pre;overflow-wrap:anywhere;font-size:28px;line-height:1.55;letter-spacing:.25px;tab-size:2}
 #lens .photo {display:block;width:100%;height:100%;object-fit:contain;background:#000}
-#signal {position:absolute;left:0;right:0;bottom:10px;text-align:center;color:#ffc179;font-size:19px}
+#signal {position:absolute;inset:0 0 auto;z-index:3;text-align:center;color:#ffc179;background:#020509;font-size:24px;line-height:32px}
 [hidden] {display:none!important}
 </style>
 </head>

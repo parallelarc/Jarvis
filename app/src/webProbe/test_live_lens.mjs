@@ -30,9 +30,23 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
       };
     });
     await page.goto('https://lens.invalid/test/');
+    const render = async frame => {
+      await page.evaluate(f => clients.at(-1).frame(f), frame);
+      await page.waitForFunction(r => clients.at(-1).sent.includes('draw:' + r), frame.revision, {timeout:2000});
+      const outside = await page.evaluate(() => {
+        const scale = Math.min(innerWidth,innerHeight)/600;
+        const dx = 224*scale + 0.5, dy = 152*scale + 0.5;
+        const selectors = ['#lens','.lens-id','#detail','.orb','#phase','#caption','#body','#foot','#pager','#track','#picture','#signal'];
+        return selectors.filter(selector => {
+          const r = document.querySelector(selector).getBoundingClientRect();
+          return r.width && (r.left < innerWidth/2-dx || r.right > innerWidth/2+dx ||
+            r.top < innerHeight/2-dy || r.bottom > innerHeight/2+dy);
+        });
+      });
+      assert.deepEqual(outside,[],frame.mode);
+    };
     const draw = async (text, revision, {mode='speak', index=0, count=2} = {}) => {
-      await page.evaluate(f => clients.at(-1).frame(f), {text, revision, mode, index, count});
-      await page.waitForFunction(r => clients.at(-1).sent.includes('draw:' + r), revision, {timeout:2000});
+      await render({text, revision, mode, index, count});
       const metrics = await page.evaluate(() => {
         const el = document.getElementById('body');
         const range = document.createRange();
@@ -58,6 +72,20 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
     let revision = 0;
     for (const width of [600, 480]) {
       await page.setViewportSize({width,height:600});
+      for (const [mode,text] of [['home',''],['start',''],['listen','00:05'],['think','Codex 正在重试 · 123 秒']]) {
+        await render({mode,text,revision:++revision,count:0,index:0});
+        const stack = await page.evaluate(() => {
+          const [head,orb,phase,caption] = ['.lens-head','.orb','#phase','#caption'].map(s => document.querySelector(s).getBoundingClientRect());
+          return head.height > 0 && head.bottom <= orb.top && orb.height > 0 &&
+            orb.bottom <= phase.top + .5 && phase.height > 0 && (!caption.height || phase.bottom <= caption.top);
+        });
+        assert.ok(stack,mode);
+        assert.match(await page.locator('#detail').innerText(),/^\d{2}:\d{2}$/);
+      }
+      const picture = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600"><circle r="90"/></svg>');
+      await render({mode:'image',picture,revision:++revision});
+      assert.equal(await page.locator('#picture').evaluate(el => getComputedStyle(el).objectFit),'contain');
+      await render({mode:'notice',text:'设备已连接',revision:++revision});
       for (const n of [1,2,6,7]) {
         const text = Array(n).fill('左' + '中'.repeat(13) + '右').join('\n');
         const metrics = await draw(text, ++revision);
