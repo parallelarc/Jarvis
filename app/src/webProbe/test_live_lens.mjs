@@ -63,7 +63,7 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
     const render = async frame => {
       await page.evaluate(f => clients.at(-1).frame(f), frame);
       await page.waitForFunction(r => clients.at(-1).sent.includes('draw:' + r), frame.revision, {timeout:2000});
-      if (frame.mode === 'image') {
+      if (frame.mode === 'calibrate' || frame.mode === 'image') {
         const box = await page.locator('#picture').boundingBox();
         assert.equal(box.width, Math.min(page.viewportSize().width,page.viewportSize().height));
         assert.equal(box.height, box.width);
@@ -120,9 +120,16 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
         assert.match(await page.locator('#detail').innerText(),/^\d{2}:\d{2}$/);
       }
       const picture = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600"><circle r="90"/></svg>');
+      await render({mode:'calibrate',picture,revision:++revision});
       await render({mode:'image',picture,revision:++revision});
       assert.equal(await page.locator('#picture').evaluate(el => getComputedStyle(el).objectFit),'contain');
+      await render({mode:'calibrate',picture,revision:++revision});
+      await render({mode:'guide-home',text:'',revision:++revision});
+      assert.equal(await page.locator('#lens.guide .orb').isVisible(),true);
+      await render({mode:'guide-read',text:Array(7).fill('字'.repeat(15)).join('\n'),revision:++revision});
+      assert.equal(await page.locator('#lens.guide #foot').isVisible(),true);
       await render({mode:'notice',text:'设备已连接',revision:++revision});
+      assert.equal(await page.locator('#lens.guide').count(),0);
       for (const n of [1,2,6,7]) {
         const text = Array(n).fill('左' + '中'.repeat(13) + '右').join('\n');
         const metrics = await draw(text, ++revision);

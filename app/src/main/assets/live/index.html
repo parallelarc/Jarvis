@@ -35,6 +35,7 @@ h2,p {margin:0}
 #lens .photo {display:block;width:100%;height:100%;object-fit:contain;background:#000}
 #signal {position:absolute;inset:var(--gutter) 0 auto;z-index:3;text-align:center;color:#ffc179;background:#020509;font-size:26px;line-height:38px}
 [hidden] {display:none!important}
+#lens.guide::after {content:"";position:absolute;inset:0;z-index:100;box-shadow:inset 0 0 0 3px #40ebff;outline:2px dashed #ffce62;outline-offset:-18px;pointer-events:none}
 </style>
 </head>
 <body>

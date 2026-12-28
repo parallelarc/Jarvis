@@ -12,6 +12,16 @@
 - `live-status` 的 `tcp`、`loads`、`opens` 分别反映代理连接、HTML 请求、前台 WSS 就绪。`seen` 只显示最后一次绘制的状态、页码和修订号，不记录正文。实际效果按[显示验收](../../../docs/sdk/05-display-hud-and-virtual-band.md#手动打开全屏应用)核对。运行 `-PwebProbe=true :app:testDebugUnitTest` 时可指定环境变量 `JARVIS_LENS_TEST_STORE` 指向上述本机文件，额外测试 TLS、页面、来源校验、WSS 升级和缺帧恢复。也可使用主机名匹配的独立测试证书，测试客户端仅在本次测试中信任该证书，不能据此判断眼镜系统是否信任它。
 - 如需移除，先退出网页，再 `live-remove`，等写入完成后 `read` 及 `live-status` 回读。按使用前的开发者设置和其他应用需要决定是否还原开关。校准入口的 `remove`、`restore` 操作不负责真实对话入口。
 
+### 测量佩戴时的可见范围
+
+在已登记的「Jarvis」入口运行，不需要另外添加应用。按[真机准备](#真机准备)安装工具包并定义 `web_probe`。保持待机，若是覆盖安装，先刷新或重开网页。命令只向已配对的眼镜发送[固定图案](shared/com/parallelarc/jarvis/connection/LensCalibration.kt)，不需要拍摄或说话。收到 `busy` 时等当前交互结束。
+
+1. 执行 `web_probe live-calibrate --es pattern ruler`，核对 `live-status` 的 `seen=calibrate-…`。自然佩戴，记录四边中点和四角最外侧能看全方框的数字。零号框贴边，刻度从外向内每格 32 像素。
+2. 若有裁切，用 `web_probe live-calibrate --es pattern fine --es margins 0,0,0,0` 细测四边。参数按左、上、右、下给出各方向起点，取上一步完整刻度的前一格所对应的像素数，最小取零。阶梯框每格向内 4 像素。四角另用完整边框检查。
+3. 用 `web_probe live-calibrate --es pattern frame --es margins 0,0,0,0` 检查候选边距。确认连续外框、四角数字、顶部标题和底部页码，区分几何边界和日常文字所需留白。
+4. 用 `web_probe live-calibrate --es pattern home` 和 `web_probe live-calibrate --es pattern read` 分别给待机和七行阅读页叠加外框与内侧虚线，核对 `seen=guide-home-…`、`seen=guide-read-…`。检查页眉、正文首尾和底栏，若只有网页被放大，按[视窗排查](../../../docs/sdk/08-pitfalls-and-troubleshooting.md)定位。
+5. 执行 `web_probe live-calibrate --es pattern off`，核对回到待机。再单独验收[对话界面](../../../docs/sdk/05-display-hud-and-virtual-band.md#手动打开全屏应用)。校准期间仍可正常唤醒，工具不持久化校准值。
+
 ## 校准实验
 
 佩戴者自己打开 Jarvis Lab 后，手机能否持续更新同一页的图文，并收到网页的绘制回执和翻页操作。未登录 Meta 的眼镜已能手动打开全屏校准页。手机独立托管和中继模式均已收到真机图文、翻页及重连回执。网页蓝牙扫描消息在模拟接口通过，真机上曾被浏览器拒绝，尚无扫描消息到达手机的证据。

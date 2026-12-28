@@ -14,6 +14,8 @@ import com.parallelarc.jarvis.core.settings.GlassesSettings
 import com.parallelarc.jarvis.core.settings.asBool
 import com.parallelarc.jarvis.jarvis.JarvisBridge
 import com.parallelarc.jarvis.jarvis.LensImage
+import com.parallelarc.jarvis.jarvis.LensFrame
+import com.parallelarc.jarvis.jarvis.LiveLens
 import com.parallelarc.jarvis.login.MetaLogin
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -40,6 +42,7 @@ class WebProbeReceiver : BroadcastReceiver() {
     @Inject lateinit var settings: GlassesSettings
     @Inject lateinit var login: MetaLogin
     @Inject lateinit var lens: LensImage
+    @Inject lateinit var display: LiveLens
     @Inject lateinit var prompter: Teleprompter
     @Inject lateinit var live: LiveStream
     @Inject lateinit var imports: MediaImport
@@ -87,6 +90,27 @@ class WebProbeReceiver : BroadcastReceiver() {
             return "entry=${list.any { it.url == paired.url }} dev=$dev ${portal.status()} " + paired.status() + " " + paired.measurement.status()
         }
         if (op == "live-prepare") return paired.prepare()
+        if (op == "live-calibrate") {
+            val pattern = intent.getStringExtra("pattern") ?: "ruler"
+            val next = when (pattern) {
+                "off" -> LensFrame()
+                "home" -> LensFrame("guide-home")
+                "read" -> LensFrame("guide-read", LensCalibration.lines)
+                else -> {
+                    val svg = LensCalibration.render(pattern, intent.getStringExtra("margins")) ?: return "invalid"
+                    val data = android.util.Base64.encodeToString(svg.toByteArray(), android.util.Base64.NO_WRAP)
+                    LensFrame("calibrate", picture = "data:image/svg+xml;base64,$data")
+                }
+            }
+            return synchronized(display) {
+                if (!display.enabled) return "unavailable"
+                if (display.frames.value.mode !in setOf("home", "calibrate", "guide-home", "guide-read") || lens.active ||
+                    bridge.state.value.active || bridge.state.value.hudActive || imports.importing.value ||
+                    live.running.value) return "busy"
+                display.present(next)
+                "mode=${next.mode} revision=${display.frames.value.revision}"
+            }
+        }
         if (op == "status") {
             return "portal=${portal.active} ${portal.status()} link=${g.link} signedOut=$signedOut ready=$ready dev=$dev count=${list.size}" +
                 " saved=${saved != null} registered=${mine != null} voice=${bridge.state.value.phase} " +

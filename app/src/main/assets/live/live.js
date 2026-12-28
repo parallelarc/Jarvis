@@ -58,9 +58,12 @@
     const prev = frame;
     frame = f;
     painted = null;
-    const {mode,text,index,count} = f;
+    const {text,index,count} = f;
+    const guide = f.mode === 'guide-home' || f.mode === 'guide-read';
+    const mode = guide ? f.mode.slice(6) : f.mode;
+    node('lens').classList.toggle('guide',guide);
     const orb = !!phases[mode];
-    if (prev?.mode !== mode && stopArt) { stopArt(); stopArt = null; }
+    if (prev?.mode !== f.mode && stopArt) { stopArt(); stopArt = null; }
     const owner = socket;
     const report = () => requestAnimationFrame(() => requestAnimationFrame(() => {
       if (owner !== socket || frame !== f || suspended || document.hidden) return;
@@ -68,7 +71,7 @@
       send('draw:' + f.revision);
     }));
     const img = node('picture');
-    if (mode === 'image') {
+    if (mode === 'image' || mode === 'calibrate') {
       img.onload = () => {
         if (frame !== f) return;
         show('surface',false);
