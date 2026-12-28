@@ -17,10 +17,13 @@ h2,p {margin:0}
 #lens .lens-head,#lens .lens-foot,#lens .timeline,#lens .copy,#lens .invite {left:76px;right:76px}
 #lens .invite p {color:#bac9d8;overflow-wrap:anywhere}
 #lens .copy {top:89px;bottom:89px;display:flex;align-items:center}
-/* Keep the page number and six body lines inside the same band as seven single-page lines. */
-#lens .paged .lens-head {top:148px;justify-content:center;gap:24px}
+/* Fit the entire reading view in the calibrated band, including playback and page controls. */
+#lens .document .lens-head,#lens .document .lens-foot {justify-content:center;gap:24px}
+#lens .document .lens-head {top:148px}
 #lens .paged .right-info {font-size:28px;font-weight:600;color:var(--cyan)}
-#lens .paged .copy {top:191px;bottom:147px}
+#lens .document .copy {top:184px;bottom:188px}
+#lens .document .lens-foot {bottom:152px;height:32px;font-size:24px;color:#e0edf6}
+#lens .document .timeline {bottom:147px}
 #lens .lines {width:100%;min-width:0;margin:0;white-space:pre;overflow-wrap:anywhere;font-size:28px;line-height:1.55;letter-spacing:.25px;tab-size:2}
 #lens .photo {display:block;width:100%;height:100%;object-fit:contain;background:#000}
 #signal {position:absolute;left:0;right:0;bottom:10px;text-align:center;color:#ffc179;font-size:19px}

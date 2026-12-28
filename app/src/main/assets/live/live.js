@@ -18,7 +18,13 @@
     // Keep the phone's explicit line breaks. Check actual glyph metrics, including fallback fonts.
     lines.style.fontSize = '';
     lines.style.whiteSpace = '';
+    lines.style.lineHeight = '';
     const normal = parseFloat(getComputedStyle(lines).fontSize);
+    // Tighten leading on full pages before reducing glyph size. Keep the phone's page breaks.
+    const rows = lines.textContent.split('\n').length;
+    if (lines.scrollHeight > box.clientHeight) {
+      lines.style.lineHeight = Math.max(1.14, Math.floor(box.clientHeight / rows) / normal);
+    }
     const fits = () => lines.scrollWidth <= box.clientWidth && lines.scrollHeight <= box.clientHeight;
     for (let size = normal; !fits() && size > 22;) lines.style.fontSize = --size+'px';
     if (fits()) return;
@@ -68,10 +74,12 @@
     show('surface',true);
     show('orbPane',orb);
     show('answer',!orb);
-    show('foot',!orb && mode !== 'notice');
-    const paged = !orb && count > 1;
+    const reading = !orb && mode !== 'notice';
+    show('foot',reading);
+    const paged = reading && count > 1;
     show('track',paged);
     node('surface').className = 'screen' + (orb ? mode === 'home' ? ' home' : ' wait' : '');
+    if (reading) node('surface').classList.add('document');
     if (paged) node('surface').classList.add('paged');
     label('title',mode === 'ask' ? 'Codex 提问' : orb || mode === 'notice' ? 'Jarvis' : 'Codex');
     label('detail',paged ? (index + 1) + ' / ' + count : clock());

@@ -33,15 +33,27 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
     const draw = async (text, revision, {mode='speak', index=0, count=2} = {}) => {
       await page.evaluate(f => clients.at(-1).frame(f), {text, revision, mode, index, count});
       await page.waitForFunction(r => clients.at(-1).sent.includes('draw:' + r), revision, {timeout:2000});
-      return page.evaluate(() => {
+      const metrics = await page.evaluate(() => {
         const el = document.getElementById('body');
         const range = document.createRange();
         range.selectNodeContents(el);
         const rects = [...range.getClientRects()].filter(r => r.width);
+        const rect = id => document.getElementById(id).getBoundingClientRect();
+        const head = rect('detail'), bar = rect('foot'), status = rect('status'), track = rect('track');
+        const scale = innerWidth / 600, top = (innerHeight - innerWidth) / 2;
         return {text:el.textContent, lines:rects.length,
           margin:Math.min(...rects.flatMap(r => [r.left, innerWidth-r.right])),
+          action:document.getElementById('action').innerText,
+          inBand:head.top >= top + 147*scale && head.bottom < rects[0].top &&
+            rects.at(-1).bottom < bar.top && status.height > 0 &&
+            status.left >= innerWidth*.12 && status.right <= innerWidth*.88 &&
+            bar.bottom <= top + 453*scale && (!track.height ||
+              (bar.bottom < track.top && track.bottom <= top + 453*scale)),
           fits:el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.parentElement.clientHeight};
       });
+      assert.equal(metrics.action, {stream:'正在生成',speak:'正在播报',follow:'可直接追问',read:'阅读中',ask:'正在听，请直接回答'}[mode]);
+      assert.ok(metrics.inBand,mode + ' ' + revision);
+      return metrics;
     };
     let revision = 0;
     for (const width of [600, 480]) {
@@ -64,20 +76,19 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
         const layout = await page.evaluate(() => {
           const number = document.getElementById('detail');
           const body = document.getElementById('body');
-          const head = number.getBoundingClientRect(), lines = body.getBoundingClientRect();
-          const scale = innerWidth / 600, top = (innerHeight - innerWidth) / 2;
+          const head = number.getBoundingClientRect();
           return {
             page:number.innerText, size:getComputedStyle(number).fontSize, bodySize:getComputedStyle(body).fontSize,
             centered:head.left >= innerWidth/4 && head.right <= innerWidth*3/4,
-            inBand:head.top >= top + 147*scale && head.bottom < lines.top && lines.bottom <= top + 453*scale,
           };
         });
-        assert.deepEqual(layout,{page:(index+1)+' / '+count,size:'28px',bodySize:'28px',centered:true,inBand:true});
+        assert.deepEqual(layout,{page:(index+1)+' / '+count,size:'28px',bodySize:'28px',centered:true});
       }
       const single = await draw(Array(7).fill('单页').join('\n'), ++revision, {count:1});
       assert.ok(single.fits);
       assert.equal(await page.locator('#body').evaluate(el => getComputedStyle(el).fontSize),'28px');
       assert.match(await page.locator('#detail').innerText(),/^\d{2}:\d{2}$/);
+      await draw('请选择', ++revision, {mode:'ask', count:0});
     }
     await draw('第一页', ++revision);
     await page.keyboard.press('ArrowRight');
