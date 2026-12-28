@@ -5,69 +5,279 @@
 <meta name="color-scheme" content="dark">
 <title>Jarvis Lab</title>
 <style>
-  html,body,canvas{margin:0;background:#000;width:100%;height:100%;display:block;overflow:hidden}
+  * { box-sizing:border-box }
+  body { margin:0; background:#000; color:#f2f8ff; font:5vmin/1.2 system-ui,sans-serif;
+    height:100vh; display:grid; place-items:center; overflow:hidden }
+  main { position:relative; width:100vmin; height:100vmin; border:2px solid #29d8ff;
+    display:flex; align-items:center; flex-direction:column; justify-content:center; gap:3vmin }
+  .edge { position:absolute; left:2vmin; right:2vmin; display:flex; justify-content:space-between;
+    font:4vmin monospace; color:#29d8ff }
+  .top { top:1.5vmin } .bottom { bottom:1.5vmin }
+  header { font-size:4vmin; font-weight:650; letter-spacing:.25em; color:#29d8ff }
+  #shape { width:44vmin; height:33vmin; display:grid; place-items:center; color:#b9c4d0 }
+  main[data-phase=error] #shape { width:90vmin; font-size:4.3vmin; overflow-wrap:anywhere; text-align:center }
+  main[data-phase=error] h1 { font-size:6vmin }
+  img { width:100%; height:100% }
+  h1 { margin:0; font-size:7.5vmin }
+  #hint { color:#b9c4d0; font-size:4.2vmin }
+  footer { display:flex; gap:2vmin; align-items:center; font:4vmin monospace }
+  i { height:1.8vmin; width:1.8vmin; border-radius:1vmin; background:#425469 }
+  i.active { width:5vmin; background:#29d8ff }
 </style>
-<canvas aria-label="镜片边界测试"></canvas>
+<main data-phase="connecting">
+  <div class="edge top"><span>1</span><span>2</span></div>
+  <header>JARVIS LAB</header>
+  <div id="shape"></div>
+  <h1>正在连接</h1>
+  <footer aria-hidden="true">‹ <i></i><i></i><i></i> ›</footer>
+  <div id="hint">等待手机发送测试图</div>
+  <div class="edge bottom"><span>4</span><span>3</span></div>
+</main>
 <script>
 'use strict';
-const canvas=document.querySelector("canvas");
-const ctx=canvas.getContext("2d");
-let revision=0, alternate=false;
-function render(){
-  const turn=++revision, dpr=window.devicePixelRatio||1;
-  const w=canvas.clientWidth, h=canvas.clientHeight;
-  if(!w||!h)return;
-  const x=canvas.width=Math.round(w*dpr), y=canvas.height=Math.round(h*dpr);
-  const u=Math.min(x,y)/600;
-  ctx.fillStyle="#000";
-  ctx.fillRect(0,0,x,y);
-  // Align the outer hairline with physical pixels. The inner frame survives edge clipping.
-  for(const [pad,size,color] of [[0,1,"#fff"],[6,4,"#27deff"]]){
-    ctx.strokeStyle=color;
-    ctx.lineWidth=size;
-    ctx.strokeRect(pad+size/2,pad+size/2,x-2*pad-size,y-2*pad-size);
+const panel = document.querySelector('main');
+const title = document.querySelector('h1');
+const shape = document.getElementById('shape');
+const hint = document.getElementById('hint');
+const dots = document.querySelectorAll('i');
+const url = new URL('lens', location.href);
+url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+const local = location.pathname.endsWith('/local/');
+let socket, retry, deadline, current, generation = 0, backoff = 500, resize;
+let permissionBlocked = false;
+const waitMs = local ? 4500 : 12000;
+const reconnectHintMs = 2000;
+const tunnelRetryMs = 150;
+let frameExpiry, reconnectHint;
+
+// One ongoing subscription carries phone responses. Short-lived filters carry page events.
+// Both use the same page-specific prefix and are consumed by the experiment APK.
+function localChannel() {
+  const bt = navigator.bluetooth;
+  if (!bt || !bt.requestLEScan) return null;
+  const nonce = location.pathname.split('/')[2];
+  if (!/^[0-9a-f]{24}$/.test(nonce)) return null;
+  const prefix = new Uint8Array(20);
+  prefix.set(new TextEncoder().encode('JLV1'));
+  prefix.set(nonce.match(/../g).map(v => parseInt(v,16)), 4);
+  crypto.getRandomValues(prefix.subarray(16));
+  const filter = bytes => bt.requestLEScan({
+    filters:[{manufacturerData:[{companyIdentifier:65535, dataPrefix:bytes}]}],
+    keepRepeatedDevices:true
+  });
+  let subscription, queue = Promise.resolve(), closed = false;
+  function receive(event) {
+    const data = event.manufacturerData && event.manufacturerData.get(65535);
+    if (!data || data.byteLength <= prefix.length || data.byteLength > 8192) return;
+    const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    if (!prefix.every((b,i) => bytes[i] === b)) return;
+    channel.onmessage({data:new TextDecoder().decode(bytes.subarray(prefix.length))});
   }
-  function text(s,cx,cy,px,color="#fff"){
-    ctx.fillStyle=color;
-    ctx.font="bold "+Math.round(px*u)+"px sans-serif";
-    ctx.textAlign="center";
-    ctx.textBaseline="middle";
-    ctx.fillText(s,cx,cy);
+  function failed(error) {
+    if (closed) return;
+    channel.close();
+    if (socket !== channel) return;
+    socket = null;
+    clearCard('error', error ? error.name || '本地请求失败' : '等待手机回执超时');
+    shape.textContent = error ?
+      String(error.message || '').replace(/https?:[^ ]+/gi, 'Web App').slice(0, 130) :
+      subscription ? '请求已受理，未收到卡片' : '浏览器尚未受理请求';
+    permissionBlocked = error?.name === 'NotAllowedError';
+    hint.textContent = permissionBlocked ? '浏览器未授权 · 可直接退出' : '按确认重试';
   }
-  const t=46*u;
-  for(const [s,a,b,color] of [["1",t,t,"#5afaff"],["2",x-t,t,"#ffda47"],["3",x-t,y-t,"#ff70aa"],["4",t,y-t,"#8cff7c"]]){
-    text(s,a,b,42,color);
+  const channel = {
+    readyState:1,
+    async open() {
+      bt.addEventListener('advertisementreceived', receive);
+      try {
+        const scan = await filter(prefix);
+        if (closed) scan.stop();
+        else subscription = scan;
+      } catch (error) { failed(error); }
+    },
+    send(raw) {
+      queue = queue.then(async () => {
+        if (closed) return;
+        const body = new TextEncoder().encode(raw);
+        const bytes = new Uint8Array(prefix.length + body.length);
+        bytes.set(prefix);
+        bytes.set(body, prefix.length);
+        const input = await filter(bytes);
+        input.stop();
+      }).catch(failed);
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      channel.readyState = 3;
+      bt.removeEventListener('advertisementreceived', receive);
+      if (subscription) subscription.stop();
+    },
+    timeout:failed
+  };
+  return channel;
+}
+
+function releaseFrame() {
+  clearTimeout(frameExpiry);
+  clearTimeout(reconnectHint);
+  frameExpiry = undefined;
+}
+
+function holdFrame(phase, message) {
+  if (frameExpiry !== undefined) return;
+  reconnectHint = setTimeout(() => { hint.textContent = message + ' · 暂停翻页'; }, reconnectHintMs);
+  frameExpiry = setTimeout(() => placeholder(phase, message), waitMs);
+}
+
+function placeholder(phase, message) {
+  releaseFrame();
+  panel.dataset.phase = phase;
+  delete panel.dataset.card;
+  delete panel.dataset.revision;
+  title.textContent = message;
+  shape.textContent = innerWidth + ' × ' + innerHeight;
+  dots.forEach(dot => dot.classList.remove('active'));
+  hint.textContent = '等待手机发送测试图';
+}
+
+function invalidate() {
+  ++generation;
+  clearTimeout(deadline);
+  current = null;
+}
+
+function clearCard(phase, message) {
+  invalidate();
+  placeholder(phase, message);
+}
+
+function send(data) {
+  if (socket && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(data));
+}
+
+function resync() {
+  if (document.hidden || !socket || socket.readyState !== WebSocket.OPEN) return;
+  if (!local && current) {
+    // A resize needs a new viewport acknowledgement, not an empty screen.
+    invalidate();
+    holdFrame('syncing', '正在同步');
+  } else {
+    clearCard('syncing', '正在同步');
   }
-  ctx.save();
-  ctx.translate(x/2,y/2);
-  ctx.scale(u,u);
-  ctx.lineWidth=12;
-  ctx.strokeStyle=alternate?"#76ff93":"#ffda47";
-  ctx.beginPath();
-  if(alternate)ctx.rect(-68,-68,136,136);
-  else ctx.arc(0,0,76,0,Math.PI*2);
-  ctx.stroke();
-  ctx.restore();
-  text("J A R V I S",x/2,y/2-157*u,38,"#79eeff");
-  text(alternate?"B":"A",x/2,y/2,62);
-  text(w+" × "+h,x/2,y/2+145*u,51);
-  text("DPR "+dpr.toFixed(2),x/2,y/2+205*u,25,"#79eeff");
-  requestAnimationFrame(()=>requestAnimationFrame(()=>{
-    if(turn!==revision||document.visibilityState!=="visible")return;
-    const values=[w,h,x,y,Math.round(dpr*100),window.screen.width,window.screen.height,alternate?1:0];
-    fetch("./frame/"+values.join("-"),{cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer"}).catch(()=>{});
+  send({type:'sync'});
+  deadline = setTimeout(() => local ? socket.timeout() : socket.close(), waitMs);
+}
+
+async function render(state) {
+  if (document.hidden || state.type !== 'state' || typeof state.session !== 'string' ||
+      !Number.isInteger(state.revision) || ![0,1,2].includes(state.card) ||
+      typeof state.title !== 'string' || typeof state.image !== 'string') return;
+  const turn = ++generation;
+  current = null;
+  clearTimeout(deadline);
+  panel.dataset.phase = 'drawing';
+  const img = new Image();
+  img.alt = state.title;
+  img.src = 'data:image/svg+xml;base64,' + state.image;
+  try { await img.decode(); }
+  catch {
+    if (turn === generation) clearCard('error', '图片加载失败');
+    return;
+  }
+  if (turn !== generation || document.hidden) return;
+  releaseFrame();
+  shape.replaceChildren(img);
+  title.textContent = state.title;
+  hint.textContent = '左右翻页 · 确认看下一张';
+  dots.forEach((dot, index) => dot.classList.toggle('active', index === state.card));
+  panel.dataset.card = state.card;
+  panel.dataset.revision = state.revision;
+  // This measures browser presentation opportunities, not optical visibility.
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (turn !== generation || document.hidden) return;
+    current = {session:state.session, revision:state.revision};
+    send({...current, type:'drawn', width:innerWidth, height:innerHeight});
+    panel.dataset.phase = 'ready';
+    backoff = 500;
   }));
 }
-document.addEventListener("keydown",e=>{
-  if(["Enter","ArrowLeft","ArrowRight"," "].includes(e.key)&&!e.repeat){
-    e.preventDefault();
-    alternate=!alternate;
-    render();
+
+function connect() {
+  if (socket || document.hidden || permissionBlocked) return;
+  clearTimeout(retry);
+  retry = undefined;
+  if (frameExpiry === undefined) clearCard('connecting', '正在连接');
+  if (!local && typeof WebSocket !== 'function') {
+    clearCard('error', '网页不支持双向连接');
+    hint.textContent = '仅显示校准边框';
+    return;
   }
+  const ws = socket = local ? localChannel() : new WebSocket(url.href);
+  if (!ws) {
+    clearCard('error', '本地接口不可用');
+    hint.textContent = '请检查浏览器和网页蓝牙权限';
+    return;
+  }
+  deadline = setTimeout(() => local ? ws.timeout() : ws.close(), local ? waitMs : 20000);
+  ws.onmessage = event => {
+    if (socket !== ws || document.hidden) return;
+    let data;
+    try { data = JSON.parse(event.data); } catch { return; }
+    if (data.type === 'offline') clearCard('offline', '等待手机连接');
+    else render(data);
+  };
+  if (local) { ws.open(); return; }
+  ws.onclose = event => {
+    if (socket !== ws) return;
+    socket = null;
+    invalidate();
+    // A renewed glasses network tunnel can end WSS while the same page stays visible.
+    // Give the replacement link time to open before the first retry. Later failures use backoff.
+    if (frameExpiry === undefined && panel.dataset.card !== undefined &&
+        (event.code === 1006 || event.code === 1012) && !document.hidden) {
+      holdFrame('disconnected', '正在重新连接');
+      retry = setTimeout(connect, tunnelRetryMs);
+      return;
+    }
+    if (frameExpiry === undefined) placeholder('disconnected', '正在重新连接');
+    retry = setTimeout(connect, backoff);
+    backoff = Math.min(backoff * 2, 8000);
+  };
+}
+
+function suspend() {
+  if (permissionBlocked) return;
+  clearTimeout(resize);
+  clearTimeout(retry);
+  retry = undefined;
+  clearCard('hidden', '已暂停');
+  const previous = socket;
+  socket = null;
+  if (previous) previous.close();
+}
+
+addEventListener('keydown', event => {
+  const key = event.key;
+  if (!['Enter','ArrowLeft','ArrowRight'].includes(key)) return;
+  event.preventDefault();
+  if (event.repeat || document.hidden) return;
+  if (local && key === 'Enter' && !socket) { permissionBlocked = false; connect(); return; }
+  if (!current || socket?.readyState !== WebSocket.OPEN) return;
+  send({...current, type:'step', direction:key === 'ArrowLeft' ? -1 : 1});
+  current = null;
+  panel.dataset.phase = 'waiting';
+  hint.textContent = '正在翻页…';
+  deadline = setTimeout(resync, waitMs);
 });
-window.addEventListener("resize",render);
-document.addEventListener("visibilitychange",render);
-window.addEventListener("pageshow",render);
-render();
+addEventListener('resize', () => {
+  clearTimeout(resize);
+  resize = setTimeout(() => { if (current) resync(); }, 120);
+});
+addEventListener('pagehide', suspend);
+addEventListener('pageshow', connect);
+addEventListener('online', () => { if (!local && retry && !socket) connect(); });
+document.addEventListener('visibilitychange', () => document.hidden ? suspend() : connect());
+connect();
 </script>
 </html>

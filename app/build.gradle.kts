@@ -9,6 +9,11 @@ plugins {
     alias(libs.plugins.hilt)
 }
 
+val webProbe = providers.gradleProperty("webProbe").orNull == "true"
+if (webProbe) {
+    layout.buildDirectory.set(layout.projectDirectory.dir("build/web-probe"))
+}
+
 fun gitOutput(vararg args: String): String =
     providers.exec {
         commandLine("git", *args)
@@ -98,11 +103,16 @@ android {
         }
     }
 
-    // The shell-only Web App experiment is absent from every standard APK.
-    if (providers.gradleProperty("webProbe").orNull == "true") {
+    // Shell-only experiments are absent from every standard APK.
+    if (webProbe) {
         sourceSets.getByName("release") {
             manifest.srcFile("src/webProbe/AndroidManifest.xml")
             kotlin.directories.add("src/webProbe/kotlin")
+            kotlin.directories.add("src/webProbe/shared")
+        }
+        sourceSets.getByName("testDebug") {
+            kotlin.directories.add("src/webProbe/shared")
+            kotlin.directories.add("src/webProbe/test")
         }
     }
 
