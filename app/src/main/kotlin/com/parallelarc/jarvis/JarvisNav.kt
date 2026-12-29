@@ -310,7 +310,6 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                         OnboardingScreen(
                             welcome = key.welcome,
                             login = key.login,
-                            address = key.address,
                             onLogin = { backStack.add(LoginKey) },
                             onRestore = { backStack.add(BackupKey(onboarding = true)) },
                             onEventLog = { backStack.add(EventLogKey) },

@@ -2,7 +2,6 @@ package com.parallelarc.jarvis.login
 
 import android.content.Context
 import android.os.Build
-import com.parallelarc.jarvis.BuildConfig
 import com.parallelarc.jarvis.core.identity.HttpPost
 import com.parallelarc.jarvis.core.identity.KeystoreSealer
 import com.parallelarc.jarvis.core.identity.UrlConnectionPost
@@ -18,6 +17,7 @@ import com.parallelarc.jarvis.core.identity.token.WebLoginSource
 import com.parallelarc.jarvis.log.EventLog
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.io.InputStream
 import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
@@ -37,9 +37,12 @@ class MetaLogin @Inject constructor(
     @ApplicationContext private val context: Context,
     private val log: EventLog,
 ) {
+    private val pairing = PairingClients()
+
     val source = WebLoginSource(
         cacheFile = File(context.filesDir, "meta_login.sealed"),
         sealer = KeystoreSealer(alias = "visor.meta.login"),
+        appToken = { checkNotNull(configured(PairingClients.Role.AR)) { "Missing Meta app configuration" } },
     )
 
     sealed interface Status {
@@ -74,6 +77,40 @@ class MetaLogin @Inject constructor(
         log.add("Login: opening Meta's login page")
     }
 
+    private fun configured(role: PairingClients.Role): String? {
+        pairing.token(role)?.let { return it }
+        val built = when (role) {
+            PairingClients.Role.HARDWARE -> com.parallelarc.jarvis.core.identity.BuildConfig.META_HW_TOKEN
+            PairingClients.Role.AR -> com.parallelarc.jarvis.core.identity.BuildConfig.META_AR_TOKEN
+            PairingClients.Role.FRL -> com.parallelarc.jarvis.core.identity.BuildConfig.META_FRL_TOKEN
+        }
+        return built.ifBlank { null }
+    }
+
+    /** Replace the build's Meta app configuration for this session only. Nothing is published unless the whole file is valid. */
+    fun importPairingConfig(input: InputStream) {
+        pairing.load(input)
+    }
+
+    /** True when provisioning has its app tokens and a cached Meta login. */
+    fun canProvision(): Boolean =
+        configured(PairingClients.Role.HARDWARE) != null &&
+            configured(PairingClients.Role.AR) != null &&
+            status.value == Status.LoggedIn
+
+    /** True when a native Meta login can be started. */
+    fun canSignIn(): Boolean =
+        configured(PairingClients.Role.HARDWARE) != null &&
+            configured(PairingClients.Role.AR) != null &&
+            configured(PairingClients.Role.FRL) != null
+
+    /** The imported hardware token, or this build's default. */
+    fun hardwareToken(): String = configured(PairingClients.Role.HARDWARE)
+        ?: throw IllegalStateException("no Meta hardware app token is configured")
+
+    /** Forget only the imported application configuration; the build defaults and cached login remain. */
+    fun clearPairingConfig() = pairing.clear()
+
     /** One query on Meta's ar GraphQL as the user, its answer as text. A token Meta has dropped is replaced, once. */
     fun graphql(name: String, doc: String, variables: String): String {
         val body = pyUrlencode(
@@ -95,40 +132,20 @@ class MetaLogin @Inject constructor(
 
     /** A native login session (Meta's Bloks screens) for the request [begin] made. */
     fun nativeSession(darkMode: Boolean, host: BloksHost): BloksSession {
-        // Debug builds keep every answer, so a screen that misbehaves on a phone can be read afterwards.
-        val dump = File(context.filesDir, "bloks").takeIf { BuildConfig.DEBUG }?.apply {
-            deleteRecursively()
-            mkdirs()
-        }
-        var answers = 0
-        val http = HttpPost { url, headers, body ->
-            UrlConnectionPost.post(url, headers, body).also { reply ->
-                dump?.let { File(it, "%02d-%s.json".format(++answers, headers["X-FB-Friendly-Name"].orEmpty().substringAfterLast('.'))).writeBytes(reply.body) }
-            }
-        }
+        val http = HttpPost { url, headers, body -> UrlConnectionPost.post(url, headers, body) }
         val client = BloksClient(
-            token = com.parallelarc.jarvis.core.identity.BuildConfig.META_FRL_TOKEN,
+            token = configured(PairingClients.Role.FRL).orEmpty(),
             locale = Locale.getDefault().toString(),
             androidRelease = Build.VERSION.RELEASE,
             apiLevel = Build.VERSION.SDK_INT,
             http = http,
         )
-        val trace = traceFile(context).apply {
-            parentFile?.mkdirs()
-            writeText("")
-        }
-        val started = System.currentTimeMillis()
         return BloksSession(
             client,
             deviceId,
             darkMode,
-            log = { line -> log.add("Login: $line") },
-            trace = { line ->
-                // A login is a few thousand lines; past a few megabytes something is looping and the rest says nothing new.
-                if (trace.length() < TRACE_LIMIT) {
-                    runCatching { trace.appendText("%7.3f  %s\n".format((System.currentTimeMillis() - started) / 1000.0, line)) }
-                }
-            },
+            log = {},
+            trace = {},
             host = host,
         )
     }
@@ -142,7 +159,7 @@ class MetaLogin @Inject constructor(
                 refresh()
             }
             is BloksSession.Outcome.Failed -> {
-                log.add("Login failed: ${outcome.reason}")
+                log.add("Login: authorization failed")
                 _status.value = Status.Failed
             }
             is BloksSession.Outcome.Code -> complete("Login: Meta handed a code; exchanging it") { source.finishCode(outcome.code) }
@@ -159,14 +176,13 @@ class MetaLogin @Inject constructor(
                 log.add("Login: logged in to Meta")
                 Status.LoggedIn
             } catch (error: Exception) {
-                log.add("Login failed: ${error.message}")
+                log.add("Login: session exchange failed")
                 Status.Failed
             }
         }
     }
 
     companion object {
-        private const val TRACE_LIMIT = 4L * 1024 * 1024
         private const val GRAPH_URL = "https://ar-genai.graph.meta.com/graphql"
 
         /** Every Bloks call of the last native login, shared with the event log. */

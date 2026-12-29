@@ -42,7 +42,7 @@ open class ProvisioningError(message: String) : Exception(message)
 class WrongOwnerError : ProvisioningError("These glasses belong to another Meta account")
 
 private fun hwAppToken(): String = BuildConfig.META_HW_TOKEN.ifEmpty {
-    throw ProvisioningError("This build has no Meta app token. Add VISOR_META_HW_TOKEN to local.properties and build again.")
+    throw ProvisioningError("This build has no Meta app token. Add JARVIS_META_HW_TOKEN to local.properties and build again.")
 }
 
 /** An ownership receipt as carried over svc36: {1: signature, 2: JSON body}. */
@@ -95,10 +95,14 @@ fun generateOwnerKey(): OwnerKey {
 fun ownerKeyFromPem(pem: ByteArray): OwnerKey = OwnerKey(pem, publicKeyOf(readPrivateKeyPem(pem)))
 
 /** pair_request then pair. */
-class PairingBackend(private val token: String) {
+class PairingBackend(private val token: String, hardwareToken: String = hwAppToken()) {
+
+    private val hardwareToken = hardwareToken.ifEmpty {
+        throw ProvisioningError("This build has no Meta app token. Add JARVIS_META_HW_TOKEN to local.properties and build again.")
+    }
 
     private fun common(): LinkedHashMap<String, String> = linkedMapOf(
-        "access_token" to hwAppToken(),
+        "access_token" to hardwareToken,
         "user_access_token" to token,
         "user_token_universe" to "ar",
         "pair_protocol_version" to PAIR_PROTOCOL_VERSION,
