@@ -66,7 +66,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 首次上线创建本机令牌，按需注册[眼镜工具](../../docs/MCP.md)。每台 Mac 只使用本机的 `master_thread.json` 绑定主对话。没有绑定时新建对话，不按标题查找同名会话。如果本机绑定损坏、对话已归档或无法读取，Jarvis 会拒绝启动。请检查本机数据和 Codex 访问权限。
 
-交互终端优先显示 Tailscale 地址，其次显示局域网地址。重定向输出时省略地址。同一私人 Tailscale 账号下，Jarvis App 自动查找默认端口上的在线 Jarvis Connector。局域网和 USB 可填写备用地址与令牌。自定义端口或多人共用网络可关闭自动跟随并手动指定地址。可用地址与认证条件见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。
+交互终端优先显示 Tailscale 地址，其次显示局域网地址。重定向输出时省略地址。同一私人 Tailscale 账号下，Jarvis App 自动查找默认端口上的在线 Jarvis Connector。局域网、USB 或自定义端口可在「Mac 连接 → 备用连接」填写备用地址与令牌。可用地址与认证条件见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。
 
 ## 操作及影响
 
@@ -136,7 +136,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 在 Jarvis App 的「我的 → Jarvis 语音助手」中核对「当前 Mac 地址」，确认已通过 Tailscale 自动连接目标机。先做一次只读问答，再拔掉手机 USB、关闭 Wi-Fi，用移动网络和 Tailscale 复测。若登记中心在 Mac mini，可在 MacBook 断网后验证 Mac mini 能否独立使用。
 
-**切回旧机。** 使用 SSH 登记时，先确认旧机已加入同一登记中心。在旧机执行 `jarvis start`，开启自动跟随的 Jarvis App 会重新连接旧机。手动连接时需切回旧机的地址和凭据。两台 Mac 的历史不会合并。
+**切回旧机。** 使用 SSH 登记时，先确认旧机已加入同一登记中心。在旧机执行 `jarvis start`，Jarvis App 会自动重新连接旧机；非 Tailscale 环境则在备用连接切回旧机的地址和凭据。两台 Mac 的历史不会合并。
 
 ### 可选资料迁移
 

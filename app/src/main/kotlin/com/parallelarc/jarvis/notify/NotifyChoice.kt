@@ -9,27 +9,29 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Whether the phone's notifications go to the glasses at all, on unless the person turns it off,
- * and whether only while the phone is locked.
+ * Phone-to-glasses notification mirroring is kept off so glasses stay focused on Jarvis.
  */
 @Singleton
 class NotifyChoice @Inject constructor(@ApplicationContext context: Context) {
     private val prefs = context.getSharedPreferences("notify", Context.MODE_PRIVATE)
-    private val _enabled = MutableStateFlow(prefs.getBoolean(KEY, true))
+    private val _enabled = MutableStateFlow(false)
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
 
-    // Off unless asked: someone using the phone already sees what came in.
-    private val _onlyLocked = MutableStateFlow(prefs.getBoolean(KEY_LOCKED, false))
+    private val _onlyLocked = MutableStateFlow(false)
     val onlyLocked: StateFlow<Boolean> = _onlyLocked.asStateFlow()
 
+    init {
+        if (prefs.getBoolean(KEY, false) || prefs.getBoolean(KEY_LOCKED, false)) {
+            prefs.edit().putBoolean(KEY, false).putBoolean(KEY_LOCKED, false).apply()
+        }
+    }
+
     fun set(on: Boolean) {
-        _enabled.value = on
-        prefs.edit().putBoolean(KEY, on).apply()
+        // Locked off by product policy.
     }
 
     fun setOnlyLocked(on: Boolean) {
-        _onlyLocked.value = on
-        prefs.edit().putBoolean(KEY_LOCKED, on).apply()
+        // Locked off by product policy.
     }
 
     private companion object {

@@ -23,11 +23,11 @@
 
 **自动跟随。** 手机默认在首次启动和连接断开时[发现在线 Mac](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/TailnetDiscovery.kt)。仅在当前 VPN 有 Tailscale 地址特征时读取 Android 提供的 IPv4 单机路由，排除手机自身和内部 DNS。只请求这些设备默认端口的健康接口，不展开网段。每批最多 6 台，单次请求限时 2 秒。若上次对话主机仍在当前 VPN 的单机路由中，给该地址 5 秒以应对中继建链延迟。延长等待不增加候选，也不影响多机冲突和身份校验。超过 32 个候选或同时发现多台可用 Jarvis 时暂停自动选择。多机在线时在目标机再次执行 `jarvis start`。已连通时不轮询其他设备。
 
-发现请求和自动连接均绑定该 VPN，不跟随重定向，不带手动令牌。请求头 `X-Jarvis-Discovery: 1` 让 Mac 在健康响应中额外返回 `phoneDiscovery`，按连接来源核对当前[本人 Android 节点](../../server/jarvis/handoff.py)，在 WebSocket 握手时再次核对。仅在服务在线且身份为 `jarvisd` 时尝试连接，收到 `bridge.welcome` 并核对 `state.endpoints.tailscaleUrl` 与目标一致后才发送设备状态。旧服务缺少 `phoneDiscovery` 时沿用其 Tailscale 对端认证。Android 路由本身无法证明设备所有者，自动发现面向可信私人网络。共享网络建议关闭自动跟随、指定可信地址。
+发现请求和自动连接均绑定该 VPN，不跟随重定向，不带手动令牌。请求头 `X-Jarvis-Discovery: 1` 让 Mac 在健康响应中额外返回 `phoneDiscovery`，按连接来源核对当前[本人 Android 节点](../../server/jarvis/handoff.py)，在 WebSocket 握手时再次核对。仅在服务在线且身份为 `jarvisd` 时尝试连接，收到 `bridge.welcome` 并核对 `state.endpoints.tailscaleUrl` 与目标一致后才发送设备状态。旧服务缺少 `phoneDiscovery` 时沿用其 Tailscale 对端认证。Android 路由本身无法证明设备所有者，自动发现面向可信私人网络。非私人 Tailscale 网络环境下应在备用连接中明确指定可信地址与令牌。
 
-**核对连接。** [手机连接页](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)的「当前 Mac 地址」来自收到 `bridge.welcome` 的 WebSocket 所用的服务地址，断线后清空。自动连接、备用连接和手动连接分别标明。点「测试连接」只用这条连接的网络和认证请求 `/api/v1/status`，切换主机后丢弃旧结果。当所有候选都超时或没有路由时，先检查手机网络和 Tailscale。网络恢复后自动重试，也可点「重新查找」。「我的」可搜索 IP、Mac 或 Tailscale 找到该页。
+**核对连接。** [Mac 连接页](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)的「当前 Mac 地址」来自收到 `bridge.welcome` 的 WebSocket 所用的服务地址，断线后清空。自动连接与备用连接分别标明。点「测试连接」只用这条连接的网络和认证请求 `/api/v1/status`，切换主机后丢弃旧结果。当所有候选都超时或没有路由时，先检查手机网络和 Tailscale。网络恢复后自动重试，也可点「重新查找」。可从主界面 Jarvis 状态卡或「我的 → Mac 连接」进入该页。
 
-**备用连接。** 没有发现在线服务时，跳过本轮已核对的设备，避免用旧令牌重试已拒绝的地址。[手动选址](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/BridgeLink.kt)先试配置地址，再依次考虑这台 Mac 上报的同网段 Wi-Fi 地址、Tailscale 地址和 USB 回环，去重后逐个尝试。追加局域网地址和回环要求已配置令牌。自动跟随开启时，手动地址和凭据收在「备用连接」内。编辑这两项不会打断已建立的自动连接。自动连接不覆盖手动配置，HTTP 请求仅走当前自动连接。已完成的待发录音按原 Mac 上报的 Tailscale 地址归属，缺少时沿用手动地址。切到其他 Mac 时留在手机，切回后再补交。
+**备用连接。** 自动跟随在手机端锁定开启。没有发现在线服务时，跳过本轮已核对的设备，避免用旧令牌重试已拒绝的地址。[手动选址](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/BridgeLink.kt)先试备用地址，再依次考虑这台 Mac 上报的同网段 Wi-Fi 地址、Tailscale 地址和 USB 回环，去重后逐个尝试。追加局域网地址和回环要求已配置令牌。备用地址和凭据默认折叠在「备用连接」内。编辑这两项不会打断已建立的自动连接。自动连接不覆盖备用配置，HTTP 请求仅走当前自动连接。已完成的待发录音按原 Mac 上报的 Tailscale 地址归属，缺少时沿用备用地址。切到其他 Mac 时留在手机，切回后再补交。
 
 `device.state` 分别声明输入与合成能力。两项同时上报时，手机与 Mac 之间不得传实时音频帧。第 3 节按方向说明兼容行为。
 
@@ -46,7 +46,7 @@
 | `POST /api/v1/hud/page` | 镜片多页 HUD 翻页控制（`{"action": "next"\|"prev"\|"first"\|"last"\|"goto"\|"close", "page": 0}`）。手机负责分页时，Mac 发送游标，由手机显示本地页。见[手动阅读](05-display-hud-and-virtual-band.md#手动阅读) |
 | `GET /api/v1/history` | 读取主对话历史、关联图片和已交付的视频元数据。可回听的轮次带 `audioName`，能还原原标识时带 `bridgeTurnId`。成功转写后更新问题文字。 |
 | `GET /api/v1/photos/{name}` | 读取按需传回的历史图片或已有的兼容缓存。 |
-| `GET \| POST /api/v1/voice` | 查询或设置 Mac 兼容路径的音色与合成模式。手机音色在 Jarvis App 选择，忽略这些设置。支持 `preview: true` 试听 |
+| `GET \| POST /api/v1/voice` | 查询或设置 Mac 兼容路径的音色与合成模式。手机端固定本地离线音色，忽略这些设置。支持 `preview: true` 试听 |
 | `GET /api/v1/master-thread` | 查询主对话，不支持在手机端重新绑定。 |
 
 ---

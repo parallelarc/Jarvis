@@ -1,85 +1,40 @@
 package com.parallelarc.jarvis.settings
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.VectorConverter
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
-import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.onLongClick
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.toggleableState
-import androidx.compose.ui.state.ToggleableState
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -89,32 +44,21 @@ import com.parallelarc.jarvis.AdvancedKey
 import com.parallelarc.jarvis.AssistantSettingsKey
 import com.parallelarc.jarvis.BackupKey
 import com.parallelarc.jarvis.BuildConfig
-import com.parallelarc.jarvis.DeviceKey
-import com.parallelarc.jarvis.EventLogKey
 import com.parallelarc.jarvis.GlassesKey
-import com.parallelarc.jarvis.WifiNetworksKey
-import com.parallelarc.jarvis.NotifyAppsKey
 import com.parallelarc.jarvis.PhoneAccessKey
-import com.parallelarc.jarvis.PrompterKey
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.TopicKey
+import com.parallelarc.jarvis.WakeWordKey
+import com.parallelarc.jarvis.WifiNetworksKey
 import com.parallelarc.jarvis.core.assistant.Hearing
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.isDisplayProduct
 import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.core.media.Albums
 import com.parallelarc.jarvis.core.media.MediaImport
-import com.parallelarc.jarvis.core.settings.Control
 import com.parallelarc.jarvis.core.settings.GlassesSettings
-import com.parallelarc.jarvis.core.settings.SettingsState
-import com.parallelarc.jarvis.core.settings.asBool
-import com.parallelarc.jarvis.features.Feature
 import com.parallelarc.jarvis.features.Features
-import com.parallelarc.jarvis.features.Standing
-import com.parallelarc.jarvis.features.featureFace
 import com.parallelarc.jarvis.gallery.ImportChoice
-import com.parallelarc.jarvis.gallery.placesAllowed
-import com.parallelarc.jarvis.gallery.title
 import com.parallelarc.jarvis.home.LastSeen
 import com.parallelarc.jarvis.home.StatusPill
 import com.parallelarc.jarvis.jarvis.JARVIS_BOTTOM_BAR_HEIGHT
@@ -136,7 +80,6 @@ import com.parallelarc.jarvis.stage.sheetShape
 import com.parallelarc.jarvis.stage.variantsOf
 import com.parallelarc.jarvis.ui.JarvisIcons
 import com.parallelarc.jarvis.ui.rememberTrailingFold
-import com.parallelarc.jarvis.ui.lineLimit
 import com.parallelarc.jarvis.update.Updates
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
@@ -144,7 +87,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import javax.inject.Inject
-import kotlin.math.roundToInt
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
@@ -166,20 +108,16 @@ class SettingsViewModel @Inject constructor(
     val jarvis: JarvisBridge,
 ) : ViewModel()
 
-/** Device companion settings, search and pinned controls. */
+/** Minimal companion profile screen: 3D glasses stage and only the essentials. */
 @Composable
 fun SettingsScreen(
     open: (NavKey) -> Unit,
     model: SettingsViewModel = hiltViewModel(),
 ) = SettingsHost(stage = LocalStage.current) {
+    val context = LocalContext.current
     val glasses by model.connection.state.collectAsStateWithLifecycle()
-    val state by model.settings.state.collectAsStateWithLifecycle()
-    // So the pair's pages stay while it is away.
     val product = rememberProduct(model.settings, model.lastSeen)
-    var query by rememberSaveable { mutableStateOf("") }
-    val hits = if (query.isBlank()) null else searchHits(query, model, product)
     val list = rememberLazyListState()
-    val focus = LocalFocusManager.current
     val stage = LocalStage.current
     val host = LocalHost.current
     val colors = Jarvis.colors
@@ -195,6 +133,12 @@ fun SettingsScreen(
     SideEffect { stage.pose.variants = variant?.let(::listOf) ?: variantsOf(look) }
     Choreography(glasses, mood, stage.light, stage.pose, onConnected = host.haptics::connected, onShutter = host.haptics::shutter)
 
+    val jCfg by model.jarvis.config.collectAsStateWithLifecycle()
+    val jSt by model.jarvis.state.collectAsStateWithLifecycle()
+    val missingAccess by rememberOnResume { phoneNeeds().count { !it.granted(context) } }
+    val lastBackup by model.backups.last.collectAsStateWithLifecycle()
+    val newer by model.updates.newer.collectAsStateWithLifecycle()
+
     val density = LocalDensity.current
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val stageHeight = maxWidth / STAGE_ASPECT
@@ -208,9 +152,6 @@ fun SettingsScreen(
         val scrollFold by rememberTrailingFold(fullPx - stripPx) {
             if (list.firstVisibleItemIndex == 0) list.firstVisibleItemScrollOffset.toFloat() else fullPx
         }
-        LaunchedEffect(query.isNotBlank(), fullPx, stripPx) {
-            if (query.isNotBlank()) list.scrollToItem(0, (fullPx - stripPx).toInt().coerceAtLeast(0))
-        }
         fun restHeight() = fullPx - scrollFold * (fullPx - stripPx)
         val sheetTop = remember {
             derivedStateOf {
@@ -222,7 +163,6 @@ fun SettingsScreen(
             state = list,
             modifier = Modifier
                 .fillMaxSize()
-                .imePadding()
                 .graphicsLayer {
                     val restTop = maxOf(sheetTop.value, restHeight())
                     clip = true
@@ -232,60 +172,58 @@ fun SettingsScreen(
             contentPadding = PaddingValues(bottom = bottom + JARVIS_BOTTOM_BAR_HEIGHT + 40.dp),
         ) {
             item(key = "stage") { Spacer(Modifier.fillMaxWidth().height(stageHeight)) }
-            item(key = "search") {
-                SearchField(query, { query = it }, stringResource(R.string.settings_search), Modifier.padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 18.dp))
-            }
-            if (hits == null) {
-                item(key = "assistant") {
+            item(key = "jarvis") {
+                Column(Modifier.padding(top = 12.dp)) {
+                    val macSummary = if (jSt.connected) {
+                        "已连接 · ${jSt.connectionMode(jCfg)}"
+                    } else {
+                        "未连接 · 自动查找中"
+                    }
                     NavRow(
-                        Topic.META_AI.icon, stringResource(Topic.META_AI.title), summary(Topic.META_AI, model, state, product),
+                        JarvisIcons.Globe,
+                        stringResource(R.string.mac_connection_title),
+                        macSummary,
                         onClick = { open(AssistantSettingsKey) },
                     )
+                    NavRow(
+                        JarvisIcons.Mic,
+                        stringResource(R.string.wake_word_row_title),
+                        jSt.customWakePhrase.ifBlank { stringResource(R.string.wake_word_unset) },
+                        onClick = { open(WakeWordKey) },
+                    )
                 }
-                item(key = "tiles") { Tiles(model, open) }
-                item(key = "glasses") {
-                    Column(Modifier.padding(top = 18.dp)) {
-                        NavRow(JarvisIcons.Glasses, stringResource(R.string.glasses_title), null, onClick = { open(GlassesKey) })
-                        if (isDisplayProduct(product)) {
-                            NavRow(JarvisIcons.Lines, stringResource(R.string.prompter_title), null, onClick = { open(PrompterKey) })
-                            NavRow(JarvisIcons.Wifi, stringResource(R.string.wifi_networks), null, onClick = { open(WifiNetworksKey) })
-                        }
+            }
+            item(key = "glasses") {
+                Column(Modifier.padding(top = 14.dp)) {
+                    NavRow(JarvisIcons.Glasses, stringResource(R.string.glasses_title), null, onClick = { open(GlassesKey) })
+                    if (isDisplayProduct(product)) {
+                        NavRow(JarvisIcons.Wifi, stringResource(R.string.wifi_networks), null, onClick = { open(WifiNetworksKey) })
                     }
                 }
-                for ((i, card) in Topic.CARDS.withIndex()) {
-                    val topics = card.filter { it.shownOn(product) }
-                    if (topics.isEmpty()) continue
-                    item(key = "card-$i") {
-                        Column(Modifier.padding(top = 14.dp)) {
-                            for (topic in topics) {
-                                NavRow(topic.icon, stringResource(topic.title), summary(topic, model, state, product), onClick = { open(placeOf(topic)) })
-                            }
-                        }
-                    }
-                }
-                item(key = "advanced") {
-                    Column(Modifier.padding(top = 14.dp)) {
-                        NavRow(JarvisIcons.Pulse, stringResource(R.string.advanced_title), null, onClick = { open(AdvancedKey) })
-                        AppLanguageRow()
-                        val last by model.backups.last.collectAsStateWithLifecycle()
-                        NavRow(
-                            JarvisIcons.Archive, stringResource(R.string.backup_title),
-                            last?.let { stringResource(R.string.backup_sum_last, dateWords(it)) } ?: stringResource(R.string.backup_sum_never),
-                            onClick = { open(BackupKey()) },
-                        )
-                        val newer by model.updates.newer.collectAsStateWithLifecycle()
-                        val version = BuildConfig.VERSION_NAME
-                        NavRow(
-                            JarvisIcons.Info, stringResource(R.string.about_title),
-                            newer?.let { stringResource(R.string.about_sum_update, version, it.version) } ?: stringResource(R.string.about_sum, version),
-                            onClick = { open(AboutKey) },
-                        )
-                    }
-                }
-            } else {
-                searchResults(hits) { key ->
-                    focus.clearFocus()
-                    open(key)
+            }
+            item(key = "system") {
+                Column(Modifier.padding(top = 14.dp)) {
+                    NavRow(
+                        JarvisIcons.Phone,
+                        stringResource(R.string.topic_phone),
+                        if (missingAccess == 0) stringResource(R.string.sum_access_all)
+                        else pluralStringResource(R.plurals.sum_access_missing, missingAccess, missingAccess),
+                        onClick = { open(PhoneAccessKey) },
+                    )
+                    NavRow(
+                        JarvisIcons.Archive,
+                        stringResource(R.string.pair_backup_screen_title),
+                        lastBackup?.let { stringResource(R.string.backup_sum_last, dateWords(it)) } ?: stringResource(R.string.backup_sum_never),
+                        onClick = { open(BackupKey()) },
+                    )
+                    NavRow(JarvisIcons.Pulse, stringResource(R.string.advanced_title), null, onClick = { open(AdvancedKey) })
+                    val version = BuildConfig.VERSION_NAME
+                    NavRow(
+                        JarvisIcons.Info,
+                        stringResource(R.string.about_title),
+                        newer?.let { stringResource(R.string.about_sum_update, version, it.version) } ?: stringResource(R.string.about_sum, version),
+                        onClick = { open(AboutKey) },
+                    )
                 }
             }
         }
@@ -320,423 +258,29 @@ fun SettingsScreen(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp).graphicsLayer { alpha = 1f - (scrollFold * 2.5f).coerceIn(0f, 1f) },
             )
         }
-        TopBar("我的与设置", showBack = false)
+        TopBar("我的", showBack = false)
     }
 }
 
-/** Where a topic's row leads. */
+/** Where a topic's row leads (used by debug-only sub-pages). */
 fun placeOf(topic: Topic): NavKey = when (topic) {
     Topic.META_AI -> AssistantSettingsKey
     Topic.PHONE -> PhoneAccessKey
     else -> TopicKey(topic.name)
 }
 
-/** The pinned tiles, three to a row: a tap acts, a hold opens details, a hold and drag reorders. */
-@Composable
-private fun Tiles(model: SettingsViewModel, open: (NavKey) -> Unit) {
-    val host = LocalHost.current
-    val ids by model.pins.ids.collectAsStateWithLifecycle()
-    // Keep old pins in storage so upgrades and switching devices never erase preferences.
-    val shown = ids.filter {
-        when (val p = pinOf(it)) {
-            is GlassesPin -> host.settings.offeredInSettings(p.key, host.product)
-            is TogglePin -> model.toggles.byId(p.id)?.topic?.shownOn(host.product) == true
-            is FeaturePin -> Feature.byId(p.id)?.let { it.topic.shownOn(host.product) && it.offeredOn(host.product) } == true
-            null -> false
-        }
-    }
-    // A pinned feature's switches come in the glasses' configuration: read it once they are there.
-    val features by model.features.state.collectAsStateWithLifecycle()
-    LaunchedEffect(host.ready) {
-        val pinned = shown.mapNotNull { (pinOf(it) as? FeaturePin)?.let { p -> Feature.byId(p.id) } }
-        if (host.ready && !features.configRead && !features.busy && pinned.any { it.needsConfig }) model.features.check()
-    }
-    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        val gap = 10.dp
-        val cellW = (maxWidth - gap * (COLUMNS - 1)) / COLUMNS
-        // A large font gets taller tiles, so a tile's name and state still fit.
-        val cellH = cellW * 0.86f * LocalDensity.current.fontScale.coerceIn(1f, 1.8f)
-        val density = LocalDensity.current
-        val stepX = with(density) { (cellW + gap).toPx() }
-        val stepY = with(density) { (cellH + gap).toPx() }
-        var dragging by remember { mutableStateOf<String?>(null) }
-        var drag by remember { mutableStateOf(Offset.Zero) }
-        val slots = shown.size + 1
-        val rows = (slots + COLUMNS - 1) / COLUMNS
-        Box(Modifier.fillMaxWidth().height(cellH * rows + gap * (rows - 1))) {
-            // Keyed by id, so a tile being dragged keeps its gesture when it changes place.
-            for ((i, id) in shown.withIndex()) key(id) {
-                val col = i % COLUMNS
-                val row = i / COLUMNS
-                val lifted = dragging == id
-                val order by rememberUpdatedState(shown)
-                // Each tile glides to its slot; the lifted one rides the finger, and dropped, glides home from there.
-                val slot = Offset(col * stepX, row * stepY)
-                val place = remember { Animatable(slot, Offset.VectorConverter) }
-                val following by rememberUpdatedState(slot)
-                LaunchedEffect(lifted) {
-                    if (lifted) snapshotFlow { following + drag }.collect { place.snapTo(it) }
-                }
-                LaunchedEffect(slot, lifted) {
-                    if (!lifted) place.animateTo(slot, spring(dampingRatio = 0.78f, stiffness = 420f))
-                }
-                val lift by animateFloatAsState(if (lifted) 1.06f else 1f, spring(dampingRatio = 0.6f, stiffness = 500f), label = "lift")
-                Box(
-                    Modifier
-                        .offset { IntOffset(place.value.x.roundToInt(), place.value.y.roundToInt()) }
-                        .zIndex(if (lifted || place.value != slot) 1f else 0f)
-                        .size(cellW, cellH)
-                        .graphicsLayer {
-                            scaleX = lift
-                            scaleY = lift
-                        },
-                ) {
-                    Tile(
-                        id, model, open,
-                        onLift = {
-                            host.haptics.tick(0.6f)
-                            dragging = id
-                            drag = Offset.Zero
-                        },
-                        onMove = { amount ->
-                            drag += amount
-                            val from = order.indexOf(id)
-                            val c = (from % COLUMNS + (drag.x / stepX).roundToInt()).coerceIn(0, COLUMNS - 1)
-                            val r = (from / COLUMNS + (drag.y / stepY).roundToInt()).coerceIn(0, (order.size - 1) / COLUMNS)
-                            val to = (r * COLUMNS + c).coerceIn(0, order.size - 1)
-                            if (to != from) {
-                                // The tile takes its new place; the finger keeps its grip on it.
-                                drag -= Offset((to % COLUMNS - from % COLUMNS) * stepX, (to / COLUMNS - from / COLUMNS) * stepY)
-                                val full = model.pins.ids.value
-                                model.pins.move(full.indexOf(id), full.indexOf(order[to]))
-                                host.haptics.tick(0.3f)
-                            }
-                        },
-                        onDrop = { moved ->
-                            if (moved < STILL_PX) host.openDetails(id)
-                            dragging = null
-                            drag = Offset.Zero
-                        },
-                    )
-                }
-            }
-            // Where the next pin goes, saying how to make one.
-            val i = shown.size
-            Box(Modifier.offset { IntOffset(((i % COLUMNS) * stepX).roundToInt(), ((i / COLUMNS) * stepY).roundToInt()) }.size(cellW, cellH)) {
-                HintTile(stringResource(R.string.tiles_hint), Modifier.fillMaxSize())
-            }
-        }
-    }
+/** The exact top-level destinations exposed on the Profile ("我的") screen for a given product. */
+internal fun profilePages(product: Int?): List<NavKey> = buildList {
+    add(AssistantSettingsKey)
+    add(WakeWordKey)
+    add(GlassesKey)
+    if (isDisplayProduct(product)) add(WifiNetworksKey)
+    add(PhoneAccessKey)
+    add(BackupKey())
+    add(AdvancedKey)
+    add(AboutKey)
 }
 
-/** One tile, with one gesture detector so a hold never also counts as a tap. */
-@Composable
-private fun Tile(id: String, model: SettingsViewModel, open: (NavKey) -> Unit, onLift: () -> Unit, onMove: (Offset) -> Unit, onDrop: (Float) -> Unit) {
-    val host = LocalHost.current
-    val pin = pinOf(id) ?: return
-    val restriction = when (pin) {
-        is GlassesPin -> languageRestriction(pin.key)
-        is TogglePin -> languageRestriction(pin.id)
-        is FeaturePin -> null
-    }
-    val blocked = restriction ?: stringResource(R.string.settings_locked)
-    val refused = stringResource(R.string.settings_not_sent)
-    var sheet by remember { mutableStateOf(false) }
-    val title: String
-    val state: String
-    val on: Boolean?
-    val locked: Boolean
-    val lockedWords: String
-    val busy: Boolean
-    val act: () -> Unit
-    when (pin) {
-        is TogglePin -> {
-            val toggle = model.toggles.byId(pin.id) ?: return
-            val now by toggle.on.collectAsState()
-            title = stringResource(toggle.label)
-            on = now && restriction == null
-            state = if (restriction != null) stringResource(R.string.ai_voice_phone) else stringResource(if (now) R.string.sum_on else R.string.sum_off)
-            locked = restriction != null
-            lockedWords = blocked
-            busy = false
-            act = { toggle.set(!now) }
-        }
-        is FeaturePin -> {
-            val face = featureFace(Feature.byId(pin.id) ?: return, model.features, model.hearing, open)
-            title = face.title
-            on = face.on
-            state = face.state
-            locked = !host.ready
-            lockedWords = blocked
-            busy = face.busy
-            act = face.act
-        }
-        is GlassesPin -> {
-            val key = pin.key
-            val info = host.settings.catalogue[key]
-            val spec = specOf(host.settings, key)
-            val value = host.state.valueOf(key, info)
-            title = spec.label
-            // Without RLDrive, a key with no svc31 field has nowhere to be written.
-            val nowhere = info?.writable != true || (info.viaDrive && host.state.unserved)
-            // A switch not read yet has no side to flip to.
-            locked = !host.ready || nowhere || restriction != null || (spec.control == Control.Toggle && value == null)
-            lockedWords = when {
-                restriction != null || !host.ready -> blocked
-                nowhere -> stringResource(R.string.settings_no_way_to_write)
-                else -> stringResource(R.string.settings_not_read)
-            }
-            busy = key in host.state.pending
-            on = if (spec.control == Control.Toggle) value?.let { asBool(it) != spec.invert } else null
-            state = value?.let { spec.words(it) } ?: stringResource(if (host.state.unserved) R.string.settings_not_set else R.string.settings_not_read)
-            // A slider, number or text opens the page that holds its editor.
-            val place = Topic.of(key)?.let(::placeOf) ?: return
-            act = {
-                if (on != null) {
-                    if (!host.settings.write(key, boolWire(info, !on != spec.invert))) host.notice.show(refused)
-                } else if (spec.control is Control.Choice) {
-                    sheet = true
-                } else {
-                    open(place)
-                }
-            }
-            LaunchedEffect(locked) { if (locked) sheet = false }
-            val c = spec.control
-            if (sheet && !locked && c is Control.Choice) {
-                val current = value?.trim().orEmpty()
-                ChoiceSheet(
-                    spec.label, c.shown(current, host.product).map { Triple(it.value, it.label, it.detail) }, current,
-                    onPick = { if (!host.settings.write(key, it)) host.notice.show(refused) }, onDismiss = { sheet = false },
-                )
-            }
-        }
-    }
-    val tap by rememberUpdatedState {
-        if (locked) {
-            host.haptics.tick(0.3f)
-            host.notice.show(lockedWords)
-        } else {
-            host.haptics.toggle()
-            act()
-        }
-    }
-    val lift by rememberUpdatedState(onLift)
-    val move by rememberUpdatedState(onMove)
-    val drop by rememberUpdatedState(onDrop)
-    val lit = on == true
-    val back by animateColorAsState(if (lit) Jarvis.colors.accent else Jarvis.colors.raised, tween(200), label = "tile")
-    val ink = if (lit) Jarvis.colors.canvas else Jarvis.colors.textPrimary
-    val dim by animateFloatAsState(if (locked) 0.45f else 1f, tween(200), label = "tile dim")
-    Column(
-        Modifier
-            .fillMaxSize()
-            .graphicsLayer { alpha = dim }
-            .clip(RoundedCornerShape(CARD_RADIUS))
-            .background(back)
-            .semantics(mergeDescendants = true) {
-                role = if (on != null) Role.Switch else Role.Button
-                if (on != null) toggleableState = ToggleableState(on)
-                onClick { tap(); true }
-                onLongClick { host.openDetails(id); true }
-            }
-            .pointerInput(id) {
-                awaitEachGesture {
-                    val down = awaitFirstDown()
-                    val held = awaitLongPressOrCancellation(down.id)
-                    if (held == null) {
-                        val up = currentEvent.changes.firstOrNull { it.id == down.id }
-                        if (up != null && !up.pressed && !up.isConsumed) {
-                            up.consume()
-                            tap()
-                        }
-                        return@awaitEachGesture
-                    }
-                    lift()
-                    var moved = 0f
-                    drag(held.id) { change ->
-                        val d = change.positionChange()
-                        moved += d.getDistance()
-                        move(d)
-                        change.consume()
-                    }
-                    drop(moved)
-                }
-            }
-            .padding(14.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(tileIcon(id), null, Modifier.size(22.dp), tint = ink)
-            Spacer(Modifier.weight(1f))
-            // Sent to the glasses and not yet seen back.
-            if (busy) ProgressRing(null, Modifier.size(16.dp), color = ink)
-        }
-        Column {
-            Text(title, style = Jarvis.type.label, color = ink, maxLines = lineLimit(2), overflow = TextOverflow.Ellipsis)
-            Text(state, style = Jarvis.type.label, color = if (lit) Color.Black.copy(alpha = 0.55f) else Jarvis.colors.textSecondary, maxLines = lineLimit(1), overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-/** A topic in a few words: where its main settings stand now. */
-@Composable
-private fun summary(topic: Topic, model: SettingsViewModel, state: SettingsState, product: Int?): String {
-    val context = LocalContext.current
-    val settings = model.settings
-    @Composable fun shown(key: String): String? = state.valueOf(key, settings.catalogue[key])?.let { specOf(settings, key).words(it) }
-    fun isOn(key: String): Boolean? = state.valueOf(key, settings.catalogue[key])?.let { asBool(it) != specOf(settings, key).invert }
-    val changed = topic.keys.count { state.changed(it, settings.catalogue[it]) }
-    val base = when (topic) {
-        Topic.META_AI -> {
-            val jCfg by model.jarvis.config.collectAsStateWithLifecycle()
-            val jSt by model.jarvis.state.collectAsStateWithLifecycle()
-            if (!jCfg.enabled) {
-                "已停用"
-            } else {
-                if (jSt.connected) "Mac 已连接 · ${jSt.connectionMode(jCfg)}"
-                else if (jCfg.autoDiscover) "Mac 未连接 · Tailscale 自动跟随"
-                else "Mac 未连接 · 手动连接"
-            }
-        }
-        Topic.NOTIFICATIONS -> {
-            val on by model.notifyChoice.enabled.collectAsStateWithLifecycle()
-            val muted by model.apps.muted.collectAsStateWithLifecycle()
-            if (!on) stringResource(R.string.sum_notify_off)
-            else listOfNotNull(
-                if (muted.isEmpty()) stringResource(R.string.sum_notify_all) else pluralStringResource(R.plurals.sum_notify_muted, muted.size, muted.size),
-                stringResource(R.string.sum_dnd).takeIf { isOn("sg_do_not_disturb") == true },
-            ).joinToString(" · ")
-        }
-        Topic.CONTROLS -> listOfNotNull(
-            shown("capture_mode")?.let { stringResource(R.string.sum_controls_press, it) },
-            shown("tap_and_hold_mapping")?.let { stringResource(R.string.sum_controls_hold, it) },
-        ).joinToString(" · ")
-        Topic.BAND -> ""
-        Topic.SOUND -> listOfNotNull(
-            shown("notification_volume")?.let { stringResource(R.string.sum_sound_volume, it) },
-            stringResource(R.string.sum_headphone).takeIf { isOn("sg_headphone_mode_enabled") == true },
-        ).joinToString(" · ")
-        Topic.HEARING -> {
-            val features by model.features.state.collectAsStateWithLifecycle()
-            val hearing = Feature.entries.filter { it.topic == Topic.HEARING && it.offeredOn(product) }
-            // Nothing read yet says nothing rather than all off.
-            val known = hearing.any { (features.standings[it] ?: Standing.UNKNOWN) != Standing.UNKNOWN }
-            hearing.filter { features.standings[it] == Standing.ON }
-                .map { stringResource(it.title) }.joinToString(" · ").ifEmpty { if (known) stringResource(R.string.sum_all_off) else "" }
-        }
-        Topic.WEAR -> listOfNotNull(
-            stringResource(R.string.sum_wear_detection).takeIf { isOn("wear_detection_enabled") == true },
-            stringResource(R.string.sum_battery_saver).takeIf { isOn("battery_saver_mode_enabled") == true },
-        ).joinToString(" · ")
-        Topic.CAMERA -> listOfNotNull(shown("resolution_and_framerate"), shown("video_duration_ms")).joinToString(" · ")
-        Topic.PHOTOS -> {
-            val mode by model.importChoice.mode.collectAsStateWithLifecycle()
-            val places by rememberOnResume { placesAllowed(context) }
-            listOf(stringResource(R.string.sum_import, stringResource(mode.title).lowercase(LocalLocale.current.platformLocale)), stringResource(if (places) R.string.sum_places_on else R.string.sum_places_off)).joinToString(" · ")
-        }
-        Topic.PRIVACY -> when (isOn("location_global_enabled")) {
-            true -> stringResource(R.string.sum_location_on)
-            false -> stringResource(R.string.sum_location_off)
-            null -> ""
-        }
-        Topic.PHONE -> {
-            val mirrorNotifications by model.notifyChoice.enabled.collectAsStateWithLifecycle()
-            val missing = key(mirrorNotifications) {
-                val count by rememberOnResume { phoneNeeds(mirrorNotifications).count { !it.granted(context) } }
-                count
-            }
-            if (missing == 0) stringResource(R.string.sum_access_all) else pluralStringResource(R.plurals.sum_access_missing, missing, missing)
-        }
-    }
-    val words = if (changed > 0) listOf(base, pluralStringResource(R.plurals.sum_changed, changed, changed)).filter { it.isNotEmpty() }.joinToString(" · ") else base
-    return if (topic == Topic.META_AI) words else words.replaceFirstChar { it.titlecase(LocalLocale.current.platformLocale) }
-}
-
-/** What a search finds: pages (title, words, place), Jarvis's own switches and glasses settings. */
-private class SearchHits(val pages: List<Triple<Int, Int?, NavKey>>, val toggles: List<JarvisToggle>, val keys: List<String>)
-
-private val assistantKeywords = listOf(
-    "jarvis", "mac", "ip", "tailscale", "usb", "token", "连接", "自动跟随", "备用", "地址", "令牌", "局域网",
-    "唤醒词", "插话", "打断", "追问", "试听", "小爱", "提示音", "音色", "播报", "翻页", "远程拍照",
-)
-
-internal fun matchesAssistantSettings(query: String): Boolean {
-    val term = query.trim().lowercase()
-    return term.isNotEmpty() && assistantKeywords.any { term in it || it in term }
-}
-
-/** Search only settings available in the device cards and the dedicated pages. */
-@Composable
-private fun searchHits(query: String, model: SettingsViewModel, product: Int?): SearchHits {
-    val needle = query.trim().lowercase()
-    // A word may be a stem, which then also catches the whole word typed out.
-    val pages = pageHits(product).filter { (title, words, key) ->
-        (key == AssistantSettingsKey && matchesAssistantSettings(needle)) ||
-            needle in stringResource(title).lowercase() ||
-            words?.let { stringResource(it).split(',') }.orEmpty().any { needle in it || (it.length >= 4 && it in needle) }
-    }
-    val toggles = model.toggles.all.filter { t ->
-        t.topic.shownOn(product) &&
-            (needle in stringResource(t.label).lowercase() || (t.note?.let { needle in stringResource(it).lowercase() } ?: false))
-    }
-    val keys = remember(needle, model.settings, product) {
-        Topic.deviceTopics.flatMap { it.keys }.filter { key ->
-            if (!model.settings.offeredInSettings(key, product)) return@filter false
-            val spec = specOf(model.settings, key)
-            needle in spec.label.lowercase() || needle.replace(' ', '_') in key || needle in spec.note.orEmpty().lowercase()
-        }.sortedBy { specOf(model.settings, it).label }.take(MAX_RESULTS)
-    }
-    return SearchHits(pages.sortedByDescending { it.third == AssistantSettingsKey }, toggles, keys)
-}
-
-/** The hits as rows, one lazy item each; rows work right where they are found. */
-private fun LazyListScope.searchResults(
-    hits: SearchHits,
-    open: (NavKey) -> Unit,
-) {
-    if (hits.pages.isEmpty() && hits.toggles.isEmpty() && hits.keys.isEmpty()) {
-        item(key = "nothing") {
-            Text(stringResource(R.string.nothing_found), style = Jarvis.type.body, color = Jarvis.colors.textSecondary, modifier = Modifier.padding(horizontal = SIDE, vertical = 12.dp))
-        }
-        return
-    }
-    items(hits.pages, key = { "p:${it.first}" }) { (title, _, key) -> NavRow(null, stringResource(title), null, onClick = { open(key) }) }
-    if (hits.toggles.isNotEmpty()) {
-        if (hits.pages.isNotEmpty()) item(key = "toggles-gap") { Spacer(Modifier.height(14.dp)) }
-        cardItems(hits.toggles, { "v:" + it.id }) { t -> JarvisToggleRow(t, overline = stringResource(t.topic.title)) }
-    }
-    if (hits.keys.isNotEmpty()) {
-        if (hits.pages.isNotEmpty() || hits.toggles.isNotEmpty()) item(key = "keys-gap") { Spacer(Modifier.height(14.dp)) }
-        cardItems(hits.keys, { "g:$it" }) { key ->
-            GlassesRow(key, overline = Topic.of(key)?.let { stringResource(it.title) })
-        }
-    }
-}
-
-internal fun displayPages(product: Int?): List<Triple<Int, Int?, NavKey>> = if (!isDisplayProduct(product)) emptyList() else listOf(
-    Triple(R.string.prompter_title, R.string.prompter_script, PrompterKey),
-    Triple(R.string.wifi_networks, R.string.search_words_wifi, WifiNetworksKey),
-)
-
-/** The pages search can find by name or by the comma-separated words they hold. */
-internal fun pageHits(product: Int?): List<Triple<Int, Int?, NavKey>> =
-    listOf(Triple(Topic.META_AI.title, null, AssistantSettingsKey)) +
-        Topic.deviceTopics.filter { it.shownOn(product) }.map {
-            Triple(it.title, if (it == Topic.HEARING) R.string.search_words_hearing else null, placeOf(it))
-        } +
-        displayPages(product) + listOf(
-            Triple(R.string.glasses_title, R.string.search_words_glasses, GlassesKey),
-            Triple(R.string.advanced_title, R.string.search_words_advanced, AdvancedKey),
-            Triple(R.string.backup_title, R.string.search_words_backup, BackupKey()),
-            Triple(R.string.about_title, R.string.search_words_about, AboutKey),
-            Triple(R.string.notify_apps_title, R.string.search_words_notify_apps, NotifyAppsKey),
-            Triple(R.string.settings_diagnostics, R.string.search_words_diagnostics, DeviceKey),
-            Triple(R.string.settings_event_log, R.string.search_words_event_log, EventLogKey),
-        )
-
-private const val MAX_RESULTS = 60
-private const val COLUMNS = 3
-private const val STILL_PX = 24f
 /** The strip the profile stage folds into under the bar. */
 private val STRIP = 148.dp
 /** Under the folded pair, before the sheet. */

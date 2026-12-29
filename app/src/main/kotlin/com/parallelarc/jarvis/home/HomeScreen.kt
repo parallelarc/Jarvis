@@ -49,8 +49,6 @@ import androidx.lifecycle.viewModelScope
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.connection.GlassesService
 import com.parallelarc.jarvis.core.connection.GlassesConnection
-import com.parallelarc.jarvis.core.connection.hasCamera
-import com.parallelarc.jarvis.core.connection.productId
 import com.parallelarc.jarvis.core.identity.IdentityStore
 import com.parallelarc.jarvis.core.media.Albums
 import com.parallelarc.jarvis.core.media.Capture
@@ -197,7 +195,6 @@ fun HomeScreen(
     onSetUp: () -> Unit,
     onRecoverPair: () -> Unit,
     onMedia: () -> Unit,
-    onLive: () -> Unit,
     onJarvisSettings: () -> Unit,
     model: HomeViewModel = hiltViewModel(),
 ) {
@@ -217,7 +214,6 @@ fun HomeScreen(
     val paired by model.paired.collectAsStateWithLifecycle()
     val seen by model.lastSeen.seen.collectAsStateWithLifecycle()
     val current by model.connection.pair.collectAsStateWithLifecycle()
-    val selectedProduct by model.lastSeen.product.collectAsStateWithLifecycle()
     val serial = state.target?.serial ?: state.info?.serial ?: current
     val currentSeen = serial?.let(seen::get)
     var renaming by remember { mutableStateOf<String?>(null) }
@@ -369,8 +365,7 @@ fun HomeScreen(
                 }
             }
             item(key = "places") {
-                val camera = hasCamera(productId(state.info?.build) ?: selectedProduct)
-                Places(onMedia, onLive, Modifier.appear(entrance, 2), camera = camera)
+                Places(onMedia, Modifier.appear(entrance, 2))
             }
         }
     }

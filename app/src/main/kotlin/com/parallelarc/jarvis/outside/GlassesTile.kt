@@ -45,8 +45,8 @@ class GlassesTile : TileService() {
         val glimpse = outside.glimpse.value
         when {
             !allows(Manifest.permission.BLUETOOTH_CONNECT) || glimpse.mood == Mood.ABSENT || glimpse.here -> open(null)
-            // Over Wi-Fi Bluetooth is paused on purpose: show what is happening instead of reconnecting.
-            glimpse.mood == Mood.RECORDING -> open(MainActivity.OPEN_LIVE)
+            // Over Wi-Fi Bluetooth is paused on purpose: open Jarvis instead of reconnecting.
+            glimpse.mood == Mood.RECORDING -> open(null)
             glimpse.mood == Mood.IMPORTING -> open(MainActivity.OPEN_GALLERY)
             // The tap lets the service start from the background; if the system says no all the same, the app starts it.
             else -> {

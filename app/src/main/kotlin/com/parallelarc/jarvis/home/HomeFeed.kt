@@ -414,13 +414,10 @@ fun Memories(
 @Composable
 fun Places(
     onMedia: () -> Unit,
-    onLive: () -> Unit,
     modifier: Modifier,
-    camera: Boolean = true,
 ) {
     Column(modifier) {
         NavRow(JarvisIcons.Gallery, stringResource(R.string.home_place_media), null, onMedia)
-        if (camera) NavRow(JarvisIcons.Live, stringResource(R.string.home_place_live), null, onLive)
     }
 }
 

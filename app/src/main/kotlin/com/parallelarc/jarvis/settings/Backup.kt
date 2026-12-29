@@ -22,7 +22,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -352,6 +351,9 @@ class Backups @Inject constructor(
                 (context.contentResolver.openOutputStream(uri, "wt") ?: error("no stream")).use {
                     it.write(envelope.toString(2).toByteArray(Charsets.UTF_8))
                 }
+                val now = System.currentTimeMillis()
+                prefs.edit().putLong(LAST, now).apply()
+                _last.value = now
             }
             log.add("Backup: saved pairing-only backup")
         } finally {
@@ -385,6 +387,10 @@ class Backups @Inject constructor(
     }
 
     internal suspend fun hasPairRecord(): Boolean = withContext(Dispatchers.IO) { identities.hasPairRecord() }
+
+    internal suspend fun chosenSerial(): String? = withContext(Dispatchers.IO) {
+        runCatching { identities.chosen()?.serial }.getOrNull()
+    }
 
     /** Extracts the single authorized pair from an encrypted pairing-only or legacy backup. */
     internal suspend fun unlockInitialPair(file: BackupFile.Encrypted, phrase: CharArray): IdentityBundle {
@@ -425,8 +431,9 @@ class Backups @Inject constructor(
     internal fun updatePair(change: PairUpdate) = launchRestore {
         val pair = change.after
         withContext(Dispatchers.IO) {
+            val targetSerial = connection.state.value.target?.serial
             identities.update(pair.serial) { saved ->
-                require(identities.currentSerial() == pair.serial && connection.state.value.target?.serial == pair.serial)
+                require(identities.currentSerial() == pair.serial && (targetSerial == null || targetSerial == pair.serial))
                 require(connection.state.value.link != LinkState.READY)
                 change.applyTo(saved)
             }
@@ -541,12 +548,6 @@ class Backups @Inject constructor(
                 }
             }
         }
-        backup.optJSONObject("notifications")?.let { o ->
-            notify.set(o.optBoolean("enabled", true))
-            notify.setOnlyLocked(o.optBoolean("onlyLocked", false))
-            o.optJSONArray("muted")?.let { a -> apps.restore(a.strings().toSet()) }
-        }
-        backup.optString("import").takeIf { it.isNotEmpty() }?.let { m -> runCatching { AutoImport.valueOf(m) }.getOrNull()?.let(import::set) }
         backup.optJSONObject("albums")?.let { o ->
             o.optString("photos").takeIf { it.isNotEmpty() }?.let(albums::setPhotos)
             o.optString("videos").takeIf { it.isNotEmpty() }?.let(albums::setVideos)
@@ -575,7 +576,6 @@ class Backups @Inject constructor(
             }
         }
         backup.optJSONArray("pins")?.let { a -> pins.set(a.strings()) }
-        if (backup.has("updates") && backup.optBoolean("updates") != updates.enabled.value) updates.setEnabled(backup.optBoolean("updates"))
 
         // Only decrypted backups may restore keys and accounts; plaintext files never overwrite credentials.
         val (identitiesRestored, activeIdentityChanged) = if (encrypted) {
@@ -724,10 +724,7 @@ class Backups @Inject constructor(
 @HiltViewModel
 class BackupModel @Inject constructor(val backups: Backups, val connection: GlassesConnection, val settings: GlassesSettings) : ViewModel()
 
-/** A backup waiting for the person's confirmation before restore starts. */
-private data class PendingRestore(val data: JSONObject, val encrypted: Boolean, val keepPair: Boolean = false)
-
-/** Save every setting to a file, or put a saved file back. */
+/** Encrypted pairing backup and recovery for the glasses identity. */
 @Composable
 fun BackupScreen(
     onboarding: Boolean = false,
@@ -737,75 +734,41 @@ fun BackupScreen(
     val resources = LocalResources.current
     val scope = rememberCoroutineScope()
     val glasses by model.connection.state.collectAsStateWithLifecycle()
-    val settings by model.settings.state.collectAsStateWithLifecycle()
     val last by model.backups.last.collectAsStateWithLifecycle()
     val restoring by model.backups.restoring.collectAsStateWithLifecycle()
     val restored by model.backups.restored.collectAsStateWithLifecycle()
-    // Off every time this page opens so keys are never exported by accident.
-    var includeKeys by remember { mutableStateOf(false) }
-    var showKeysWarning by remember { mutableStateOf(false) }
-    var askingCreatePassphrase by remember { mutableStateOf(false) }
-    var pendingSavePassphrase by remember { mutableStateOf<CharArray?>(null) }
     var pendingPairPassphrase by remember { mutableStateOf<CharArray?>(null) }
     var pairExported by remember { mutableStateOf(false) }
     var askingPairPassphrase by remember { mutableStateOf(false) }
     var hasPair by remember { mutableStateOf<Boolean?>(null) }
+    var storedSerial by remember { mutableStateOf<String?>(null) }
     var initialPairFile by remember { mutableStateOf<BackupFile.Encrypted?>(null) }
     var pendingInitialPair by remember { mutableStateOf<IdentityBundle?>(null) }
     var pairBlocked by remember { mutableStateOf(false) }
-    var locked by remember { mutableStateOf<BackupFile.Encrypted?>(null) }
     var pairingFile by remember { mutableStateOf<Pair<BackupFile.Encrypted, String>?>(null) }
     var pairingUpdate by remember { mutableStateOf<PairUpdate?>(null) }
-    val selectedSerial = glasses.target?.serial
-    var pending by remember { mutableStateOf<PendingRestore?>(null) }
+    val selectedSerial = glasses.target?.serial ?: storedSerial
     var problem by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     val ready = glasses.link == LinkState.READY
     val busy = restoring != null
-    val steps = restoring?.takeIf { it.second > 0 }?.let { (done, total) -> stringResource(R.string.backup_restoring, done, total) }
     // The last restore's outcome, until this page says something newer.
     val outcome = restored?.takeIf { !busy && problem == null }
     val done = outcome?.getOrNull()
     val pairConnected = ready && done?.pairSerial?.equals(glasses.target?.serial) == true
 
-    LaunchedEffect(restored, ready, selectedSerial) { hasPair = model.backups.hasPairRecord() }
+    LaunchedEffect(restored, ready, glasses.target?.serial) {
+        hasPair = model.backups.hasPairRecord()
+        storedSerial = model.backups.chosenSerial()
+    }
 
     DisposableEffect(Unit) {
         onDispose {
-            pendingSavePassphrase?.fill('\u0000')
-            pendingSavePassphrase = null
             pendingPairPassphrase?.fill('\u0000')
             pendingPairPassphrase = null
         }
     }
 
-    val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        val passphrase = pendingSavePassphrase
-        pendingSavePassphrase = null
-        if (uri == null) {
-            passphrase?.fill('\u0000')
-            return@rememberLauncherForActivityResult
-        }
-        scope.launch {
-            saving = true
-            try {
-                if (passphrase != null) {
-                    model.backups.saveEncrypted(uri, passphrase)
-                    includeKeys = false
-                } else {
-                    model.backups.save(uri)
-                }
-                problem = null
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                problem = resources.getString(R.string.backup_save_failed)
-            } finally {
-                passphrase?.fill('\u0000')
-                saving = false
-            }
-        }
-    }
     // Pairing export has its own launcher and passphrase: cancellation or recreation can never fall back to a full or plain save.
     val createPair = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val passphrase = pendingPairPassphrase
@@ -828,28 +791,6 @@ fun BackupScreen(
             } finally {
                 passphrase.fill('\u0000')
                 saving = false
-            }
-        }
-    }
-    val openFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            val file = try {
-                model.backups.read(uri)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Exception) {
-                null
-            }
-            when (file) {
-                is BackupFile.Plain -> {
-                    problem = null
-                    pending = PendingRestore(file.data, encrypted = false)
-                }
-                is BackupFile.Encrypted -> {
-                    problem = null
-                    locked = file
-                }
-                null -> problem = resources.getString(R.string.backup_not_ours)
             }
         }
     }
@@ -892,116 +833,61 @@ fun BackupScreen(
         }
     }
 
-    SettingsPage(stringResource(R.string.backup_title), light = 0.35f) {
-        if (ready && hasPair == true) item(key = "pair_backup") {
-            ValueRow(
-                stringResource(R.string.pair_backup_only), null,
-                onClick = if (busy || saving) null else ({ pairExported = false; askingPairPassphrase = true }),
-                busy = saving,
-                sub = stringResource(if (pairExported) R.string.pair_backup_saved else R.string.pair_backup_hint),
+    SettingsPage(stringResource(R.string.pair_backup_screen_title), light = 0.35f) {
+        item(key = "pairing") {
+            Rows(
+                if (ready && hasPair == true) row {
+                    ValueRow(
+                        stringResource(R.string.pair_backup_only),
+                        last?.let { dateWords(it) },
+                        onClick = if (busy || saving) null else ({ pairExported = false; askingPairPassphrase = true }),
+                        busy = saving,
+                        sub = stringResource(if (pairExported) R.string.pair_backup_saved else R.string.pair_backup_hint),
+                    )
+                } else null,
+                if (hasPair == false && !ready) row {
+                    ValueRow(
+                        stringResource(R.string.pair_restore_only), null,
+                        onClick = if (busy || saving) null else ({ selectInitialPairFile.launch(arrayOf("application/json", "text/plain", "*/*")) }),
+                        busy = busy,
+                        sub = stringResource(R.string.pair_restore_hint),
+                    )
+                } else null,
+                if (hasPair == true && !selectedSerial.isNullOrBlank() && !ready) row {
+                    ValueRow(
+                        stringResource(R.string.pair_refresh), null,
+                        onClick = if (busy || saving) null else ({ selectPairFile.launch(arrayOf("application/json", "text/plain", "*/*")) }),
+                        busy = busy,
+                        sub = stringResource(R.string.pair_refresh_hint),
+                    )
+                } else null,
             )
-        }
-        if (hasPair == false && !ready) item(key = "pair_restore") {
-            ValueRow(
-                stringResource(R.string.pair_restore_only), null,
-                onClick = if (busy || saving) null else ({ selectInitialPairFile.launch(arrayOf("application/json", "text/plain", "*/*")) }),
-                sub = stringResource(R.string.pair_restore_hint),
-            )
-        }
-        if (hasPair == true && !selectedSerial.isNullOrBlank() && !ready) item(key = "pair") {
-            ValueRow(
-                stringResource(R.string.pair_refresh), null,
-                onClick = if (busy || saving) null else ({ selectPairFile.launch(arrayOf("application/json", "text/plain", "*/*")) }),
-                sub = stringResource(R.string.pair_refresh_hint),
-            )
-        }
-        item(key = "save") {
-            Column {
-                Rows(
-                    {
-                        ToggleRow(
-                            stringResource(R.string.backup_include_keys),
-                            on = includeKeys,
-                            onChange = { on ->
-                                if (on) showKeysWarning = true else includeKeys = false
-                            },
-                            locked = saving,
-                        )
-                    },
-                    {
-                        ValueRow(
-                            stringResource(R.string.backup_save),
-                            when {
-                                includeKeys -> stringResource(R.string.backup_encrypted)
-                                settings.readAt == null -> stringResource(R.string.backup_jarvis_only)
-                                else -> null
-                            },
-                            onClick = if (saving) null else ({
-                                if (includeKeys) {
-                                    askingCreatePassphrase = true
-                                } else {
-                                    create.launch("jarvis-settings-${LocalDate.now()}.json")
-                                }
-                            }),
-                            busy = saving,
-                            sub = last?.let { stringResource(R.string.backup_sum_last, dateWords(it)) } ?: stringResource(R.string.backup_sum_never),
-                        )
-                    },
-                    {
-                        ValueRow(
-                            stringResource(R.string.backup_restore), null,
-                            onClick = if (busy) null else ({ openFile.launch(arrayOf("application/json", "text/plain", "*/*")) }),
-                            sub = when {
-                                busy -> steps
-                                done?.pairingOnly == true && done.freshPair -> stringResource(if (pairConnected) R.string.pair_restore_connected else R.string.pair_restore_waiting)
-                                done?.pairingOnly == true -> stringResource(if (pairConnected) R.string.pair_connected else R.string.pair_updated)
-                                done?.credentialsRestored == true -> stringResource(R.string.backup_restored_with_keys)
-                                done?.notWritten == 0 -> stringResource(R.string.backup_restored)
-                                else -> null
-                            },
-                            busy = busy,
-                        )
-                    },
-                )
-            }
         }
         item(key = "state") {
             Column {
-                problem?.let { Footnote(it, color = Jarvis.colors.signal) }
-                if (done != null && done.notWritten > 0) Footnote(pluralStringResource(R.plurals.backup_settings_not_restored, done.notWritten, done.notWritten), color = Jarvis.colors.signal)
-                if (done != null && !done.voiceChecked) Footnote(stringResource(R.string.language_recognition_unknown), color = Jarvis.colors.signal)
-                if (outcome?.isFailure == true) Footnote(stringResource(R.string.backup_restore_failed), color = Jarvis.colors.signal)
-                if (done != null && !done.pairingOnly && done.identitiesRestored > 0 && !ready) {
-                    Footnote(stringResource(R.string.backup_restored_pair_hint))
+                if (hasPair == true && !ready) {
+                    Footnote(stringResource(R.string.pair_backup_connect_hint))
                 }
+                problem?.let { Footnote(it, color = Jarvis.colors.signal) }
+                if (done?.pairingOnly == true) {
+                    Footnote(
+                        stringResource(
+                            when {
+                                done.freshPair && pairConnected -> R.string.pair_restore_connected
+                                done.freshPair -> R.string.pair_restore_waiting
+                                pairConnected -> R.string.pair_connected
+                                else -> R.string.pair_updated
+                            },
+                        ),
+                    )
+                }
+                if (outcome?.isFailure == true) Footnote(stringResource(R.string.backup_restore_failed), color = Jarvis.colors.signal)
                 if (onboarding && done != null && done.identitiesRestored > 0) {
                     Spacer(Modifier.height(16.dp))
                     WidePill(stringResource(R.string.onboard_continue), onContinue, Modifier.fillMaxWidth().padding(horizontal = SIDE))
                 }
             }
         }
-    }
-
-    if (showKeysWarning) {
-        KeysWarningSheet(
-            onConfirm = {
-                showKeysWarning = false
-                includeKeys = true
-            },
-            onDismiss = { showKeysWarning = false },
-        )
-    }
-
-    if (askingCreatePassphrase) {
-        PassphraseCreateSheet(
-            onConfirm = { passphrase ->
-                askingCreatePassphrase = false
-                pendingSavePassphrase?.fill('\u0000')
-                pendingSavePassphrase = passphrase
-                create.launch("jarvis-backup-${LocalDate.now()}.json")
-            },
-            onDismiss = { askingCreatePassphrase = false },
-        )
     }
 
     if (askingPairPassphrase) {
@@ -1078,83 +964,6 @@ fun BackupScreen(
                 model.backups.updatePair(change)
             },
             onDismiss = { pairingUpdate = null },
-        )
-    }
-
-    locked?.let { file ->
-        PassphraseUnlockSheet(
-            savedAt = file.savedAt,
-            onUnlock = { passphrase -> model.backups.unlockBackup(file, passphrase) },
-            onUnlocked = { unlocked ->
-                locked = null
-                scope.launch {
-                    val existing = model.backups.hasPairRecord()
-                    hasPair = existing
-                    when {
-                        unlocked.pair != null && existing -> pairBlocked = true
-                        unlocked.pair != null -> pendingInitialPair = unlocked.pair
-                        unlocked.backup != null -> pending = PendingRestore(unlocked.backup, encrypted = true, keepPair = existing)
-                    }
-                }
-            },
-            onDismiss = { locked = null },
-        )
-    }
-
-    pending?.let { item ->
-        val backup = item.data
-        val count = backup.optJSONObject("glasses")?.length() ?: 0
-        val pairsCount = if (item.encrypted) backup.optJSONObject("credentials")?.optJSONArray("identities")?.length() ?: 0 else 0
-        val savedAt = runCatching { Instant.parse(backup.optString("saved")).toEpochMilli() }.getOrNull()
-        val text = if (!item.encrypted) {
-            when {
-                count == 0 -> null
-                ready -> stringResource(R.string.backup_restore_text, count)
-                else -> stringResource(R.string.backup_restore_away, count)
-            }
-        } else {
-            val parts = mutableListOf<String>()
-            parts += if (item.keepPair) {
-                stringResource(R.string.backup_restore_keys_kept)
-            } else if (pairsCount > 0) {
-                pluralStringResource(R.plurals.backup_restore_keys_pairs, pairsCount, pairsCount)
-            } else {
-                stringResource(R.string.backup_restore_keys_only)
-            }
-            if (count > 0) {
-                parts += if (ready) stringResource(R.string.backup_restore_text, count) else stringResource(R.string.backup_restore_away, count)
-            }
-            parts.joinToString("\n\n")
-        }
-        ConfirmSheet(
-            savedAt?.let { stringResource(R.string.backup_restore_title, dateWords(it)) } ?: stringResource(R.string.backup_restore),
-            text,
-            stringResource(R.string.backup_restore),
-            onConfirm = {
-                problem = null
-                model.backups.startRestore(backup, encrypted = item.encrypted)
-            },
-            onDismiss = { pending = null },
-        )
-    }
-}
-
-/** Warning interstitial shown before enabling credential export. */
-@Composable
-private fun KeysWarningSheet(onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    JarvisSheet(onDismiss) {
-        SheetBody {
-            SheetTitle(stringResource(R.string.backup_keys_warn_title), stringResource(R.string.backup_keys_warn_intro))
-            Column(Modifier.padding(horizontal = SIDE).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(stringResource(R.string.backup_keys_warn_items), style = Jarvis.type.body, color = Jarvis.colors.textPrimary)
-                Text(stringResource(R.string.backup_keys_warn_risk), style = Jarvis.type.body, color = Jarvis.colors.signal)
-            }
-        }
-        SheetAnswers(
-            answer = stringResource(R.string.backup_keys_warn_confirm),
-            onAnswer = onConfirm,
-            back = stringResource(R.string.cancel),
-            onBack = onDismiss,
         )
     }
 }

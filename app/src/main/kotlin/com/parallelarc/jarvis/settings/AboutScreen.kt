@@ -12,18 +12,14 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.parallelarc.jarvis.BuildConfig
 import com.parallelarc.jarvis.R
-import com.parallelarc.jarvis.update.NEW_DISCUSSION_URL
-import com.parallelarc.jarvis.update.NEW_ISSUE_URL
-import com.parallelarc.jarvis.update.REPO_URL
 import com.parallelarc.jarvis.update.openLink
 
-/** What this is: Jarvis's version, the glasses' firmware, and the work it stands on. */
+/** What this is: Jarvis's version, the glasses' firmware, and open-source notices. */
 @Composable
 fun AboutScreen(model: SettingsViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val glasses by model.connection.state.collectAsStateWithLifecycle()
     val newer by model.updates.newer.collectAsStateWithLifecycle()
-    val looking by model.updates.enabled.collectAsStateWithLifecycle()
     SettingsPage(stringResource(R.string.about_title), light = 0.35f) {
         item(key = "versions") {
             Rows(
@@ -32,7 +28,7 @@ fun AboutScreen(model: SettingsViewModel = hiltViewModel()) {
                         "Jarvis",
                         "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                         onClick = null,
-                        sub = if (BuildConfig.DEBUG) stringResource(R.string.about_debug) else "Meta Ray-Ban Display · Jarvis 语音助手",
+                        sub = if (BuildConfig.DEBUG) stringResource(R.string.about_debug) else "Meta Ray-Ban Display · Jarvis",
                     )
                 },
                 newer?.let { release ->
@@ -46,25 +42,7 @@ fun AboutScreen(model: SettingsViewModel = hiltViewModel()) {
                     }
                 },
                 { ValueRow(stringResource(R.string.glasses_firmware), glasses.info?.build?.let(::firmwareWords) ?: stringResource(R.string.settings_unknown), onClick = null) },
-                { ValueRow("项目仓库", "parallelarc/Jarvis", onClick = { openLink(context, REPO_URL) }) },
             )
-        }
-        if (BuildConfig.TAGGED) {
-            item(key = "updates") {
-                Column(Modifier.padding(top = 14.dp)) {
-                    Rows({ ToggleRow(stringResource(R.string.update_look), looking, model.updates::setEnabled) })
-                }
-            }
-        }
-        item(key = "github") {
-            Column {
-                SectionLabel("GitHub")
-                Rows(
-                    { ValueRow(stringResource(R.string.about_report), null, onClick = { openLink(context, NEW_ISSUE_URL) }) },
-                    { ValueRow(stringResource(R.string.about_discuss), null, onClick = { openLink(context, NEW_DISCUSSION_URL) }) },
-                    { ValueRow(stringResource(R.string.about_star), null, onClick = { openLink(context, REPO_URL) }) },
-                )
-            }
         }
         item(key = "credits") {
             Column {

@@ -133,6 +133,17 @@ data class JarvisConfig(
     val fullDuplexBargeIn: Boolean = false,
     val continuousFollowUp: Boolean = true,
 ) {
+    /** Fixed optimal interaction defaults; only the optional fallback Mac address and token stay user-editable. */
+    internal fun enforced(): JarvisConfig = copy(
+        enabled = true,
+        autoDiscover = true,
+        hudEnabled = true,
+        handsFreeWake = true,
+        disableNativeHeyMeta = true,
+        fullDuplexBargeIn = false,
+        continuousFollowUp = true,
+    )
+
     internal fun requiresReconnect(next: JarvisConfig, autoConnected: Boolean): Boolean =
         enabled != next.enabled || autoDiscover != next.autoDiscover ||
             (!autoConnected && (serverUrl.trim() != next.serverUrl.trim() || token.trim() != next.token.trim()))
@@ -321,23 +332,13 @@ class JarvisBridge @Inject constructor(
     internal val neuAvailable = BuildConfig.HAS_NEUTTS && android.os.Process.is64Bit() &&
         "arm64-v8a" in android.os.Build.SUPPORTED_ABIS
     private val _speechVoice = MutableStateFlow(restoreSpeechVoice())
-    internal val speechVoice = _speechVoice.asStateFlow()
 
     private fun restoreSpeechVoice(): SpeechVoice {
-        val saved = prefs.getString("speech_voice", null)
-        val voice = SpeechVoice.saved(saved, neuAvailable)
-        if (saved == "wei" || saved == "hao") prefs.edit().putString("speech_voice", voice.id).apply()
+        val voice = SpeechVoice.resolved(neuAvailable)
+        if (prefs.getString("speech_voice", null) != voice.id) {
+            prefs.edit().putString("speech_voice", voice.id).apply()
+        }
         return voice
-    }
-
-    internal fun selectVoice(voice: SpeechVoice) {
-        if (_state.value.active || voice == _speechVoice.value) return
-        if (!neuAvailable && voice != SpeechVoice.XIAO_AI) return
-        prefs.edit().putString("speech_voice", voice.id).apply()
-        _speechVoice.value = voice
-        _state.update { if (it.playbackError != null) it.copy(lastError = "") else it }
-        prepareVoice()
-        scope.launch { pushDeviceState() }
     }
 
     private fun prepareVoice() {
@@ -431,9 +432,6 @@ class JarvisBridge @Inject constructor(
         }
     }
 
-    val voicePreviewAvailable = connection.state.map {
-        glassesAvailable(it.link == LinkState.READY, it.device?.mount, it.device?.hinge)
-    }.distinctUntilChanged()
     val configState = glassesConfig.state
     val virtualBandState = virtualBand.state
 
@@ -470,21 +468,33 @@ class JarvisBridge @Inject constructor(
             }
             editor.apply()
         }
-        // Apply defaults only when no explicit preference exists.
         val savedUrl = prefs.getString("server_url", null)
         val savedTok = prefs.getString("token", null)
-        val defaults = JarvisConfig()
-        return defaults.copy(
-            enabled = prefs.getBoolean("enabled", defaults.enabled),
-            autoDiscover = prefs.getBoolean("auto_discover", defaults.autoDiscover),
+        val cfg = JarvisConfig(
             serverUrl = (savedUrl ?: seedUrl).trim(),
             token = (savedTok ?: seedTok).trim(),
-            hudEnabled = prefs.getBoolean("hud_enabled", defaults.hudEnabled),
-            handsFreeWake = prefs.getBoolean("hands_free_wake", defaults.handsFreeWake),
-            disableNativeHeyMeta = prefs.getBoolean("disable_native_hey_meta", defaults.disableNativeHeyMeta),
-            fullDuplexBargeIn = prefs.getBoolean("full_duplex_barge_in", defaults.fullDuplexBargeIn),
-            continuousFollowUp = prefs.getBoolean("continuous_follow_up", defaults.continuousFollowUp),
-        )
+        ).enforced()
+        // Normalize any legacy preferences from earlier builds that allowed toggling these defaults.
+        if (
+            !prefs.getBoolean("enabled", true) ||
+            !prefs.getBoolean("auto_discover", true) ||
+            !prefs.getBoolean("hud_enabled", true) ||
+            !prefs.getBoolean("hands_free_wake", true) ||
+            !prefs.getBoolean("disable_native_hey_meta", true) ||
+            prefs.getBoolean("full_duplex_barge_in", false) ||
+            !prefs.getBoolean("continuous_follow_up", true)
+        ) {
+            prefs.edit()
+                .putBoolean("enabled", cfg.enabled)
+                .putBoolean("auto_discover", cfg.autoDiscover)
+                .putBoolean("hud_enabled", cfg.hudEnabled)
+                .putBoolean("hands_free_wake", cfg.handsFreeWake)
+                .putBoolean("disable_native_hey_meta", cfg.disableNativeHeyMeta)
+                .putBoolean("full_duplex_barge_in", cfg.fullDuplexBargeIn)
+                .putBoolean("continuous_follow_up", cfg.continuousFollowUp)
+                .apply()
+        }
+        return cfg
     }
 
     private fun routes(cfg: JarvisConfig) = bridgeRoutes(
@@ -849,7 +859,7 @@ class JarvisBridge @Inject constructor(
     }
 
     fun updateConfig(transform: (JarvisConfig) -> JarvisConfig) {
-        val next = transform(_config.value)
+        val next = transform(_config.value).enforced()
         prefs.edit()
             .putBoolean("enabled", next.enabled)
             .putBoolean("auto_discover", next.autoDiscover)
@@ -2857,31 +2867,6 @@ class JarvisBridge @Inject constructor(
                 ?: _history.value.firstOrNull { it.turnId == turnId }?.answer.orEmpty()
             renderLocalHudDocument(turnId, textSoFar, LocalHudMode.SPEAKING, force = true)
         }
-    }
-
-    /** Local preview uses the same two-clause queue as a reply, without opening the microphone. */
-    fun previewVoice() {
-        ensureStarted()
-        if (!hasGlasses() || _state.value.active || phoneSpeech != null) return
-        val turnId = "preview-${System.currentTimeMillis()}"
-        val clauses = listOf("你好，我是贾维斯。", "今天下午三点半，我们一起去散步吧。")
-        stopLocalSpeaker()
-        _state.update { cur ->
-            cur.copy(
-                phase = JarvisPhase.SPEAKING,
-                turnId = turnId,
-                lastError = if (cur.playbackError == null) cur.lastError else "",
-            )
-        }
-        val session = PhoneSpeechSession(turnId, syncHud = false, notifyServerDone = false)
-        phoneSpeech = session
-        session.start()
-        var cursor = 0
-        clauses.forEachIndexed { index, clause ->
-            session.onClause(index, clause, cursor, cursor + clause.length)
-            cursor += clause.length
-        }
-        session.end()
     }
 
     /** Answer text destined for the lens deck this phone renders itself (throttled while streaming, forced at the end). */

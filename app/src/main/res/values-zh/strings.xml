@@ -489,7 +489,10 @@
     <string name="settings_notifications_sub">将手机的通知发送到眼镜。关闭后，Jarvis 不再发送任何通知。</string>
     <string name="settings_notifications_locked">仅在手机锁定时</string>
     <string name="settings_notifications_locked_sub">你使用手机时，通知只留在手机上。</string>
-    <string name="topic_meta_ai">Jarvis 语音助手</string>
+    <string name="topic_meta_ai">Mac 连接</string>
+    <string name="mac_connection_title">Mac 连接</string>
+    <string name="wake_word_row_title">唤醒词</string>
+    <string name="wake_word_unset">未录入</string>
     <string name="topic_language">语言与语音</string>
     <string name="topic_notifications">通知与通话</string>
     <string name="topic_controls">控制</string>
@@ -1032,7 +1035,7 @@
     <string name="ww_done_body">说出“%1$s”即可唤醒眼镜。</string>
     <string name="ww_failed_title">眼镜未能录入该唤醒词</string>
     <string name="ww_failed_body">请戴上眼镜，在安静的地方重试。</string>
-    <string name="ww_no_link">请先开启“用你的模型回答”。</string>
+    <string name="ww_no_link">请先连接眼镜。</string>
     <string name="ww_turn_off">关闭</string>
     <string name="feature_gc">群组对话</string>
     <string name="feature_gc_about">与附近同样佩戴 Meta 眼镜的几个人进行眼镜对眼镜的交流。没有 Meta 密钥时群组不会加密：附近任何拥有合适设备的人都能收听。</string>
