@@ -45,19 +45,34 @@ class WifiUsersTest {
         assertEquals(listOf("import", "drop"), f.events)
     }
 
-    @Test fun idleTimeoutWaitsForBorrowerAndRechecksRenewedLease() = runBlocking {
+    @Test fun lastReleaseDuringAnImportDropsTheLinkWhenTheImportFinishes() = runBlocking {
+        val f = Fixture()
+        f.users.hold("web")
+        f.users.connectIfNeeded()
+        val finish = CompletableDeferred<Boolean>()
+        val task = async(start = CoroutineStart.UNDISPATCHED) { f.users.transfer { finish.await() } }
+        assertTrue(f.users.release("web"))
+        val cleanup = async(start = CoroutineStart.UNDISPATCHED) { f.users.closeIfIdle() }
+        assertFalse(cleanup.isCompleted)
+        finish.complete(true)
+        assertTrue(task.await())
+        cleanup.await()
+        assertEquals(listOf("lease", "drop"), f.events)
+    }
+
+    @Test fun releaseWaitsForBorrowerAndRechecksRenewedLease() = runBlocking {
         val f = Fixture()
         f.users.hold("web")
         f.users.connectIfNeeded()
         assertTrue(f.users.release("web"))
         val finish = CompletableDeferred<Boolean>()
         val task = async(start = CoroutineStart.UNDISPATCHED) { f.users.transfer { finish.await() } }
-        val timer = async(start = CoroutineStart.UNDISPATCHED) { f.users.closeIfIdle() }
-        assertFalse(timer.isCompleted)
+        val cleanup = async(start = CoroutineStart.UNDISPATCHED) { f.users.closeIfIdle() }
+        assertFalse(cleanup.isCompleted)
         f.users.hold("renewed")
         finish.complete(false)
         assertFalse(task.await())
-        timer.await()
+        cleanup.await()
         assertEquals(listOf("lease"), f.events)
         assertFalse(f.users.release("web"))
         assertTrue(f.users.release("renewed"))

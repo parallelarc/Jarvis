@@ -56,7 +56,6 @@ class WifiLink @Inject constructor(
         close = ::detach,
     )
     private var group: PhoneGroup? = null
-    private var idle: Job? = null
 
     // Guarded by [users]; a watcher acts only while its move is the latest.
     private var moves = 0
@@ -75,7 +74,6 @@ class WifiLink @Inject constructor(
     /** Lease messages arrive on DataX. No setup, teardown or waiting on that reader. */
     @Synchronized fun hold(id: String) {
         users.hold(id)
-        idle?.cancel()
         scope.launch {
             try {
                 users.connectIfNeeded()
@@ -87,11 +85,8 @@ class WifiLink @Inject constructor(
 
     @Synchronized fun release(id: String) {
         if (!users.release(id)) return
-        idle?.cancel()
-        idle = scope.launch {
-            delay(IDLE_MS)
-            users.closeIfIdle()
-        }
+        // Wait for an active import under the shared lock, then recheck for new leases.
+        scope.launch { users.closeIfIdle() }
     }
 
     override suspend fun transfer(receive: suspend () -> Boolean) = users.transfer(receive)
@@ -206,7 +201,6 @@ class WifiLink @Inject constructor(
     private fun say(text: String) = log.add("Wi-Fi link: $text")
 
     private companion object {
-        const val IDLE_MS = 30_000L
         const val IMPORT_JOIN_MS = 45_000L
         const val JOIN_MS = 30_000L
         const val RETRY_MS = 4_000L

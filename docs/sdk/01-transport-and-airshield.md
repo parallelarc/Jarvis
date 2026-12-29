@@ -51,7 +51,7 @@
 
 ### 主路径
 
-1. [MediaImport.overWifi](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/MediaImport.kt) 与系统租约共用 [WifiLink](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WifiLink.kt)。[WifiUsers](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WifiUsers.kt) 串行处理建链、导入和回收。正在导入时到达的租约可沿用该链路，原有租约到期也要等导入完成后再检查有无新租约。
+1. [MediaImport.overWifi](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/MediaImport.kt) 与系统租约共用 [WifiLink](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WifiLink.kt)。[WifiUsers](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WifiUsers.kt) 串行处理建链、导入和回收。正在导入时到达的租约可沿用该链路，最后一份租约结束时请求回收，不额外保活。若有导入，等导入完成后再检查有无新租约。
 2. 需要建链时，[Wifi.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Wifi.kt) 通过手机创建接入点，用蓝牙发送 `MT_JOIN_ACCESS_POINT (0x1010)`，携带网络名、口令、请求标识和带宽。检查 `MT_JOIN_ACCESS_POINT_RESULT (0x1011)` 的状态、地址和端口。
 3. 使用 `connection.addWifi(wifiTarget)` 在已有会话上切换传输。成功后请求目标资产，调用 `awaitOnCurrentSession` 等待接收。文件收尾规则见[相机手册](04-camera-and-media-pipeline.md)。
 4. 本次新建链路在清理阶段按持有状态执行 `connection.dropWifi()`、`MT_LEAVE_ACCESS_POINT (0x1012)` 和组清理。核对成功、失败和取消后的连接状态。
