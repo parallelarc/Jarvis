@@ -3185,6 +3185,28 @@ class JarvisHubTests(unittest.TestCase):
                 ws.send_json({"type": "mic.started", "turnId": followup_cmd["turnId"], "source": "glasses"})
 
 
+    def test_discovery_checks_live_phone_membership_at_health_and_welcome(self) -> None:
+        from starlette.websockets import WebSocketDisconnect
+
+        phone = "100.64.0.3"
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub(),
+                               trusted_tailnet_ips={phone})
+        headers = {"X-Jarvis-Discovery": "1"}
+        with TestClient(create_app(state), client=(phone, 50000)) as client:
+            self.assertNotIn("phoneDiscovery", client.get("/api/v1/health").json())
+            self.assertFalse(client.get("/api/v1/health", headers=headers).json()["phoneDiscovery"])
+            allowed = {phone}
+            state.phone_discovery = allowed.__contains__
+            self.assertTrue(client.get("/api/v1/health", headers=headers).json()["phoneDiscovery"])
+            allowed.clear()
+            with self.assertRaises(WebSocketDisconnect):
+                with client.websocket_connect("/ws/bridge", headers=headers):
+                    pass
+            self.assertFalse(state.device["phoneConnected"])
+            allowed.add(phone)
+            with client.websocket_connect("/ws/bridge", headers=headers) as ws:
+                self.assertEqual(ws.receive_json()["type"], "bridge.welcome")
+
     def test_tailscale_intranet_token_free_auth_and_csrf_origin_guard(self) -> None:
         from starlette.websockets import WebSocketDisconnect
         from unittest.mock import patch

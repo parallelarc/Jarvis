@@ -21,7 +21,11 @@
 | 移动网络下的 Tailscale 地址 | `http://<Mac-Tailscale-IP>:18768` |
 | 本机工具请求 | `/internal/glasses/*` 和 `/internal/phone/*` |
 
-[手机选址](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/BridgeLink.kt)先试配置地址，再依次考虑这台 Mac 上报的同网段 Wi-Fi 地址、Tailscale 地址和 USB 回环，去重后逐个尝试。追加局域网地址和回环要求已配置令牌。网段判断使用手机实际 IPv4 前缀，不能据此认定目标一定可达。HTTP 请求优先尝试当前已连通且仍符合条件的地址。
+**自动跟随。** 手机默认在首次启动和连接断开时[发现在线 Mac](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/TailnetDiscovery.kt)。仅在当前 VPN 有 Tailscale 地址特征时读取 Android 提供的 IPv4 单机路由，排除手机自身和内部 DNS。只请求这些设备默认端口的健康接口，不展开网段。每批最多 6 台，每次请求最多 2 秒。超过 32 个候选或同时发现多台可用 Jarvis 时暂停自动选择。多机在线时在目标机再次执行 `jarvis start`。已连通时不轮询其他设备。
+
+发现请求和自动连接均绑定该 VPN，不跟随重定向，不带手动令牌。请求头 `X-Jarvis-Discovery: 1` 让 Mac 在健康响应中额外返回 `phoneDiscovery`，按连接来源核对当前[本人 Android 节点](../../server/jarvis/handoff.py)，在 WebSocket 握手时再次核对。仅在服务在线且身份为 `jarvisd` 时尝试连接，收到 `bridge.welcome` 并核对 `state.endpoints.tailscaleUrl` 与目标一致后才发送设备状态。旧服务缺少 `phoneDiscovery` 时沿用其 Tailscale 对端认证。Android 路由本身无法证明设备所有者，自动发现面向可信私人网络。共享网络建议关闭自动跟随、指定可信地址。
+
+**备用连接。** 没有发现在线服务时，跳过本轮已核对的设备，避免用旧令牌重试已拒绝的地址。[手动选址](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/BridgeLink.kt)先试配置地址，再依次考虑这台 Mac 上报的同网段 Wi-Fi 地址、Tailscale 地址和 USB 回环，去重后逐个尝试。追加局域网地址和回环要求已配置令牌。自动连接不覆盖手动地址和凭据，HTTP 请求仅走当前自动连接。已完成的待发录音按原 Mac 上报的 Tailscale 地址归属，缺少时沿用手动地址。切到其他 Mac 时留在手机，切回后再补交。
 
 `device.state` 分别声明输入与合成能力。两项同时上报时，手机与 Mac 之间不得传实时音频帧。第 3 节按方向说明兼容行为。
 
@@ -51,7 +55,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ### 连接就绪与熄屏
 
-[手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)收到 `bridge.welcome` 才发布在线状态、上报设备和补交队列。单次建连含等待欢迎消息最多 9 秒。候选全部失败后退避 1 至 6 秒，默认网络变化或眼镜唤醒可提前结束等待。补交仍按[原轮次](#34-重传与留存)处理。
+[手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)收到 `bridge.welcome` 才发布在线状态、上报设备和补交队列。单次建连含等待欢迎消息最多 9 秒。候选全部失败后退避 1 至 6 秒，默认网络、设备路由变化或眼镜唤醒可提前结束等待。补交仍按[原轮次](#34-重传与留存)处理。
 
 默认网络变化或唤醒时，先向现有连接发送应用层 `ping`，服务返回 `pong`。交互期间长时间没有下行消息也会触发检查。有效下行即可清除未应答计数。连续两次各等 8 秒仍无应答才重连，发送队列有积压时最多等四次。计时用手机运行时间，排除深睡。底层明确报告关闭或失败时直接进入重连。
 
@@ -145,7 +149,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 旧机先关闭指令入口再应答，随后关闭监听、断开 WebSocket。失去上线资格后拒绝 HTTP 和本机工具调用，在 `turn/start` 与 `turn/steer` 前再次核对登记。既有 SSH 组继续通过共享登记中心确认交还，加入方[卸载并清理数据](../../server/jarvis/README.md#更新与卸载)时通过 `leave` 退出。独立安装的 Mac 不同步语音去重记录。
 
-**断线补交**　[手机待发队列](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceOutbox.kt)在发送前保存已编码的文件请求。WebSocket 不可用时尝试 HTTP，重连后按原标识重发。HTTP 补交时若眼镜桥接与手机合成能力未就绪，关闭本轮播报与投屏。Mac 确认接收后删除对应待发项。已摘下、停止或被新一轮取代的输入按 `deferred` 补交。
+**断线补交**　[手机待发队列](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceOutbox.kt)在发送前保存已编码的文件请求。连接可用但 WebSocket 发送失败时可尝试 HTTP。自动跟随期间断线则等待原主机重新就绪，按原标识重发。HTTP 补交时若眼镜桥接与手机合成能力未就绪，关闭本轮播报与投屏。Mac 确认接收后删除对应待发项。已摘下、停止或被新一轮取代的输入按 `deferred` 补交。
 
 **重传边界**　`turnId` 允许 1 至 40 个字母、数字、下划线或连字符。省略时生成新标识，不能据此去重。[VoiceArchive](../../server/jarvis/voice_archive.py)按标识保存原件，同标识同内容的重传直接确认，内容或格式不符返回 `TURN_ID_CONFLICT`。同机去重依赖原文件。跨机还要在[登记中心](../../server/jarvis/hosts.py)按标识与内容摘要核对，已登记的同一笔输入不会再次提交。登记中心不可达时，上传接口返回 503 或断开 WebSocket，手机保留待发项。接收回执只证明文件已保存。写入后若服务在提交 Codex 前退出，仍可能缺少回答。不可据此自动重试有副作用的操作。
 

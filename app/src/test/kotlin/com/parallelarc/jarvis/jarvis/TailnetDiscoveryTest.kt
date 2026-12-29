@@ -1,0 +1,128 @@
+package com.parallelarc.jarvis.jarvis
+
+import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TailnetDiscoveryTest {
+    private val local = "100.64.0.3"
+    private val first = "100.64.0.1"
+    private val second = "100.64.0.2"
+    private val client = OkHttpClient()
+    private fun base(ip: String) = "http://$ip:18768"
+
+    @Test fun exactVpnDeviceRoutesOnly() {
+        val routes = listOf(
+            local to 32, first to 32, first to 32, second to 32,
+            "100.100.100.100" to 32, "100.64.0.0" to 10, "100.68.2.0" to 24,
+            "100.128.1.2" to 32, "100.63.1.2" to 32, "192.168.1.3" to 32,
+            "100.69.1.2:18769" to 32, "100.64.1.03" to 32, "100.64.1.300" to 32,
+        )
+        assertEquals(listOf(first, second), tailnetPeers(setOf(local), routes))
+        assertTrue(tailnetPeers(setOf("192.168.1.2"), routes).isEmpty())
+        assertTrue(tailnetPeers(setOf(local), listOf("100.64.0.0" to 10)).isEmpty())
+    }
+
+    @Test fun initialDiscoveryAndBothDirectionsOfHandoffNeedNoSavedUrl() = runBlocking {
+        val defaults = JarvisConfig()
+        assertTrue(defaults.autoDiscover)
+        assertFalse(defaults.configured)
+        val peers = listOf(first, second)
+        var online = ""
+        suspend fun find() = discoverBridge(peers, client) { it.base == online }
+        assertNull(find().route)
+        for (ip in listOf(first, second, first)) {
+            online = base(ip)
+            val result = find()
+            assertEquals(online, result.route?.base)
+            assertTrue(result.route!!.discovered)
+        }
+        assertTrue(discoverBridge(peers, client) { true }.ambiguous)
+        assertTrue(discoverBridge(List(33) { "100.64.5.$it" }, client) { error("no calls") }.ambiguous)
+    }
+
+    @Test fun rejectOtherServicesOfflineOrDeniedPhonesAndAcceptLegacyPersonalMac() {
+        val ok = """{"ok":true,"service":"jarvisd"}"""
+        assertTrue(discoveryHealth(ok))
+        assertTrue(discoveryHealth(JSONObject(ok).put("phoneDiscovery", true).toString()))
+        assertFalse(discoveryHealth(JSONObject(ok).put("phoneDiscovery", false).toString()))
+        assertFalse(discoveryHealth(JSONObject(ok).put("phoneDiscovery", "true").toString()))
+        assertFalse(discoveryHealth("""{"ok":false,"service":"jarvisd"}"""))
+        assertFalse(discoveryHealth("""{"ok":true,"service":"something else"}"""))
+        assertFalse(discoveryHealth("not JSON"))
+    }
+
+    @Test fun rejectedPeerIsNeverRetriedWithSavedCredentials() = runBlocking {
+        val transport = client.newBuilder().addInterceptor { chain ->
+            val request = chain.request()
+            check(request.url.encodedPath == "/api/v1/health")
+            check(request.header("Authorization") == null && request.header("X-Jarvis-Discovery") == "1")
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"ok":true,"service":"jarvisd","phoneDiscovery":false}""".toResponseBody()).build()
+        }.build()
+        val stale = BridgeRoute(base(first), client, "stale")
+        val usb = BridgeRoute("http://127.0.0.1:18768", client, "manual")
+        val rejected = discoverBridge(listOf(first), transport)
+        assertEquals(listOf(usb), rejected.candidates { listOf(stale, usb) })
+        assertEquals(listOf(stale, usb), DiscoveryResult().candidates { listOf(stale, usb) })
+        val live = discoverBridge(listOf(second), client) { true }
+        assertEquals(base(second), live.candidates { error("do not read manual credentials") }.single().base)
+        val split = discoverBridge(listOf(first, second), client) { true }
+        assertTrue(split.candidates { error("do not choose a host") }.isEmpty())
+    }
+
+    @Test fun automaticHttpAndSocketRequestsNeverInheritTheConfiguredToken() {
+        val route = BridgeRoute(base(second), client, "old", discovered = true)
+        for (url in listOf(normalizeBridgeWsUrl(route.base), "${route.base}/api/v1/history")) {
+            val request = route.request(url).build()
+            assertNull(request.header("Authorization"))
+            assertEquals("1", request.header("X-Jarvis-Discovery"))
+        }
+        val manual = BridgeRoute(base(first), client, "old")
+        assertEquals("Bearer old", manual.request(manual.base).build().header("Authorization"))
+        assertNull(manual.request(manual.base).build().header("X-Jarvis-Discovery"))
+    }
+
+    @Test fun welcomeMustMatchTheContactedDevice() {
+        val route = BridgeRoute(base(first), client, discovered = true)
+        val msg = JSONObject().put("type", "bridge.welcome")
+        assertFalse(route.acceptsWelcome(msg))
+        val endpoints = JSONObject().put("tailscaleUrl", base(second))
+        msg.put("state", JSONObject().put("ok", true).put("endpoints", endpoints))
+        assertFalse(route.acceptsWelcome(msg))
+        endpoints.put("tailscaleUrl", base(first))
+        assertTrue(route.acceptsWelcome(msg))
+        msg.put("type", "state.sync")
+        assertFalse(route.acceptsWelcome(msg))
+    }
+
+    @Test fun unsentAndLegacyVoiceStayWithTheirOriginalMac() {
+        val home = Files.createTempDirectory("outbox-switch").toFile()
+        try {
+            val old = voiceHost(base(first), "http://127.0.0.1:18768")
+            val other = voiceHost(base(second), "http://127.0.0.1:18768")
+            val box = VoiceOutbox(home)
+            box.enqueue("legacy", """{"turnId":"legacy"}""")
+            box.enqueueForHost("new", JSONObject().put("turnId", "new"), old)
+            val restored = VoiceOutbox(home)
+            for (file in restored.pending()) {
+                assertNull(restored.readForHost(file, other, old))
+                val msg = restored.readForHost(file, old, old)!!
+                assertEquals(file.nameWithoutExtension, msg.getString("turnId"))
+                assertFalse(msg.has("host"))
+            }
+            assertEquals(2, restored.pending().size)
+        } finally {
+            home.deleteRecursively()
+        }
+    }
+}

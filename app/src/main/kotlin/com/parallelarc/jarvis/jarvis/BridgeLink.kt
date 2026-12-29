@@ -2,6 +2,7 @@ package com.parallelarc.jarvis.jarvis
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.SystemClock
@@ -61,11 +62,20 @@ internal class BridgeSignals(context: Context) : AutoCloseable {
     private val observer = object : ConnectivityManager.NetworkCallback() {
         private var current: Network? = null
         private var transports: List<Boolean>? = null
+        private var routes: Set<android.net.IpPrefix>? = null
 
         override fun onAvailable(network: Network) {
             current = network
             transports = null
+            routes = null
             notifyChange()
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+            if (network != current) return
+            val next = properties.routes.mapTo(mutableSetOf()) { it.destination }
+            if (routes != null && routes != next) notifyChange()
+            routes = next
         }
 
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {

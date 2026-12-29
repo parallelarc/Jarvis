@@ -26,6 +26,7 @@ class Network:
     owner: int
     address: str
     peers: frozenset[str]
+    phones: frozenset[str] = frozenset()
 
 
 def parse_status(raw: str | bytes) -> Network | None:
@@ -36,7 +37,7 @@ def parse_status(raw: str | bytes) -> Network | None:
     owner = me.get("UserID")
 
     def address(node):
-        if (node.get("OS") != "macOS" or type(node.get("UserID")) is not int
+        if (type(node.get("UserID")) is not int
                 or node["UserID"] != owner or not node.get("ID")
                 or node.get("Online") is not True or node.get("Tags") or node.get("AltSharerUserID")
                 or node.get("Expired") or node.get("ShareeNode")):
@@ -47,12 +48,15 @@ def parse_status(raw: str | bytes) -> Network | None:
                 return str(ip)
         return None
 
-    own = address(me)
+    own = address(me) if me.get("OS") == "macOS" else None
     if status.get("BackendState") != "Running" or type(owner) is not int or owner <= 0 or not own:
         raise HostError("无法核实本机的 Tailscale 账号，请检查连接后重试。")
-    peers = frozenset(ip for node in (status["Peer"] or {}).values()
-                      if node.get("ID") != me["ID"] and (ip := address(node)) and ip != own)
-    return Network(owner, own, peers)
+    def devices(*platforms):
+        return frozenset(ip for node in (status["Peer"] or {}).values()
+                         if node.get("OS") in platforms and node.get("ID") != me["ID"]
+                         and (ip := address(node)) and ip != own)
+
+    return Network(owner, own, devices("macOS"), devices("android", "Android"))
 
 
 def network() -> Network | None:

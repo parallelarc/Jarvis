@@ -51,6 +51,17 @@ class NetworkTests(unittest.TestCase):
                 self.status["Peer"]["other"] = dict(self.other, **fields)
                 self.assertFalse(self.parse().peers)
 
+    def test_discovery_phones_never_gain_mac_takeover_rights(self):
+        phone = dict(self.other, ID="phone", OS="android", TailscaleIPs=["100.64.0.3"])
+        self.status["Peer"]["phone"] = phone
+        self.assertEqual(self.parse().phones, {"100.64.0.3"})
+        self.assertEqual(self.parse().peers, {"100.64.0.2"})
+        for fields in (dict(UserID=9), dict(Online=False), dict(Tags=["tag:other"]),
+                       dict(AltSharerUserID=8), dict(Expired=True), dict(ShareeNode=True)):
+            with self.subTest(fields=fields):
+                self.status["Peer"]["phone"] = dict(phone, **fields)
+                self.assertFalse(self.parse().phones)
+
     def test_missing_owner_and_unverified_network_cannot_start_a_handoff(self):
         for changes in (dict(UserID=None), dict(Tags=["tag:shared"]), dict(Online=False)):
             self.status["Self"] = dict(self.me, **changes)

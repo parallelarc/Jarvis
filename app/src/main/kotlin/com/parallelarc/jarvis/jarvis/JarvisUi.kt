@@ -59,8 +59,9 @@ fun JarvisHomeCard(
         }
         val error = if (st.lastError.startsWith("CODEX_ERROR:")) "Jarvis 暂时无法回答，请在电脑上查看" else st.lastError
         val statusLine = when {
-            !cfg.configured -> "尚未配置 Mac 主控（请前往「我的」配置）"
-            !st.connected -> "未连接 Mac jarvisd" + if (error.isNotBlank()) " · $error" else ""
+            !st.connected && cfg.autoDiscover -> st.discoveryHint.ifBlank { "正在通过 Tailscale 查找 Jarvis" }
+            !cfg.configured && !st.connected -> "请在「我的」配置 Mac 或开启自动跟随"
+            !st.connected -> "未连接 Mac" + if (error.isNotBlank()) " · $error" else ""
             !glassesReady -> "已连接 Mac，等待眼镜连接"
             st.phase == JarvisPhase.RECORDING -> "正在通过眼镜收音"
             st.phase == JarvisPhase.THINKING -> "正在等待 Jarvis 回答"
@@ -109,6 +110,10 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
     var probing by remember { mutableStateOf(false) }
     var probeInfo by remember { mutableStateOf<String?>(null) }
     var probeProblem by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(st.connected, st.macTailscaleUrl, cfg.serverUrl) {
+        probeInfo = null
+        probeProblem = null
+    }
     var armingRobusta by remember { mutableStateOf(false) }
     var robustaNote by remember { mutableStateOf<String?>(null) }
     var robustaProblem by remember { mutableStateOf<String?>(null) }
@@ -121,35 +126,44 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
                     title = "启用 Jarvis 眼镜桥",
                     on = cfg.enabled,
                     onChange = { on -> bridge.updateConfig { it.copy(enabled = on) } },
-                    sub = if (st.connected) "已连接 · ${st.masterThreadName}" else if (cfg.enabled) "等待连接到 jarvisd" else "已停用",
+                    sub = if (st.connected) "已连接 · ${st.masterThreadName}" else if (cfg.enabled) "等待连接到 Mac" else "已停用",
                 )
             },
             if (cfg.enabled) ({
-                ValueRow(
-                    title = "Mac 服务地址",
-                    value = cfg.serverUrl.ifBlank { "未设置" },
-                    onClick = { editingUrl = true },
-                    sub = if (st.macTailscaleUrl.isNotBlank()) {
-                        "已检测到 Mac Tailscale 5G 地址：${st.macTailscaleUrl}（点击可一键切换）"
-                    } else {
-                        "局域网 http://<Mac-IP>:18768、USB 127.0.0.1:18768 或 Tailscale 100.x.y.z:18768"
+                ToggleRow(
+                    title = "通过 Tailscale 自动跟随 Mac",
+                    on = cfg.autoDiscover,
+                    onChange = { on -> bridge.updateConfig { it.copy(autoDiscover = on) } },
+                    sub = when {
+                        !cfg.autoDiscover -> "使用手动设置的地址"
+                        st.connected && st.autoConnected -> "已自动连接 · ${st.macTailscaleUrl}"
+                        st.connected -> "已通过备用地址连接"
+                        else -> st.discoveryHint.ifBlank { "正在查找在线的 Jarvis" }
                     },
                 )
             }) else null,
             if (cfg.enabled) ({
+                ValueRow(
+                    title = if (cfg.autoDiscover) "备用服务地址" else "Mac 服务地址",
+                    value = cfg.serverUrl.ifBlank { if (cfg.autoDiscover) "选填" else "未设置" },
+                    onClick = { editingUrl = true },
+                    sub = if (cfg.autoDiscover) "自动连接无需填写。局域网和 USB 可手动配置" else "可选择局域网、USB 或 Tailscale 地址",
+                )
+            }) else null,
+            if (cfg.enabled && (!cfg.autoDiscover || cfg.serverUrl.isNotBlank())) ({
                 val maskedTok = when {
                     cfg.token.isNotBlank() -> "已设置"
                     cfg.isTailscaleTarget -> "Tailscale 免令牌"
                     else -> "未设置"
                 }
                 ValueRow(
-                    title = "访问令牌 (Token)",
+                    title = if (cfg.autoDiscover) "备用地址令牌" else "访问令牌 (Token)",
                     value = maskedTok,
-                    sub = "Mac 核验通过的 Tailscale 设备可留空，其他连接需要令牌",
+                    sub = if (cfg.autoDiscover) "自动发现的 Mac 不会收到此令牌" else "Mac 核验通过的 Tailscale 设备可留空，其他连接需要令牌",
                     onClick = { editingToken = true },
                 )
             }) else null,
-            if (cfg.enabled && cfg.configured) ({
+            if (cfg.enabled && (st.connected || cfg.configured)) ({
                 ValueRow(
                     title = "测试 Mac 连接",
                     value = probeInfo ?: if (st.connected) "在线" else "点击测试",
@@ -162,7 +176,7 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
                             try {
                                 val ms = bridge.probe(cfg)
                                 probeInfo = "${ms} ms"
-                                bridge.restartConnection()
+                                if (!st.connected) bridge.restartConnection()
                             } catch (e: Exception) {
                                 probeInfo = null
                                 probeProblem = "连接失败：${e.message}"
@@ -284,11 +298,11 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
             sub = "填写局域网、USB 或 Tailscale 地址和端口。请在令牌栏单独填写凭据",
             hint = "http://192.168.1.16:18768",
             keyboard = KeyboardType.Uri,
-            valid = ::isValidJarvisServerUrl,
+            valid = { (cfg.autoDiscover && it.isBlank()) || isValidJarvisServerUrl(it) },
             extra = { set ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (st.macTailscaleUrl.isNotBlank()) {
-                        ActionPill("Tailscale 5G", { set(st.macTailscaleUrl) }, quiet = false)
+                        ActionPill("Tailscale", { set(st.macTailscaleUrl) }, quiet = false)
                     }
                     if (st.macLanUrl.isNotBlank()) {
                         ActionPill("局域网", { set(st.macLanUrl) }, quiet = true)
