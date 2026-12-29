@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -306,7 +307,10 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                         )
                     }
                     entry<JarvisChatKey>(metadata = crossFade(SETTINGS_FADE_MS)) {
-                        JarvisChatScreen()
+                        JarvisChatScreen(
+                            onSettings = { open(AssistantSettingsKey) },
+                            bottomBarClearance = if (imeVisible) 0.dp else JARVIS_BOTTOM_BAR_HEIGHT,
+                        )
                     }
                     entry<DeviceKey> { DeviceScreen() }
                     entry<OnboardingKey> { key ->
@@ -481,6 +485,7 @@ private fun BottomTabItem(
     )
     Column(
         modifier
+            .fillMaxHeight()
             .clip(RoundedCornerShape(18.dp))
             .background(pillBg)
             .clickable(role = Role.Tab, onClick = onClick)
@@ -490,7 +495,7 @@ private fun BottomTabItem(
         verticalArrangement = Arrangement.Center,
     ) {
         Box {
-            Icon(icon, label, Modifier.size(21.dp), tint = tint)
+            Icon(icon, null, Modifier.size(21.dp), tint = tint)
             if (badgeDot) {
                 Box(
                     Modifier

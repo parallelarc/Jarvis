@@ -13,12 +13,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,19 +36,21 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -60,7 +60,6 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -78,16 +77,23 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.parallelarc.jarvis.core.design.Jarvis
+import com.parallelarc.jarvis.settings.SearchField
 import com.parallelarc.jarvis.ui.JarvisIcons
 import com.parallelarc.jarvis.ui.copy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 val JARVIS_BOTTOM_BAR_HEIGHT: Dp = 68.dp
 
-private val USER_BUBBLE_FILL = Color(0xFF162231)
-private val USER_BUBBLE_BORDER = Color(0x2464D2FF)
+internal fun filterHistory(turns: List<JarvisChatTurn>, search: String): List<JarvisChatTurn> {
+    val term = search.trim()
+    if (term.isEmpty()) return turns
+    return turns.filter { it.question.contains(term, ignoreCase = true) || it.answer.contains(term, ignoreCase = true) }
+}
+
+private enum class CopyPart { QUESTION, ANSWER }
 
 @HiltViewModel
 class JarvisChatViewModel @Inject constructor(
@@ -97,21 +103,31 @@ class JarvisChatViewModel @Inject constructor(
 /** Read-only history of the glasses conversation. */
 @Composable
 fun JarvisChatScreen(
+    onSettings: () -> Unit,
     bottomBarClearance: Dp = JARVIS_BOTTOM_BAR_HEIGHT,
     model: JarvisChatViewModel = hiltViewModel(),
 ) {
     val bridge = model.jarvis
     val turns by bridge.history.collectAsStateWithLifecycle()
     val loading by bridge.historyLoading.collectAsStateWithLifecycle()
+    val failed by bridge.historyRefreshFailed.collectAsStateWithLifecycle()
+    val state by bridge.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
     val colors = Jarvis.colors
     val context = LocalContext.current
     var preview by remember { mutableStateOf<String?>(null) }
-    var copied by remember { mutableStateOf<String?>(null) }
+    var copied by remember { mutableStateOf<Pair<String, CopyPart>?>(null) }
     var search by rememberSaveable { mutableStateOf("") }
     var replay by remember { mutableStateOf<String?>(null) }
-    val visible = remember(turns, search) {
-        turns.filter { it.question.contains(search.trim(), true) || it.answer.contains(search.trim(), true) }
+    val visible = remember(turns, search) { filterHistory(turns, search) }
+    val list = key(search.trim()) { rememberLazyListState() }
+    val status = when {
+        loading -> "正在同步"
+        !state.connected -> "离线 · 本地记录"
+        failed -> "同步失败"
+        else -> "Mac 已连接"
     }
+    val count = if (search.isBlank()) "近期 ${turns.size} 条" else "匹配 ${visible.size} / ${turns.size} 条"
     LaunchedEffect(bridge) { bridge.refreshHistory() }
     LaunchedEffect(copied) {
         if (copied != null) {
@@ -128,54 +144,67 @@ fun JarvisChatScreen(
             .navigationBarsPadding().imePadding().padding(bottom = bottomBarClearance),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 10.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("对话记录", style = Jarvis.type.body.copy(fontSize = 20.sp, fontWeight = FontWeight.Medium),
-                color = colors.textPrimary, modifier = Modifier.weight(1f))
-            if (loading) PulsingDot(colors.accent)
-            else Text("刷新", color = colors.accent, modifier = Modifier.clickable { bridge.refreshHistory() }.padding(10.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text("对话记录", style = Jarvis.type.heading, color = colors.textPrimary)
+                Text("$status · $count", style = Jarvis.type.label, color = colors.textSecondary)
+            }
+            if (visible.isNotEmpty() && list.canScrollBackward) {
+                QuietIconAction(JarvisIcons.ChevronDown, "最新", tint = colors.accent) {
+                    scope.launch { list.animateScrollToItem(0) }
+                }
+            }
+            if (loading) {
+                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { PulsingDot(colors.accent) }
+            } else {
+                Box(
+                    Modifier.clip(CircleShape).clickable(role = Role.Button) {
+                        if (state.connected) bridge.refreshHistory() else onSettings()
+                    }
+                        .heightIn(min = 48.dp).padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val action = when {
+                        !state.connected -> "连接设置"
+                        failed -> "重试"
+                        else -> "刷新"
+                    }
+                    Text(action, style = Jarvis.type.body, color = colors.accent)
+                }
+            }
         }
-        BasicTextField(
-            value = search,
-            onValueChange = { search = it },
-            singleLine = true,
-            textStyle = Jarvis.type.body.copy(color = colors.textPrimary),
-            cursorBrush = SolidColor(colors.accent),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
-                .background(colors.surface, RoundedCornerShape(14.dp)).padding(12.dp),
-            decorationBox = { inner ->
-                if (search.isEmpty()) Text("搜索对话记录", color = colors.textTertiary, style = Jarvis.type.body)
-                inner()
-            },
-        )
+        SearchField(search, { search = it }, "搜索近期提问和回答", Modifier.padding(horizontal = 16.dp))
         if (visible.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                 Text(when {
                     loading -> "正在读取记录…"
-                    search.isNotBlank() -> "没有匹配的对话"
+                    search.isNotBlank() -> "没有匹配的对话，试试其他关键词"
+                    !state.connected -> "暂无本地记录，连接 Mac 后会自动同步"
+                    failed -> "暂时无法同步对话，请点右上角重试"
                     else -> "通过眼镜与 Jarvis 对话后，可在这里查看记录"
                 }, color = colors.textSecondary, style = Jarvis.type.body)
             }
         } else {
             LazyColumn(
+                state = list,
                 reverseLayout = true,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
-                verticalArrangement = Arrangement.spacedBy(24.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                itemsIndexed(visible.asReversed(), key = { _, it -> it.turnId }) { index, turn ->
+                items(visible.asReversed(), key = { it.turnId }) { turn ->
                     ChatTurnRow(
                         turn = turn,
-                        isLatest = index == 0,
                         bridge = bridge,
-                        copied = copied == turn.turnId,
+                        copied = copied?.takeIf { it.first == turn.turnId }?.second,
                         playing = replay != null && replay == turn.audioName,
                         onReplay = { replay = if (replay == turn.audioName) null else turn.audioName },
                         onOpenPhoto = { preview = it },
-                        onCopy = { text ->
-                            copy(context, text, "Jarvis")
-                            copied = turn.turnId
+                        onCopy = { part ->
+                            copy(context, if (part == CopyPart.QUESTION) turn.question else turn.answer, "Jarvis")
+                            copied = turn.turnId to part
                         },
                     )
                 }
@@ -212,24 +241,22 @@ private fun HistoryPlayback(name: String, bridge: JarvisBridge, onEnd: () -> Uni
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChatTurnRow(
     turn: JarvisChatTurn,
-    isLatest: Boolean,
     bridge: JarvisBridge,
-    copied: Boolean,
+    copied: CopyPart?,
     playing: Boolean,
     onReplay: () -> Unit,
     onOpenPhoto: (String) -> Unit,
-    onCopy: (String) -> Unit,
+    onCopy: (CopyPart) -> Unit,
 ) {
     val colors = Jarvis.colors
     var toolsExpanded by rememberSaveable(turn.turnId) { mutableStateOf(false) }
-    var showUserMenu by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        if (turn.question.isNotBlank() || turn.images.isNotEmpty() || turn.hasVisualContext) {
+        if (turn.question.isNotBlank() || turn.images.isNotEmpty() || turn.hasVisualContext || turn.audioName.isNotBlank()) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                 turn.videoLabels.forEach { label ->
                     Text(label, modifier = Modifier.padding(bottom = 6.dp),
@@ -273,12 +300,8 @@ private fun ChatTurnRow(
                         Modifier
                             .widthIn(max = 308.dp)
                             .clip(bubbleShape)
-                            .background(USER_BUBBLE_FILL)
-                            .border(0.5.dp, USER_BUBBLE_BORDER, bubbleShape)
-                            .combinedClickable(
-                                onClick = { if (showUserMenu) showUserMenu = false },
-                                onLongClick = { showUserMenu = !showUserMenu },
-                            )
+                            .background(colors.raised)
+                            .border(0.5.dp, colors.hairline, bubbleShape)
                             .padding(horizontal = 15.dp, vertical = 10.5.dp),
                     ) {
                         Text(
@@ -287,33 +310,22 @@ private fun ChatTurnRow(
                             color = colors.textPrimary,
                         )
                     }
-                    AnimatedVisibility(
-                        visible = showUserMenu,
-                        enter = fadeIn(tween(130)) + expandVertically(),
-                        exit = fadeOut(tween(110)) + shrinkVertically(),
-                    ) {
-                        Row(
-                            Modifier.padding(top = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        ) {
-                            QuietIconAction(JarvisIcons.Copy, "复制提问") {
-                                onCopy(turn.question)
-                                showUserMenu = false
-                            }
-                        }
-                    }
                 }
-                if (turn.audioName.isNotBlank()) {
-                    QuietIconAction(
-                        icon = if (playing) JarvisIcons.Stop else JarvisIcons.Speaker,
-                        label = if (playing) "停止回听" else "回听原声",
-                        onClick = onReplay,
-                    )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (turn.question.isNotBlank()) {
+                        CopyAction("复制提问", copied == CopyPart.QUESTION) { onCopy(CopyPart.QUESTION) }
+                    }
+                    if (turn.audioName.isNotBlank()) {
+                        QuietIconAction(
+                            icon = if (playing) JarvisIcons.Stop else JarvisIcons.Speaker,
+                            label = if (playing) "停止回听" else "回听原声",
+                            onClick = onReplay,
+                        )
+                    }
                 }
             }
         }
 
-        // 2. Assistant response (unboxed prose on obsidian canvas, Claude/ChatGPT style)
         if (turn.answer.isNotBlank() || turn.streaming || turn.tools.isNotEmpty()) {
             Column(
                 Modifier
@@ -356,7 +368,7 @@ private fun ChatTurnRow(
                             )
                             Icon(
                                 imageVector = JarvisIcons.Chevron,
-                                contentDescription = "展开工具详情",
+                                contentDescription = if (toolsExpanded) "收起工具详情" else "展开工具详情",
                                 modifier = Modifier.size(11.dp).rotate(chevronRot),
                                 tint = colors.textTertiary,
                             )
@@ -418,26 +430,23 @@ private fun ChatTurnRow(
                     )
                 }
 
-                // Clean borderless icon action bar underneath completed response
                 if (!turn.streaming && turn.answer.isNotBlank()) {
-                    val alphaTint = if (isLatest) colors.textSecondary else colors.textTertiary
-                    Row(
-                        Modifier.padding(top = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        QuietIconAction(
-                            icon = if (copied) JarvisIcons.Check else JarvisIcons.Copy,
-                            label = if (copied) "已复制" else "复制",
-                            tint = if (copied) colors.accent else alphaTint,
-                            highlighted = copied,
-                            onClick = { onCopy(turn.answer) },
-                        )
-                    }
+                    CopyAction("复制回答", copied == CopyPart.ANSWER) { onCopy(CopyPart.ANSWER) }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun CopyAction(label: String, copied: Boolean, onClick: () -> Unit) {
+    QuietIconAction(
+        icon = if (copied) JarvisIcons.Check else JarvisIcons.Copy,
+        label = if (copied) "已复制" else label,
+        tint = if (copied) Jarvis.colors.accent else Jarvis.colors.textSecondary,
+        highlighted = copied,
+        onClick = onClick,
+    )
 }
 
 @Composable
@@ -504,14 +513,14 @@ private fun PulsingDot(color: Color) {
 private fun QuietIconAction(
     icon: ImageVector,
     label: String,
-    tint: Color = Jarvis.colors.textTertiary,
+    tint: Color = Jarvis.colors.textSecondary,
     highlighted: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = Jarvis.colors
     Row(
         Modifier
-            .heightIn(min = 34.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(if (highlighted) colors.accentDim else Color.Transparent)
             .clickable(
@@ -522,7 +531,7 @@ private fun QuietIconAction(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(icon, label, Modifier.size(15.dp), tint = tint)
+        Icon(icon, null, Modifier.size(15.dp), tint = tint)
         Text(label, style = Jarvis.type.label.copy(fontSize = 12.5.sp), color = tint)
     }
 }

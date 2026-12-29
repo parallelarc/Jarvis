@@ -305,6 +305,8 @@ class JarvisBridge @Inject constructor(
     private val _history = MutableStateFlow<List<JarvisChatTurn>>(emptyList())
     val history: StateFlow<List<JarvisChatTurn>> = _history.asStateFlow()
 
+    private val _historyRefreshFailed = MutableStateFlow(false)
+    val historyRefreshFailed: StateFlow<Boolean> = _historyRefreshFailed.asStateFlow()
     private val _historyLoading = MutableStateFlow(false)
     val historyLoading: StateFlow<Boolean> = _historyLoading.asStateFlow()
 
@@ -491,6 +493,7 @@ class JarvisBridge @Inject constructor(
                     }
                     val cfg = _config.value
                     val host = voiceDestination
+                    var refreshed = false
                     for (route in httpRoutes(cfg)) {
                         val client = route.client.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
                         val req = route.request("${route.base}/api/v1/history?limit=$limit").build()
@@ -501,6 +504,7 @@ class JarvisBridge @Inject constructor(
                         }.getOrNull() ?: continue
                         if (!root.optBoolean("ok") || _config.value != cfg || host != voiceDestination) continue
                         applyHistory(root)
+                        refreshed = true
                         root.remove("activeTurn")
                         root.put("_localHost", host)
                         runCatching {
@@ -515,6 +519,7 @@ class JarvisBridge @Inject constructor(
                         }
                         break
                     }
+                    if (host == voiceDestination && _config.value == cfg) _historyRefreshFailed.value = !refreshed
                 } finally {
                     _historyLoading.value = false
                 }
@@ -1248,6 +1253,7 @@ class JarvisBridge @Inject constructor(
                                 localHudPageOffsets = listOf(0)
                                 localHudTurnId = ""
                                 _history.value = emptyList()
+                                _historyRefreshFailed.value = false
                                 _totalMasterTurns.value = 0
                                 photoBitmapCache.evictAll()
                                 _state.update { JarvisState() }
