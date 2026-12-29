@@ -24,7 +24,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -62,6 +64,7 @@ import com.parallelarc.jarvis.features.Features
 import com.parallelarc.jarvis.gallery.ImportChoice
 import com.parallelarc.jarvis.home.LastSeen
 import com.parallelarc.jarvis.home.StatusPill
+import com.parallelarc.jarvis.jarvis.CodexReasoningEffort
 import com.parallelarc.jarvis.jarvis.JARVIS_BOTTOM_BAR_HEIGHT
 import com.parallelarc.jarvis.jarvis.JarvisBridge
 import com.parallelarc.jarvis.jarvis.connectionMode
@@ -136,6 +139,8 @@ fun SettingsScreen(
 
     val jCfg by model.jarvis.config.collectAsStateWithLifecycle()
     val jSt by model.jarvis.state.collectAsStateWithLifecycle()
+    var pickingReasoning by remember { mutableStateOf(false) }
+    val reasoningEffort = CodexReasoningEffort.fromWire(jCfg.reasoningEffort)
     val missingAccess by rememberOnResume { phoneNeeds().count { !it.granted(context) } }
     val lastBackup by model.backups.last.collectAsStateWithLifecycle()
     val newer by model.updates.newer.collectAsStateWithLifecycle()
@@ -185,6 +190,12 @@ fun SettingsScreen(
                         stringResource(R.string.mac_connection_title),
                         macSummary,
                         onClick = { open(AssistantSettingsKey) },
+                    )
+                    NavRow(
+                        JarvisIcons.Bolt,
+                        stringResource(R.string.reasoning_effort_title),
+                        reasoningEffort.label,
+                        onClick = { pickingReasoning = true },
                     )
                     NavRow(
                         JarvisIcons.Mic,
@@ -260,6 +271,19 @@ fun SettingsScreen(
             )
         }
         TopBar("我的", showBack = false)
+    }
+    if (pickingReasoning) {
+        ChoiceSheet(
+            title = stringResource(R.string.reasoning_effort_title),
+            options = CodexReasoningEffort.entries.map { Triple(it, it.label, it.detail) },
+            selected = reasoningEffort,
+            onPick = { picked ->
+                host.haptics.tick(0.45f, touch = true)
+                model.jarvis.setReasoningEffort(picked)
+            },
+            onDismiss = { pickingReasoning = false },
+            sub = stringResource(R.string.reasoning_effort_sub),
+        )
     }
 }
 

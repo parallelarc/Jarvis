@@ -494,6 +494,8 @@
     <string name="settings_notifications_locked_sub">你使用手机时，通知只留在手机上。</string>
     <string name="topic_meta_ai">Mac 连接</string>
     <string name="mac_connection_title">Mac 连接</string>
+    <string name="reasoning_effort_title">思考强度</string>
+    <string name="reasoning_effort_sub">控制 Codex 为 Jarvis 回答时的推理深度，下次提问立即生效</string>
     <string name="wake_word_row_title">唤醒词</string>
     <string name="wake_word_unset">未录入</string>
     <string name="topic_language">语言与语音</string>

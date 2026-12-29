@@ -251,6 +251,10 @@ class MigrationTests(unittest.TestCase):
             hub.conn.call.side_effect = [{"thread": {"id": "mini"}}, {}]
             asyncio.run(hub.ensure_master_thread())
             self.assertEqual([c.args[0] for c in hub.conn.call.await_args_list], ["thread/start", "thread/name/set"])
+            self.assertEqual(
+                hub.conn.call.await_args_list[0].args[1]["config"],
+                {"model_reasoning_effort": "medium"},
+            )
             self.assertEqual(manage.binding(), "mini")
             restarted = CodexHub(state_file=local)
             restarted.conn = AsyncMock()

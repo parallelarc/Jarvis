@@ -31,7 +31,16 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 import tailscale_cli
 from hosts import HostError, Session
 from runtime_paths import APP_SUPPORT, REPO_ROOT, TOKEN_FILE
-from codex_hub import RETRY_ACTIVITY, VOICE_DIRECT_NOTE, VOICE_TURN_LABEL, CodexHub, resolve_jarvis_version
+from codex_hub import (
+    DEFAULT_REASONING_EFFORT,
+    RETRY_ACTIVITY,
+    VALID_REASONING_EFFORTS,
+    VOICE_DIRECT_NOTE,
+    VOICE_TURN_LABEL,
+    CodexHub,
+    normalize_reasoning_effort,
+    resolve_jarvis_version,
+)
 from voice_archive import VoiceArchive, voice_context
 from asset_transfer import AssetReceiver
 from portal_probe import PortalProbe
@@ -773,9 +782,16 @@ class JarvisHubState:
     def online(self) -> bool:
         return self.session is None or self.session.valid()
 
+    def get_reasoning_effort(self) -> str:
+        return normalize_reasoning_effort(getattr(self.codex, "reasoning_effort", DEFAULT_REASONING_EFFORT))
+
+    def set_reasoning_effort(self, effort: Any) -> str:
+        return self.codex.set_reasoning_effort(effort)
+
     def snapshot(self) -> dict[str, Any]:
         rec_sec = round(self.speech_turn.duration_sec, 1) if self.speech_turn else 0.0
         live_text = self.speech_turn.preview_text if self.speech_turn else self.last_transcript
+        effort = self.get_reasoning_effort()
         return {
             "ok": True,
             "phase": self.phase,
@@ -797,12 +813,14 @@ class JarvisHubState:
                 "pageCount": len(self.hud_pages),
             },
             "voice": self.speech.get_voice_config(),
+            "reasoningEffort": effort,
             "device": dict(self.device),
             "endpoints": dict(self.endpoints),
             "masterThread": {
                 "threadId": self.codex.master_thread_id,
                 "name": self.codex.master_name,
                 "cwd": self.codex.master_cwd,
+                "reasoningEffort": effort,
             },
         }
 
@@ -2735,6 +2753,35 @@ def create_app(state: JarvisHubState) -> Starlette:
             asyncio.create_task(state.speak_standalone(greeting, turn_prefix="preview"))
         return cfg
 
+    async def apply_reasoning_change(effort: Any, *, from_mac: bool = False) -> str:
+        raw = str(effort).strip().lower() if effort is not None else ""
+        if raw not in VALID_REASONING_EFFORTS:
+            raise ValueError(f"INVALID_REASONING_EFFORT:{raw or 'empty'}")
+        applied = state.set_reasoning_effort(raw)
+        await state.send_json("state.sync", state=state.snapshot(), reasoningChanged=from_mac)
+        return applied
+
+    async def reasoning_endpoint(request: Request) -> JSONResponse:
+        if err := require_auth(request):
+            return err
+        if request.method == "GET":
+            return JSONResponse({
+                "ok": True,
+                "effort": state.get_reasoning_effort(),
+                "defaultEffort": DEFAULT_REASONING_EFFORT,
+                "supportedEfforts": list(VALID_REASONING_EFFORTS),
+            })
+        body: dict[str, Any] = {}
+        with contextlib.suppress(Exception):
+            parsed = await request.json()
+            if isinstance(parsed, dict):
+                body = parsed
+        try:
+            applied = await apply_reasoning_change(body.get("effort"), from_mac=True)
+        except ValueError:
+            return JSONResponse({"ok": False, "error": "INVALID_REASONING_EFFORT"}, status_code=400)
+        return JSONResponse({"ok": True, "effort": applied})
+
     async def voice_endpoint(request: Request) -> JSONResponse:
         if err := require_auth(request):
             return err
@@ -3170,6 +3217,10 @@ def create_app(state: JarvisHubState) -> Starlette:
                     if "continuousFollowUp" in ev:
                         raw_cfu = ev["continuousFollowUp"]
                         state.device["continuousFollowUp"] = None if raw_cfu is None else bool(raw_cfu)
+                    if "reasoningEffort" in ev and ev["reasoningEffort"] is not None:
+                        raw_effort = str(ev["reasoningEffort"]).strip().lower()
+                        if raw_effort in VALID_REASONING_EFFORTS:
+                            state.set_reasoning_effort(raw_effort)
                     state.device["phoneConnected"] = True
                     state.device["updatedAt"] = time.time()
                     if not state.glasses_available() or not state.device.get("continuousFollowUp"):
@@ -3408,6 +3459,9 @@ def create_app(state: JarvisHubState) -> Starlette:
                         ev.get("ttsMode"),
                         preview=bool(ev.get("preview", False)),
                     )
+                elif kind == "reasoning.set":
+                    with contextlib.suppress(ValueError):
+                        await apply_reasoning_change(ev.get("effort"))
                 elif kind == "hud.page":
                     act = str(ev.get("action") or "next")
                     raw_p = ev.get("page")
@@ -3502,6 +3556,7 @@ def create_app(state: JarvisHubState) -> Starlette:
         Route("/api/v1/talk/cancel", post_cancel, methods=["POST"]),
         Route("/api/v1/talk/interrupt", post_interrupt, methods=["POST"]),
         Route("/api/v1/master-thread", master_thread_endpoint, methods=["GET"]),
+        Route("/api/v1/reasoning", reasoning_endpoint, methods=["GET", "POST"]),
         Route("/api/v1/voice", voice_endpoint, methods=["GET", "POST"]),
         Route("/api/v1/recordings/{name}", recording_endpoint, methods=["GET"]),
         Route("/api/v1/history", history_endpoint, methods=["GET"]),

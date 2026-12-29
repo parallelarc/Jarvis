@@ -75,6 +75,16 @@ def resolve_jarvis_version() -> str:
     return raw or "dev"
 DEFAULT_MASTER_CWD = Path.home() / "Projects"
 MASTER_TITLE = "Jarvis · 眼镜主控"
+VALID_REASONING_EFFORTS = ("low", "medium", "high", "xhigh")
+DEFAULT_REASONING_EFFORT = "medium"
+
+
+def normalize_reasoning_effort(value: Any, *, default: str = DEFAULT_REASONING_EFFORT) -> str:
+    """Return a validated Codex reasoning effort level, falling back to [default]."""
+    raw = str(value).strip().lower() if value is not None else ""
+    if raw in VALID_REASONING_EFFORTS:
+        return raw
+    return default if default in VALID_REASONING_EFFORTS else DEFAULT_REASONING_EFFORT
 
 MASTER_INSTRUCTIONS = (
     "你是通过眼镜与佩戴者交谈的语音助手 Jarvis（贾维斯）。"
@@ -301,11 +311,20 @@ class CodexHub:
         self.master_thread_id: str | None = None
         self.master_name: str = MASTER_TITLE
         self.master_cwd: str = str(DEFAULT_MASTER_CWD if DEFAULT_MASTER_CWD.is_dir() else Path.home())
+        self.reasoning_effort: str = DEFAULT_REASONING_EFFORT
         self.active_turn_id: str | None = None
         self._turn_lock = asyncio.Lock()
         self._voice_events: asyncio.Queue | None = None
         self._master_lock = asyncio.Lock()
         self._load_saved_state()
+
+    def set_reasoning_effort(self, effort: Any) -> str:
+        normalized = normalize_reasoning_effort(effort)
+        if normalized != self.reasoning_effort:
+            self.reasoning_effort = normalized
+            if self.master_thread_id:
+                self._save_state()
+        return self.reasoning_effort
 
     def _load_saved_state(self) -> None:
         try:
@@ -317,13 +336,21 @@ class CodexHub:
             self.master_name = data["name"]
         if isinstance(data.get("cwd"), str) and data["cwd"]:
             self.master_cwd = data["cwd"]
+        if isinstance(data.get("reasoning_effort"), str) and data["reasoning_effort"].strip():
+            self.reasoning_effort = normalize_reasoning_effort(data["reasoning_effort"])
 
     def _save_state(self) -> None:
         self.state_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmp = self.state_file.with_suffix(".tmp")
         tmp.write_text(
             json.dumps(
-                {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd, "updated_at": int(time.time())},
+                {
+                    "thread_id": self.master_thread_id,
+                    "name": self.master_name,
+                    "cwd": self.master_cwd,
+                    "reasoning_effort": self.reasoning_effort,
+                    "updated_at": int(time.time()),
+                },
                 ensure_ascii=False,
                 indent=2,
             )
@@ -350,12 +377,14 @@ class CodexHub:
             return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
 
         # A shared title cannot identify this Mac's conversation. Only reuse a saved local binding.
+        effort = normalize_reasoning_effort(getattr(self, "reasoning_effort", DEFAULT_REASONING_EFFORT))
         started = await self.conn.call(
             "thread/start",
             {
                 "cwd": self.master_cwd,
                 "ephemeral": False,
                 "developerInstructions": MASTER_INSTRUCTIONS,
+                "config": {"model_reasoning_effort": effort},
             },
         )
         thread = started.get("thread") or started
@@ -418,11 +447,13 @@ class CodexHub:
                 if local_audio_path:
                     inputs.append({"type": "localAudio", "path": local_audio_path})
 
+                effort = normalize_reasoning_effort(getattr(self, "reasoning_effort", DEFAULT_REASONING_EFFORT))
                 turn_res = await self.conn.call(
                     "turn/start",
                     {
                         "threadId": tid,
                         "input": inputs,
+                        "effort": effort,
                     },
                     timeout=20.0,
                 )
