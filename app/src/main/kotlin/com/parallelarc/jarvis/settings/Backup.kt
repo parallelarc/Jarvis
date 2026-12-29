@@ -1039,7 +1039,7 @@ private fun <T> PassphraseUnlockSheet(
     var unlocking by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    JarvisSheet(onDismiss = { if (!unlocking) onDismiss() }) {
+    JarvisSheet(onDismiss = onDismiss, dismissible = !unlocking) {
         SheetBody {
             SheetTitle(
                 stringResource(R.string.backup_decrypt_title),
@@ -1048,7 +1048,7 @@ private fun <T> PassphraseUnlockSheet(
             SheetField(
                 value = passphrase,
                 onValue = {
-                    passphrase = it
+                    if (!unlocking) passphrase = it
                     error = null
                 },
                 hint = stringResource(R.string.backup_passphrase_enter_hint),
@@ -1071,8 +1071,9 @@ private fun <T> PassphraseUnlockSheet(
             WidePill(
                 stringResource(R.string.backup_unlock),
                 onClick = {
+                    if (unlocking) return@WidePill
+                    unlocking = true
                     scope.launch {
-                        unlocking = true
                         error = null
                         try {
                             val data = onUnlock(passphrase.toCharArray())
@@ -1089,7 +1090,7 @@ private fun <T> PassphraseUnlockSheet(
                     }
                 },
                 Modifier.weight(1f),
-                enabled = passphrase.isNotEmpty(),
+                enabled = !unlocking && passphrase.isNotEmpty(),
                 busy = unlocking,
             )
         }

@@ -3,6 +3,8 @@
     <string name="app_name" translatable="false">Jarvis</string>
     <string name="cancel">Cancel</string>
     <string name="done">Done</string>
+    <string name="permission_open_settings">Open settings</string>
+    <string name="permission_settings_hint">You can allow this permission in the system settings.</string>
     <string name="allow">Allow</string>
     <string name="try_again">Try again</string>
     <string name="close">Close</string>

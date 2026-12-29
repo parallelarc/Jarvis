@@ -6,6 +6,8 @@
 <resources>
     <string name="cancel">取消</string>
     <string name="done">完成</string>
+    <string name="permission_open_settings">前往设置</string>
+    <string name="permission_settings_hint">可在系统设置中允许这项权限。</string>
     <string name="allow">允许</string>
     <string name="try_again">重试</string>
     <string name="close">关闭</string>
