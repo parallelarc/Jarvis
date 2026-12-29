@@ -301,6 +301,7 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                                 homeReturn.toTop = true
                                 backStack.add(LiveKey)
                             },
+                            onJarvisSettings = { open(AssistantSettingsKey) },
                             onPrompter = { backStack.add(PrompterKey) },
                         )
                     }

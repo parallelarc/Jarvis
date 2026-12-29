@@ -20,6 +20,48 @@ class TailnetDiscoveryTest {
     private val client = OkHttpClient()
     private fun base(ip: String) = "http://$ip:18768"
 
+    @Test fun activeAddressFollowsAcceptedSocketAndNeverUsesSavedOrAdvertisedAddress() {
+        val cfg = JarvisConfig(serverUrl = base(first))
+        val state = JarvisState().withRoute(BridgeRoute(base(second), client, discovered = true))
+            .copy(macLanUrl = "http://192.0.2.1:18768", macTailscaleUrl = base(second))
+        assertTrue(state.connected)
+        assertEquals(base(second), state.connectedUrl)
+        assertEquals("Tailscale 自动连接", state.connectionMode(cfg))
+        assertEquals(base(first), cfg.serverUrl)
+
+        val disconnected = state.withRoute(null)
+        assertFalse(disconnected.connected)
+        assertFalse(disconnected.autoConnected)
+        assertEquals("", disconnected.connectedUrl)
+        assertEquals("", disconnected.macLanUrl)
+        assertEquals("", disconnected.macTailscaleUrl)
+        assertEquals("未连接", disconnected.connectionMode(cfg))
+
+        val returned = disconnected.withRoute(BridgeRoute(base(first), client, discovered = true))
+        assertEquals(base(first), returned.connectedUrl)
+        assertEquals("Tailscale 自动连接", returned.connectionMode(cfg))
+    }
+
+    @Test fun fallbackAndManualConnectionsReportTheTransportActuallyUsed() {
+        val cfg = JarvisConfig(serverUrl = base(first))
+        val usb = "http://127.0.0.1:18768"
+        val state = JarvisState().withRoute(BridgeRoute(usb, client)).copy(macTailscaleUrl = base(first))
+        assertEquals(usb, state.connectedUrl)
+        assertEquals("使用备用连接", state.connectionMode(cfg))
+        assertEquals("手动连接", state.connectionMode(cfg.copy(autoDiscover = false)))
+    }
+
+    @Test fun editingBackupDoesNotDisconnectAnAutomaticSession() {
+        val cfg = JarvisConfig(serverUrl = base(first))
+        for (change in listOf(cfg.copy(serverUrl = ""), cfg.copy(serverUrl = base(second)), cfg.copy(token = "example"))) {
+            assertFalse(cfg.requiresReconnect(change, autoConnected = true))
+            assertTrue(cfg.requiresReconnect(change, autoConnected = false))
+        }
+        assertTrue(cfg.requiresReconnect(cfg.copy(enabled = false), autoConnected = true))
+        assertTrue(cfg.requiresReconnect(cfg.copy(autoDiscover = false), autoConnected = true))
+        assertFalse(cfg.requiresReconnect(cfg.copy(hudEnabled = false), autoConnected = false))
+    }
+
     @Test fun exactVpnDeviceRoutesOnly() {
         val routes = listOf(
             local to 32, first to 32, first to 32, second to 32,

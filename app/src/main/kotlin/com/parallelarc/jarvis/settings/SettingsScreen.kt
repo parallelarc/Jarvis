@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -131,6 +132,7 @@ import com.parallelarc.jarvis.home.LastSeen
 import com.parallelarc.jarvis.home.StatusPill
 import com.parallelarc.jarvis.jarvis.JARVIS_BOTTOM_BAR_HEIGHT
 import com.parallelarc.jarvis.jarvis.JarvisBridge
+import com.parallelarc.jarvis.jarvis.connectionMode
 import com.parallelarc.jarvis.language.VOICE_KEY
 import com.parallelarc.jarvis.language.languageOfVoice
 import com.parallelarc.jarvis.language.voiceLanguageName
@@ -234,6 +236,9 @@ fun SettingsScreen(
         val scrollFold by rememberTrailingFold(fullPx - stripPx) {
             if (list.firstVisibleItemIndex == 0) list.firstVisibleItemScrollOffset.toFloat() else fullPx
         }
+        LaunchedEffect(query.isNotBlank(), fullPx, stripPx) {
+            if (query.isNotBlank()) list.scrollToItem(0, (fullPx - stripPx).toInt().coerceAtLeast(0))
+        }
         fun restHeight() = fullPx - scrollFold * (fullPx - stripPx)
         val sheetTop = remember {
             derivedStateOf {
@@ -245,6 +250,7 @@ fun SettingsScreen(
             state = list,
             modifier = Modifier
                 .fillMaxSize()
+                .imePadding()
                 .graphicsLayer {
                     val restTop = maxOf(sheetTop.value, restHeight())
                     clip = true
@@ -258,6 +264,12 @@ fun SettingsScreen(
                 SearchField(query, { query = it }, stringResource(R.string.settings_search), Modifier.padding(horizontal = 16.dp).padding(top = 10.dp, bottom = 18.dp))
             }
             if (hits == null) {
+                item(key = "assistant") {
+                    NavRow(
+                        Topic.META_AI.icon, stringResource(Topic.META_AI.title), summary(Topic.META_AI, model, state, product),
+                        onClick = { open(AssistantSettingsKey) },
+                    )
+                }
                 item(key = "tiles") { Tiles(model, open) }
                 item(key = "glasses") {
                     Column(Modifier.padding(top = 18.dp)) {
@@ -273,11 +285,12 @@ fun SettingsScreen(
                     }
                 }
                 for ((i, card) in Topic.CARDS.withIndex()) {
+                    val topics = card.filter { it != Topic.META_AI && it.shownOn(product) }
+                    if (topics.isEmpty()) continue
                     item(key = "card-$i") {
                         Column(Modifier.padding(top = 14.dp)) {
-                            for (topic in card.filter { it.shownOn(product) }) {
-                                val rowTitle = if (topic == Topic.META_AI) "Jarvis 语音助手" else stringResource(topic.title)
-                                NavRow(topic.icon, rowTitle, summary(topic, model, state, product), onClick = { open(placeOf(topic)) })
+                            for (topic in topics) {
+                                NavRow(topic.icon, stringResource(topic.title), summary(topic, model, state, product), onClick = { open(placeOf(topic)) })
                             }
                         }
                     }
@@ -617,11 +630,9 @@ private fun summary(topic: Topic, model: SettingsViewModel, state: SettingsState
             if (!jCfg.enabled) {
                 "已停用"
             } else {
-                listOfNotNull(
-                    if (jSt.connected) "在线" else "未连接",
-                    jSt.voiceLabel.substringBefore(' ').trim().takeIf { it.isNotBlank() },
-                    jSt.customWakePhrase.takeIf { it.isNotBlank() },
-                ).joinToString(" · ")
+                if (jSt.connected) "Mac 已连接 · ${jSt.connectionMode(jCfg)}"
+                else if (jCfg.autoDiscover) "Mac 未连接 · Tailscale 自动跟随"
+                else "Mac 未连接 · 手动连接"
             }
         }
         Topic.LANGUAGE -> {
@@ -724,13 +735,24 @@ fun modelWords(id: String): String {
 /** What a search finds: pages (title, words, place), Jarvis's own switches and glasses settings. */
 private class SearchHits(val pages: List<Triple<Int, Int?, NavKey>>, val toggles: List<JarvisToggle>, val keys: List<String>)
 
+private val assistantKeywords = listOf(
+    "jarvis", "mac", "ip", "tailscale", "usb", "token", "连接", "自动跟随", "备用", "地址", "令牌", "局域网",
+    "唤醒词", "插话", "打断", "追问", "试听", "小爱", "提示音", "音色", "播报", "翻页", "远程拍照",
+)
+
+internal fun matchesAssistantSettings(query: String): Boolean {
+    val term = query.trim().lowercase()
+    return term.isNotEmpty() && assistantKeywords.any { term in it || it in term }
+}
+
 /** Search over every page, Jarvis's own switches and every glasses setting. */
 @Composable
 private fun searchHits(query: String, model: SettingsViewModel, state: SettingsState, product: Int?): SearchHits {
     val needle = query.trim().lowercase()
     // A word may be a stem, which then also catches the whole word typed out.
     val pages = pageHits(product).filter { (title, words, key) ->
-        needle in stringResource(title).lowercase() ||
+        (key == AssistantSettingsKey && matchesAssistantSettings(needle)) ||
+            needle in stringResource(title).lowercase() ||
             words?.let { stringResource(it).split(',') }.orEmpty().any { needle in it || (it.length >= 4 && it in needle) } ||
             (key == TopicKey(Topic.BAND.name) && listOf("虚拟手环", "手环", "neuroband", "virtual band").any { needle in it || it in needle })
     }
@@ -748,7 +770,7 @@ private fun searchHits(query: String, model: SettingsViewModel, state: SettingsS
         }.sortedWith(compareBy({ Topic.of(it) == null || !specOf(model.settings, it).offeredOn(product) }, { specOf(model.settings, it).group in DISPLAY_GROUPS && !display }, { specOf(model.settings, it).label }))
             .take(MAX_RESULTS)
     }
-    return SearchHits(pages, toggles, keys)
+    return SearchHits(pages.sortedByDescending { it.third == AssistantSettingsKey }, toggles, keys)
 }
 
 /** The hits as rows, one lazy item each; rows work right where they are found. */

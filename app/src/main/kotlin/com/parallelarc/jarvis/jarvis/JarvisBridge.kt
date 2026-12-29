@@ -133,12 +133,16 @@ data class JarvisConfig(
     val fullDuplexBargeIn: Boolean = false,
     val continuousFollowUp: Boolean = true,
 ) {
+    internal fun requiresReconnect(next: JarvisConfig, autoConnected: Boolean): Boolean =
+        enabled != next.enabled || autoDiscover != next.autoDiscover ||
+            (!autoConnected && (serverUrl.trim() != next.serverUrl.trim() || token.trim() != next.token.trim()))
+
     val isTailscaleTarget: Boolean get() = isTailscaleServerUrl(serverUrl)
     val configured: Boolean get() = isValidJarvisServerUrl(serverUrl) && (token.isNotBlank() || isTailscaleTarget)
 }
 
 data class JarvisState(
-    val connected: Boolean = false,
+    val connectedUrl: String = "",
     val discoveryHint: String = "",
     val autoConnected: Boolean = false,
     val phase: JarvisPhase = JarvisPhase.IDLE,
@@ -160,6 +164,16 @@ data class JarvisState(
     val hudPageIndex: Int = 0,
     val hudPageCount: Int = 0,
 ) {
+    val connected: Boolean get() = connectedUrl.isNotEmpty()
+
+    // Only publish the accepted socket's address. Advertised shortcuts belong to that socket too.
+    internal fun withRoute(route: BridgeRoute?): JarvisState = copy(
+        connectedUrl = route?.base.orEmpty(),
+        autoConnected = route?.discovered == true,
+        macLanUrl = "",
+        macTailscaleUrl = "",
+    )
+
     val voiceLabel: String get() = "小爱语音引擎"
     val playbackError: String? get() = lastError.takeIf { it.startsWith("语音播报") || it.startsWith("语音播放") }
     val active: Boolean get() = phase != JarvisPhase.IDLE
@@ -819,9 +833,10 @@ class JarvisBridge @Inject constructor(
             .apply()
         val prevDisableMeta = _config.value.disableNativeHeyMeta
         val prevFollowUp = _config.value.continuousFollowUp
-        val reconnectNeeded = next.enabled != _config.value.enabled || next.autoDiscover != _config.value.autoDiscover ||
-            next.serverUrl.trim() != _config.value.serverUrl.trim() ||
-            next.token.trim() != _config.value.token.trim()
+        val reconnectNeeded = _config.value.requiresReconnect(next, connectedRoute?.discovered == true)
+        if (reconnectNeeded || next.serverUrl != _config.value.serverUrl || next.token != _config.value.token) {
+            prefs.edit().remove("last_lan_url").remove("last_tailscale_url").apply()
+        }
         _config.value = next
         if (!next.fullDuplexBargeIn && bargePromotedTurnId.isEmpty()) stopBargeInMonitor()
         if (!next.continuousFollowUp) cancelScheduledFollowUp()
@@ -835,8 +850,7 @@ class JarvisBridge @Inject constructor(
             pendingVoiceUpload = null
             stopLocalMic()
             stopLocalSpeaker()
-            _state.update { it.copy(phase = JarvisPhase.IDLE, turnId = "", connected = false) }
-            prefs.edit().remove("last_lan_url").remove("last_tailscale_url").apply()
+            _state.update { it.withRoute(null).copy(phase = JarvisPhase.IDLE, turnId = "") }
             restartConnection()
         } else if (next.continuousFollowUp != prevFollowUp) {
             pushDeviceState()
@@ -1054,24 +1068,31 @@ class JarvisBridge @Inject constructor(
         socket?.cancel()
         socket = null
         connectedRoute = null
-        _state.update { it.copy(connected = false, autoConnected = false, discoveryHint = "", lastError = "") }
+        _state.update { it.withRoute(null).copy(discoveryHint = "", lastError = "") }
         val cfg = _config.value
         if (!cfg.enabled || (!cfg.autoDiscover && !cfg.configured)) {
-            _state.update { it.copy(connected = false, phase = JarvisPhase.IDLE) }
+            _state.update { it.copy(phase = JarvisPhase.IDLE) }
             return
         }
         loopJob = scope.launch { maintainWebSocket() }
     }
 
-    /** Test reachability & auth against `/api/v1/status`, returning round-trip latency in ms. */
-    suspend fun probe(target: JarvisConfig = _config.value): Long = withContext(Dispatchers.IO) {
-        val route = connectedRoute ?: manualRoutes(target).firstOrNull() ?: error("等待 Mac 上线")
+    @Synchronized
+    fun retryConnection() {
+        if (connectedRoute != null) return
+        if (loopJob?.isActive == true) networkHints?.notifyChange() else restartConnection()
+    }
+
+    /** Never send a test for the current Mac to a saved fallback. */
+    suspend fun probe(connectedUrl: String): Long = withContext(Dispatchers.IO) {
+        val route = checkNotNull(connectedRoute?.takeIf { it.base == connectedUrl })
         val req = route.request("${route.base}/api/v1/status").build()
         val t0 = SystemClock.elapsedRealtime()
         val probeClient = route.client.newBuilder().readTimeout(5, TimeUnit.SECONDS).build()
         probeClient.newCall(req).execute().use { resp ->
             check(resp.isSuccessful) { "HTTP_${resp.code}" }
         }
+        check(connectedRoute === route)
         SystemClock.elapsedRealtime() - t0
     }
 
@@ -1237,7 +1258,7 @@ class JarvisBridge @Inject constructor(
                             socket = webSocket
                             hello.complete(true)
                             internetProbes.forEach { it.online(webSocket, msg.optBoolean("lensPortal")) }
-                            _state.update { it.copy(connected = true, autoConnected = route.discovered, discoveryHint = "", lastError = "") }
+                            _state.update { it.withRoute(route).copy(discoveryHint = "", lastError = "") }
                         }
                         eventLog.add("Bridge: ready via $path")
                         pushDeviceState(webSocket)
@@ -1319,7 +1340,7 @@ class JarvisBridge @Inject constructor(
                         val recording = it.phase == JarvisPhase.STARTING || it.phase == JarvisPhase.RECORDING
                         val uploading = it.phase == JarvisPhase.THINKING && pendingVoiceUpload?.turnId == it.turnId
                         val playing = speakerJob?.isActive == true || phoneSpeech != null
-                        it.copy(connected = false, phase = if (recording || uploading || playing) it.phase else JarvisPhase.IDLE)
+                        it.withRoute(null).copy(phase = if (recording || uploading || playing) it.phase else JarvisPhase.IDLE)
                     }
                     retryUnacknowledgedVoiceUpload()
                 }

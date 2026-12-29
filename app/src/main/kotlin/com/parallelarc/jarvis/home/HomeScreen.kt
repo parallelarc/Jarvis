@@ -202,6 +202,7 @@ fun HomeScreen(
     onChangeOwner: (address: String?) -> Unit,
     onMedia: () -> Unit,
     onLive: () -> Unit,
+    onJarvisSettings: () -> Unit,
     onPrompter: () -> Unit = {},
     model: HomeViewModel = hiltViewModel(),
 ) {
@@ -361,7 +362,7 @@ fun HomeScreen(
                     WaitingCard(waiting, previews, transferring || leaving, if (leaving) 1f else imp.progress, onImport, m, problem, overBluetooth, ready)
                 }
             } else null
-            item(key = "jarvis_talk") { JarvisHomeCard(model.jarvis, ready) }
+            item(key = "jarvis_talk") { JarvisHomeCard(model.jarvis, ready, onJarvisSettings) }
             item(key = "hero") {
                 val here = (ready && state.device != null) || importing
                 val lastCapture = listOfNotNull(shots.firstOrNull()?.takenAt, captures.mapNotNull { it.takenAtMillis }.maxOrNull()).maxOrNull()

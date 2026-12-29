@@ -572,9 +572,10 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                 add("wakeword_enabled")
                 if (jarvisCfg.enabled && jarvisCfg.disableNativeHeyMeta) add("wakeword_sound_enabled")
             }
-            Column {
+            val keys = Topic.META_AI.keys.filter { it in known && it !in hiddenKeys }
+            if (keys.isNotEmpty()) Column {
                 SectionLabel(stringResource(R.string.section_on_glasses))
-                Rows(*Topic.META_AI.keys.filter { it in known && it !in hiddenKeys }.map { key -> @Composable { GlassesRow(key) } }.toTypedArray())
+                Rows(*keys.map { key -> @Composable { GlassesRow(key) } }.toTypedArray())
             }
         }
         featureSection(Topic.META_AI, open)
@@ -583,16 +584,16 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
             val archiveStatus = when {
                 showLiveAiArchive -> "点击收起"
                 liveProvider != null -> "${providerName(liveProvider)} · 点击展开"
-                else -> "已归档隐藏"
+                else -> "展开"
             }
             Column {
-                SectionLabel("实验室归档 · Live AI 实时视频对话")
+                SectionLabel("实验功能")
                 Rows(
                     {
                         ValueRow(
-                            title = "Live AI 持续视频流实验舱",
+                            title = "实时视频对话",
                             value = archiveStatus,
-                            sub = "保留眼镜端原生 Live AI 摄像头持续串流与边看边聊能力（高功耗实验项，默认收起，不干扰日常 Hi Jarvis 唤醒）",
+                            sub = "通过眼镜相机边看边聊，持续使用会增加耗电",
                             onClick = { showLiveAiArchive = !showLiveAiArchive },
                         )
                     },
