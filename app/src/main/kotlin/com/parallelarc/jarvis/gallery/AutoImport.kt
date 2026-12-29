@@ -75,6 +75,7 @@ fun importOnItsOwn(context: Context, scope: CoroutineScope, connection: GlassesC
                 state.link == LinkState.READY &&
                 (mode == AutoImport.ALWAYS || device?.battery?.charging == true) &&
                 device?.streamingActive != true &&
+                device?.displayRecordingBusy != true &&
                 !media.importing.value && media.inFlight.value.isEmpty() &&
                 fresh.isNotEmpty() &&
                 wifiIsOn(context) && wifiDirectAllowed(context)

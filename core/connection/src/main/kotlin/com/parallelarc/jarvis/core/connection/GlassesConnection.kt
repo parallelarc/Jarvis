@@ -337,7 +337,7 @@ class GlassesConnection(
     }
 
     private fun applyStatus(event: ServiceData) = decodeInto(event) {
-        copy(device = decodeDeviceStatePush(it.payload, isDisplayBuild(info?.build), device))
+        copy(device = decodeDeviceStatePush(it.payload, isDisplayBuild(info?.build), device, it.messageType))
     }
 
     // Applies what svc28 held back, in order; [stop] ends the hold in the same step.

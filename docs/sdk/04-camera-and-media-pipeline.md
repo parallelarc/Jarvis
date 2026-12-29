@@ -57,6 +57,10 @@
 - 相册导入与眼镜的系统联网请求共用[附加链路](01-transport-and-airshield.md#4-svc10-会话内传输)。复测时分别让系统租约先到、在导入时到达、在传输期间到期，核对只建一次组，传输结束前不拆组，失败保留原编号。
 - 导入以媒体索引出现对应句柄为准。指定照片不可读、目标为视频或回执编号不符时报告失败，不用另一张图补缺。按需取回的 JPEG、视频及旧短片抽帧按工具结果关联历史，核对方式见[重传与留存](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。
 
+### Display recording 启动与状态
+
+从眼镜系统菜单点选、出现确认提示、确认启动、进入准备、实际开录是不同的时间点。手机收到的[独立录屏状态](02-service-catalog.md#display-recording-状态)从准备开始，无法据此计算菜单到确认提示的耗时。手机在准备、录制与停止期间推迟快门触发的后台相册同步，充电自动导入也跳过这段时间。主动导入与系统租约仍走[共享链路](01-transport-and-airshield.md#4-svc10-会话内传输)，录屏状态本身不申请 Wi-Fi。录屏与手机发起的普通录像分别跟踪，`glasses_record_video(stop)` 仍只停止本工具开启的录像。
+
 ## 4. `svc20` Airship 收尾
 
 [Airship.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Airship.kt) 中的 `AirshipReceiver` 在文件接收完成或拒收资产时都必须向对应通道返回 `MT_DROP`（消息类型 `7`），携带对应文件标识。漏发可能阻塞后续资产。用连续两项传输验证，分别覆盖首项收完、首项拒收后第二项仍能开始。

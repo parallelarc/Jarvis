@@ -19,6 +19,7 @@ val DISPLAY_STATUS_TYPES: Set<Int> = (
 /** Every svc28 type that carries a DeviceState. 2005 is the snapshot; the rest name one field. */
 private val DEVICE_STATE_TYPES: Set<Int> = (2005..2037).toSet() + (2039..2044)
 private const val MT_DEVICE_STATE_START = 2005
+private const val MT_DISPLAY_RECORDING_STATE = 2043
 
 private val CHARGE_STATE: Map<Long, String> = mapOf(
     0L to "NO_DATA", 1L to "CHARGING", 2L to "CHARGING_FULL", 3L to "CHARGING_LOW", 4L to "NOT_CHARGING",
@@ -101,6 +102,9 @@ data class Storage(val freeMb: Long, val totalMb: Long)
 
 data class Volume(val level: Long, val percent: Long, val stream: String)
 
+/** Display's on-device capture (ODC) can run independently of the ordinary camera. */
+enum class DisplayRecording { STARTING, STARTED, STOPPING, STOPPED }
+
 /** What Jarvis reads of a DeviceState message. */
 data class DeviceState(
     val battery: Battery? = null,
@@ -121,8 +125,10 @@ data class DeviceState(
     val bandCharging: Boolean? = null,
     val bandFit: String? = null,
     val bandOrientation: String? = null,
+    val displayRecording: DisplayRecording? = null,
 ) {
     val worn: Boolean? get() = mount?.let { it == "DON" }
+    val displayRecordingBusy: Boolean get() = displayRecording != null && displayRecording != DisplayRecording.STOPPED
 }
 
 fun isDeviceStateType(messageType: Int): Boolean = messageType in DEVICE_STATE_TYPES
@@ -163,8 +169,19 @@ private fun input(top: Wire.Fields, field: Int, source: String, table: Map<Long,
  * [base] with what a svc28 DeviceState message, full or partial, carries. The Display sends it wrapped,
  * HNDeviceState {1: stateCommon, 2: deviceLockState}, and Meta's app unwraps it by device type: [display].
  */
-fun decodeDeviceStatePush(payload: ByteArray, display: Boolean, base: DeviceState?): DeviceState =
-    decodeDeviceStateFull(if (display) Wire.parse(payload).bytes(1) else payload, base ?: DeviceState())
+fun decodeDeviceStatePush(payload: ByteArray, display: Boolean, base: DeviceState?, messageType: Int? = null): DeviceState {
+    val top = Wire.parse(if (display) Wire.parse(payload).bytes(1) else payload)
+    val state = decodeDeviceStateFull(top, base ?: DeviceState())
+    // A partial update leaves ODC alone. An ODC reset or a full snapshot may omit the zero value.
+    if (!display || (!top.has(37) && messageType != MT_DISPLAY_RECORDING_STATE && messageType != MT_DEVICE_STATE_START)) return state
+    return state.copy(displayRecording = when (top.varint(37)) {
+        1L -> DisplayRecording.STARTING
+        2L -> DisplayRecording.STARTED
+        3L -> DisplayRecording.STOPPING
+        4L -> DisplayRecording.STOPPED
+        else -> null
+    })
+}
 
 private val BAND_FIT = mapOf(0L to "OFF", 1L to "LOOSE", 2L to "TIGHT", 3L to "UNKNOWN")
 private val BAND_ORIENTATION = mapOf(0L to "UNKNOWN", 1L to "INCONCLUSIVE", 2L to "CORRECT", 3L to "INCORRECT")
@@ -194,8 +211,7 @@ private fun decodeCase(c: Wire.Fields): CaseBattery {
     )
 }
 
-private fun decodeDeviceStateFull(payload: ByteArray, base: DeviceState): DeviceState {
-    val top = Wire.parse(payload)
+private fun decodeDeviceStateFull(top: Wire.Fields, base: DeviceState): DeviceState {
     var state = base
 
     if (top.has(1)) {

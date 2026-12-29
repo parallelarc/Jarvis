@@ -30,6 +30,7 @@ import com.parallelarc.jarvis.core.assistant.MediaControl
 import com.parallelarc.jarvis.core.connection.CAMERA_PHOTO_STARTED
 import com.parallelarc.jarvis.core.connection.CAMERA_PREVIEW_PHOTO_STARTED
 import com.parallelarc.jarvis.core.connection.CAMERA_VIDEO_STARTED
+import com.parallelarc.jarvis.core.connection.DisplayRecording
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.GlassesLink
 import com.parallelarc.jarvis.core.connection.PrompterLook
@@ -1084,18 +1085,21 @@ class JarvisBridge @Inject constructor(
         if (loopJob?.isActive != true) restartConnection()
     }
 
-    /** Brings 12MP originals over Wi-Fi Direct in the background ONLY while no Bluetooth voice mic is active. */
+    /** A pending photo sync must not start Wi-Fi Direct during voice capture or Display recording. */
     private fun scheduleIdleGallerySync(delayMs: Long = 650L) {
         bgSyncJob?.cancel()
         bgSyncJob = scope.launch {
             delay(delayMs)
-            while (micJob?.isActive == true) delay(800L)
-            delay(250L)
-            if (micJob?.isActive != true &&
-                connection.state.value.link == LinkState.READY &&
-                media.fresh.value.isNotEmpty() &&
-                !media.importing.value &&
-                !live.usingWifi
+            fun busy() = micJob?.isActive == true || connection.state.value.device?.displayRecordingBusy == true
+            do {
+                while (busy()) {
+                    if (connection.state.value.link != LinkState.READY) return@launch
+                    delay(800L)
+                }
+                delay(250L)
+            } while (busy())
+            if (connection.state.value.link == LinkState.READY &&
+                media.fresh.value.isNotEmpty() && !media.importing.value && !live.usingWifi
             ) {
                 media.importAllNew()
             }
@@ -4151,7 +4155,8 @@ class JarvisBridge @Inject constructor(
         try {
             when (action) {
                 "runtime_status" -> {
-                    val recording = shutter.recording.first()
+                    val recording = shutter.recording.first() ||
+                        connection.state.value.device?.displayRecording == DisplayRecording.STARTED
                     val observed = openingContext("status")
                     val runtime = phoneRuntime(context)
                         .put("speechOutputDeviceType", phoneSpeech?.routeType() ?: JSONObject.NULL)
