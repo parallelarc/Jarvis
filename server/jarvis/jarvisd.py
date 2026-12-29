@@ -30,7 +30,8 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 import uvicorn
 
-from codex_hub import APP_SUPPORT, RETRY_ACTIVITY, VOICE_DIRECT_NOTE, VOICE_TURN_LABEL, CodexHub, resolve_jarvis_version
+from runtime_paths import APP_SUPPORT, REPO_ROOT, TOKEN_FILE
+from codex_hub import RETRY_ACTIVITY, VOICE_DIRECT_NOTE, VOICE_TURN_LABEL, CodexHub, resolve_jarvis_version
 from voice_archive import VoiceArchive, voice_context
 from asset_transfer import AssetReceiver
 from portal_probe import PortalProbe
@@ -47,9 +48,6 @@ from speech_engine import (
     summarize_for_hud,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-SECRETS_DIR = Path(os.getenv("JARVIS_SECRETS_DIR", REPO_ROOT / "secrets"))
-TOKEN_FILE = SECRETS_DIR / "jarvis.token"
 PORT = int(os.getenv("JARVIS_PORT", "18768"))
 
 

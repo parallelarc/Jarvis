@@ -1,0 +1,11 @@
+# Mac bridge, MCP and speech imports. Keep optional MLX and voice models separate.
+aiohttp==3.14.5
+edge-tts==7.4.2
+httpx==0.29.0
+mcp==2.4.0
+miniaudio==1.73
+numpy==2.5.5
+sherpa-onnx==2.0.4
+starlette==1.11.2
+uvicorn==0.58.0
+websockets==16.1.1

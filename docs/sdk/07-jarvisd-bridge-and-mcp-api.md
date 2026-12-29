@@ -12,7 +12,7 @@
 
 `GET /api/v1/health` 可以匿名访问。其他对外接口和 `/ws/bridge` 优先使用 `Authorization: Bearer <token>`。查询参数仅为兼容保留，不要把令牌拼到网址或日志里。无 `Origin` 的原生请求还可以通过对端地址校验。服务从运行中的 Tailscale 获取地址清单，短时缓存成功结果。仅凭网段或本机存在隧道接口不能放行。无法核实时需要有效令牌。内部工具接口同时检查本机来源和令牌。
 
-[场景 14](../SPEC.md#设备与连接)中的多个连接地址指向同一台电脑、同一个主对话。
+[场景 14](../SPEC.md#设备与连接)中的多个连接地址指向同一台电脑、同一个主对话。更换电脑时执行[迁移前检查和恢复](../../server/jarvis/README.md#迁移到另一台-mac)，保留原绑定。
 
 | 路径 | 默认地址或范围 |
 | --- | --- |
@@ -157,7 +157,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 [注册脚本](../../server/jarvis/register_mcp.py)从[眼镜工具包](../../server/jarvis/device_mcp/glasses/__init__.py)生成唯一的 [`jarvis_glasses` 入口](../../server/jarvis/mcp_glasses.py)及加载标识。逐项定义见 [MCP 工具契约](../MCP.md)。设备内部的手机、手环和设置接口不单独导出。
 
-1. 通过 `config/read` 检查已有配置。只有 `jarvis_phone` 的 `args` 恰好指向本仓库旧手机脚本且仍启用时，才在 `config/batchWrite` 中把其 `enabled` 改为 `false`。同名但参数不同的配置保留。仅为 `jarvis_glasses` 配置 `tool_timeout_sec = 480`，覆盖定时录像与原件传送的等待时间。核对新装、升级、实际加载范围及其他服务不受影响。
+1. 通过 `config/read` 检查已有配置。注册使用服务当前虚拟环境的解释器。自定义端口和令牌文件位置随配置传入，不写入令牌值。配置一致时跳过重复写入和重载。只有 `jarvis_phone` 的 `args` 恰好指向本仓库旧手机脚本且仍启用时，才在 `config/batchWrite` 中把其 `enabled` 改为 `false`。同名但参数不同的配置保留。仅为 `jarvis_glasses` 配置 `tool_timeout_sec = 480`，覆盖定时录像与原件传送的等待时间。核对新装、升级、实际加载范围及其他服务不受影响。
 2. [注册器](../../server/jarvis/device_mcp/registry.py)把显式的 `read` 和 `direct` 映射为 `approve`，其他工具默认为 `prompt`。检查 Codex 实际请求、应答和执行结果。设备调用配置不能代替用户授权。
 3. `glasses_status` 以 `lastReported` 返回 Mac 最近收到的状态。连接可用时通过 `glasses.control` 的 `runtime_status` 获取[手机运行状态](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/RuntimeStatus.kt)与当前交互。检查采样时间、实际播放路由、设备能力及 `runtimeError`，切勿把可用蓝牙设备当作正在播放的设备。
 

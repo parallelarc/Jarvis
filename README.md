@@ -23,9 +23,9 @@ Jarvis 是面向 Meta Ray-Ban Display 的 Codex 眼镜客户端。离开电脑�
 
 Jarvis 提问时可以直接回答。开启连续追问后，带选项的问题读完会在[全屏应用](docs/sdk/05-display-hud-and-virtual-band.md#手动阅读)中显示选择列表，左右滑动切换，单击确认。修改文件或对外发送内容前，尚不能依赖眼镜完成所有确认。未打开全屏页面时，可在未登录 Meta 的情况下把 Mac 上的图片送到镜片简报，连续换图后回到文字。从音量、亮度等快捷设置页也可以进入图片。若图片未出现，见[镜片排查](docs/sdk/08-pitfalls-and-troubleshooting.md)。
 
-## 在已有开发环境中使用
+## 安装与首次使用
 
-1. 按 [Mac 服务手册](server/jarvis/README.md) 检查运行条件，启动服务并查看连接地址。启动会更新本机 Jarvis 工具配置。
+1. 新电脑按 [Mac 服务手册](server/jarvis/README.md#新电脑一行安装) 从私有仓库安装。已有代码时运行 `./install.sh`，自动准备环境并注册 `jarvis`。首次使用执行 `jarvis install`，再用 `jarvis doctor` 和 `jarvis addresses` 检查连接。**换机时先[预检原主对话](server/jarvis/README.md#迁移到另一台-mac)，恢复后再启动。**
 2. 按 [开发指南](CONTRIBUTING.md) 构建 Android 客户端。已有设备配对时，使用原应用身份与签名覆盖安装。
 3. 在手机「我的 → Jarvis 语音助手」填写服务地址和所需凭据。先确认手机连上 Mac，再检查眼镜连接与唤醒设置。
 4. 戴上眼镜问一个只读问题，核对眼镜播报、镜片内容和手机历史是否对应同一轮。换网后继续询问，检查是否仍在同一主对话中。

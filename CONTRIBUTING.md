@@ -35,11 +35,14 @@ Android 构建无需下载或打包语音模型。真机播报依赖手机已安
 
 改动镜片全屏显示时，分别用[桌面原型](prototypes/lens/README.md)检查布局，按[镜片测试说明](app/src/webProbe/README.md#本机验证)运行页面测试和工具包构建。真机验收时分开核对[前台显示交接](docs/sdk/05-display-hud-and-virtual-band.md#手动打开全屏应用)、[长连接](app/src/webProbe/README.md#通过已连接的-mac-验证联网)和 Codex 的实际回答。
 
-Mac 服务测试在独立进程中运行。常驻服务加载新代码的方法见[服务手册](server/jarvis/README.md)。
+Mac 服务测试在独立进程中运行。首次准备环境或依赖变更时执行第一行，会[注册当前用户的命令](server/jarvis/README.md#命令和-python-环境)。日常回归只需第二行，从仓库运行可确保测试当前检出的代码。常驻服务加载新代码的方法见[服务手册](server/jarvis/README.md)。
 
 ```sh
-(cd server/jarvis && "$HOME/Library/Caches/jarvis-build/p1/venv/bin/python" -m unittest -v test_jarvis.py test_portal_probe.py)
+./install.sh
+server/jarvis/jarvis.sh test
 ```
+
+更新 Mac 依赖时核对直接导入与[直接依赖](server/jarvis/requirements.in)，在 macOS 上进入 `server/jarvis`，使用 `uv pip compile --python 3.12 --no-header --no-annotate --no-emit-index-url requirements.in -o requirements.txt` 刷新[锁定清单](server/jarvis/requirements.txt)。回到仓库根目录验证全新环境的安装与完整测试。
 
 仅改文档时，检查维护规则、相对链接、命令和源码引用。以下命令可核对软链接和 Git 已跟踪的变更，新文件另行检查。
 

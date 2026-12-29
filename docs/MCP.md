@@ -45,23 +45,7 @@
 从仓库根目录在[本机开发环境](../CONTRIBUTING.md#2-构建与测试)执行。只导入声明并枚举本地工具，不写 Codex 配置、不调用设备。
 
 ```sh
-(
-  cd server/jarvis || exit 1
-  "$HOME/Library/Caches/jarvis-build/p1/venv/bin/python" -B - <<'PY'
-import asyncio
-from register_mcp import SERVICES
-
-async def check():
-    for service in SERVICES:
-        names = sorted(tool.name for tool in await service.mcp.list_tools())
-        assert names == sorted(service.tools), service.name
-        print(service.name, len(names))
-        for name in names:
-            print(name, service.tools[name]["approval_mode"])
-
-asyncio.run(check())
-PY
-)
+server/jarvis/jarvis.sh tools
 ```
 
 [契约测试](../server/jarvis/test_jarvis.py)比对完整工具名和注册项，并用模拟请求验证旧配置的处理。修改工具时，同步检查[主对话提示](../server/jarvis/codex_hub.py)、旧记录解析、设备端回执及[场景差距](ARCHITECTURE.md#当前实现与差距)。
