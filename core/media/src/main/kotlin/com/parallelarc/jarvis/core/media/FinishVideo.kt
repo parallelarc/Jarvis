@@ -31,7 +31,12 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** What [finishVideo] did to a video. */
-internal class Finished(val steadied: Boolean, val landscape: Boolean, val hyperlapsed: Boolean)
+internal class Finished(
+    val steadied: Boolean,
+    val landscape: Boolean,
+    val hyperlapsed: Boolean,
+    val displayOverlay: Boolean = false,
+)
 
 /**
  * The glasses record a hyperlapse at about 3 frames per second with real-time timestamps. The capture list does not
@@ -45,9 +50,10 @@ private fun isHyperlapse(ptsUs: LongArray): Boolean {
 
 /**
  * [input] as the gallery keeps it, in [output]: steadied on the phone when [steadyOnPhone] says so and the glasses did not
- * ([steadiedOnGlasses] says by its size), with its motion logs here, cut to a 4:3 band when [landscape], and played back
- * at [HYPERLAPSE_SPEED] when it looks like a hyperlapse ([isHyperlapse]). One re-encode, HEVC; the sound is dropped on a
- * hyperlapse, kept as it was otherwise. Null when there is nothing to do; throws when it cannot be done.
+ * ([steadiedOnGlasses] says by its size), with its motion logs here, cut to a 4:3 band when [landscape], overlaid with
+ * Meta Ray-Ban Display's in-lens [display] recording when present, and played back at [HYPERLAPSE_SPEED] when it looks
+ * like a hyperlapse ([isHyperlapse]). One re-encode, HEVC; the sound is dropped on a hyperlapse, kept as it was
+ * otherwise. Null when there is nothing to do; throws when it cannot be done.
  */
 @OptIn(UnstableApi::class)
 internal fun finishVideo(
@@ -60,27 +66,37 @@ internal fun finishVideo(
     landscape: Boolean,
     steadyOnPhone: () -> Boolean,
     steadiedOnGlasses: (Int, Int) -> Boolean,
+    display: File? = null,
 ): Finished? {
+    val overlayFile = display?.takeIf { it.isFile && it.length() > 0L }
     val retriever = MediaMetadataRetriever()
-    val (width, height, bitrate) = try {
+    val (width, height, bitrate, rotation) = try {
         retriever.setDataSource(input.path)
         fun int(key: Int) = retriever.extractMetadata(key)?.toIntOrNull() ?: 0
-        // The glasses write portrait frames with no rotation; one that has it is not theirs to change.
-        if (int(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) != 0) return null
-        Triple(int(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH), int(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT), int(MediaMetadataRetriever.METADATA_KEY_BITRATE))
+        Quad(
+            int(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH),
+            int(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT),
+            int(MediaMetadataRetriever.METADATA_KEY_BITRATE),
+            int(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION),
+        )
     } finally {
         retriever.release()
     }
     check(width > 0 && height > 0) { "no video track" }
-    val cut = landscape && width < height
-    val steady = steadyOnPhone() && !steadiedOnGlasses(width, height)
-    val ptsUs = frameTimesUs(input).toLongArray()
-    val hyperlapse = isHyperlapse(ptsUs)
-    if (!cut && !steady && !hyperlapse) return null
+    // The glasses write portrait frames with no rotation; skip warp/crop when rotated, but still composite Display HUD.
+    if (rotation != 0 && overlayFile == null) return null
+    val cut = rotation == 0 && landscape && width < height
+    val steady = rotation == 0 && steadyOnPhone() && !steadiedOnGlasses(width, height)
+    val ptsUs = if (overlayFile == null || cut || steady) frameTimesUs(input).toLongArray() else LongArray(0)
+    val hyperlapse = overlayFile == null && isHyperlapse(ptsUs)
+    val hasOverlay = overlayFile != null
+    if (!cut && !steady && !hyperlapse && !hasOverlay) return null
     val warps = (cut || steady).let { if (it) Steady.plan(width, height, ptsUs, readImu(imu), readFrames(frames), steadiness, steady, cut) else null }
-    if ((cut || steady) && warps == null && !hyperlapse) return null
+    if ((cut || steady) && warps == null && !hyperlapse && !hasOverlay) return null
     val videoEffects = buildList {
         warps?.let { add(WarpEffect(it)) }
+        // Composite the waveguide HUD after stabilizing/cropping the POV camera so the HUD stays steady in the lens.
+        overlayFile?.let { add(DisplayOverlayEffect(it)) }
         if (hyperlapse) add(SpeedChangeEffect(HYPERLAPSE_SPEED))
     }
     val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(input)))
@@ -124,8 +140,10 @@ internal fun finishVideo(
     } finally {
         thread.quitSafely()
     }
-    return Finished(warps?.steadied == true, cut, hyperlapse)
+    return Finished(warps?.steadied == true, cut, hyperlapse, displayOverlay = hasOverlay)
 }
+
+private data class Quad(val width: Int, val height: Int, val bitrate: Int, val rotation: Int)
 
 private const val EXPORT_MINUTES = 15L
 
