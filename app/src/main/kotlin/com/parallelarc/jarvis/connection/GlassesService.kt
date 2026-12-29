@@ -50,7 +50,6 @@ import com.parallelarc.jarvis.jarvis.JarvisPhase
 import com.parallelarc.jarvis.jarvis.glassesAvailable
 import com.parallelarc.jarvis.language.keepAssistantConfig
 import com.parallelarc.jarvis.log.EventLog
-import com.parallelarc.jarvis.notify.PhoneContacts
 import com.parallelarc.jarvis.outside.DeveloperMode
 import com.parallelarc.jarvis.outside.Glimpse
 import com.parallelarc.jarvis.outside.Outside
@@ -82,9 +81,6 @@ class GlassesService : Service() {
     // Injected so it exists from the first link: it registers as the glasses' assistant on READY.
     @Inject
     lateinit var assistant: Assistant
-
-    @Inject
-    lateinit var contacts: PhoneContacts
 
     @Inject
     lateinit var sharing: PhoneSharing
@@ -202,7 +198,6 @@ class GlassesService : Service() {
         if (!started) {
             started = true
             connection.start(scope, targetFrom(intent))
-            contacts.start(scope)
             sharing.start(scope)
             navigation.start(scope)
             moveToLe()

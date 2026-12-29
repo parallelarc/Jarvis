@@ -162,7 +162,7 @@ class Backups @Inject constructor(
         val glasses = JSONObject()
         for ((key, value) in state.stored) {
             val info = settings.catalogue[key] ?: continue
-            if (info.writable && state.changed(key, info)) glasses.put(key, value)
+            if (info.backupEligible && state.changed(key, info)) glasses.put(key, value)
         }
         val a = assistant.config.value
         val l = live.settings.value
@@ -589,7 +589,7 @@ class Backups @Inject constructor(
         var voiceChecked = true
         if (glasses != null) {
             // The voice last: a phone that cannot speak it, or glasses that keep theirs, stop the restore with a reason.
-            val keys = glasses.keys().asSequence().filter { settings.catalogue[it]?.writable == true }.sortedBy { it == VOICE_KEY }.toList()
+            val keys = glasses.keys().asSequence().filter { settings.catalogue[it]?.backupEligible == true }.sortedBy { it == VOICE_KEY }.toList()
             for ((i, key) in keys.withIndex()) {
                 _restoring.value = i to keys.size
                 // Away, nothing more reaches the glasses.

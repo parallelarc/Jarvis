@@ -210,9 +210,12 @@ class GlassesConfig(
     suspend fun send(changes: Map<String, Any>): String? = write(changes, ConfigNote.Kind.SENT)
 
     /** The zip [apply] would send for [changes], for checking it by hand. */
-    fun preview(changes: Map<String, Any>): Pair<String, ByteArray> = tables(state.value.values + changes)
+    fun preview(changes: Map<String, Any>): Pair<String, ByteArray> {
+        val s = state.value
+        return tables(withoutMetaBackgroundJobs(s.params, s.values + changes))
+    }
 
-    /** Put back the values from before Jarvis's first write. */
+    /** Restore the baseline, respecting the background job policy. */
     fun restore() {
         val base = state.value.baseline ?: return
         scope.launch { write(base, ConfigNote.Kind.SENT) }
@@ -224,7 +227,7 @@ class GlassesConfig(
         return writes.withLock {
             val s = state.value
             if (s.params.isEmpty()) return@withLock "the glasses' configuration has not been read yet"
-            val values = s.values + changes
+            val values = withoutMetaBackgroundJobs(s.params, s.values + changes)
             _state.update { it.copy(busy = ConfigBusy.SENDING, note = null) }
             val why = runCatching {
                 val (name, zip) = tables(values)

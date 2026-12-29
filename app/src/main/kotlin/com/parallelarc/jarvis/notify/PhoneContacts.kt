@@ -2,12 +2,7 @@ package com.parallelarc.jarvis.notify
 
 import android.Manifest
 import android.content.Context
-import android.database.ContentObserver
-import android.os.Handler
-import android.os.Looper
-import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Phone
-import android.util.Log
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.core.settings.GlassesContact
@@ -20,22 +15,14 @@ import com.parallelarc.jarvis.ui.allows
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
  * The phone's address book in the glasses' contacts_native: one object
- * per Android contact id, with every number that has a normalised form. Synced on each connection
- * and whenever the address book changes.
+ * per Android contact id, with every number that has a normalised form. Explicit sync only.
  */
 @Singleton
 class PhoneContacts @Inject constructor(
@@ -44,29 +31,6 @@ class PhoneContacts @Inject constructor(
     private val settings: GlassesSettings,
 ) {
     private val running = Mutex()
-    private var pending: Job? = null
-
-    fun start(scope: CoroutineScope) {
-        scope.launch {
-            connection.state.map { it.link == LinkState.READY }.distinctUntilChanged().collect { ready ->
-                if (ready) later(scope, FIRST_DELAY_MS)
-            }
-        }
-        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
-            override fun onChange(selfChange: Boolean) = later(scope, CHANGE_DELAY_MS)
-        }
-        runCatching { context.contentResolver.registerContentObserver(ContactsContract.Contacts.CONTENT_URI, true, observer) }
-        scope.coroutineContext.job.invokeOnCompletion { runCatching { context.contentResolver.unregisterContentObserver(observer) } }
-    }
-
-    @Synchronized
-    private fun later(scope: CoroutineScope, ms: Long) {
-        pending?.cancel()
-        pending = scope.launch {
-            delay(ms)
-            Log.i("Jarvis", "Contacts: " + sync())
-        }
-    }
 
     suspend fun sync(): String = running.withLock {
         if (!context.allows(Manifest.permission.READ_CONTACTS)) return "no contacts permission"
@@ -103,8 +67,6 @@ class PhoneContacts @Inject constructor(
     }
 
     private companion object {
-        const val FIRST_DELAY_MS = 10_000L
-        const val CHANGE_DELAY_MS = 5_000L
         const val BATCH = 100
 
         // Android's phone type to the glasses': home 1, mobile 2, work 0, anything else 3.

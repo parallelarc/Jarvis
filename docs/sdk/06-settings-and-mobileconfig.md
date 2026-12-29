@@ -39,6 +39,9 @@
 ### 1.3 受保护的设置
 
 - `canWriteSetting` 阻止通过通用设置写入关闭 `wakeword_enabled` 的值。停用 Jarvis 接管时也应保留硬件唤醒能力。具体开关组合见[唤醒手册](03-voice-wake-and-audio.md)。
+- [可选后台功能清单](../../core/settings/src/main/kotlin/com/parallelarc/jarvis/core/settings/MetaBackground.kt)中的布尔键只允许写入 `false`。设置页只读，备份导出与恢复跳过这些键，原始对象写入也受限。含 Muse（`hatch_enabled`）、Meta 原生追问、被动采集、额外数据共享、位置和 Wi-Fi 众包、Meta 语音留存及通讯录与通话记录同步。手机端不再监听通讯录变化或重连后自动同步。已有联系人和 Jarvis 留档保留。
+- 复用已有的设置读取和眼镜主动同步。只处理当前配对的回报，增量未提到的键不推断为已开启。完成 Display 全量读取后才处理未写入且目录默认开启的项目。跳过等待回读和本次连接中已拒绝的键，避免反复写入耗电。设备未提供可读设置时不能确认关闭。
+- 硬件唤醒、Jarvis 连续追问、按需取景、录制指示、温控和系统更新独立保留。原生追问与 Jarvis 的 [startLocalFollowUpTurn](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 分开控制。相机路径仍需 [CameraSync](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/CameraSync.kt) 管理的两个开关。录屏时延和自定义唤醒的实测范围见[眼镜系统语音提示](03-voice-wake-and-audio.md#眼镜系统语音提示)。
 - `sg_disable_thermal_shutdown` 在 `PROTECTED` 中，保持只读，禁止写入。
 
 ---
@@ -53,6 +56,8 @@
 2. 基线设备上出现过轻量报告被拒的情况。可通过 `glassesConfig.readOverWifi(live)` 拉取诊断包，核对 `params` 和报告中的 `reported`。
 
 ### 2.2 覆写参数表与生效周期（`config_set`）
+
+[可选预取与遥测参数](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/MetaBackgroundConfig.kt)按精确键名和布尔类型匹配。写表和恢复基线时关掉其中开启的项目，不创建不存在的参数。不会为此在每次重连时拉取报告。重置或升级固件后重新读取核对。开关状态只证明配置，实际后台活动与续航变化需另行测量。
 
 1. `GlassesConfig.tables` 按 `McParam.type` 检查传入值。类型 `1` 接受 `Boolean`，`2` 接受 `Long` 或 `Int`，`3` 接受 `String`，`4` 接受 `Number`。底层构表时跳过未知键和类型不符的值。桥接入口还会在发送前检查，可能返回 `UNKNOWN_PARAMS` 或 `TYPE_MISMATCH`。
 2. **打包推送**　`glassesConfig.send(changes)` 基于刚读出的基线表生成一对覆写 `mctables`，打包为 ZIP 后通过 `svc20` Airship 的 `"mobileconfig"` 通道发给眼镜。

@@ -51,6 +51,7 @@ data class SettingInfo(
     /** The RLDrive namespace a write goes to: the schema's, else the one the glasses file unknown keys under. */
     val driveNamespace: String get() = namespace ?: "individual_device_settings"
     val writable: Boolean get() = kind in WRITABLE && key !in PROTECTED
+    val backupEligible: Boolean get() = writable && key !in META_BACKGROUND_OFF
 }
 
 private val WRITABLE = setOf(Kind.BOOL, Kind.INT, Kind.STR, Kind.FLOAT)
@@ -61,9 +62,16 @@ private val PROTECTED = setOf("sg_disable_thermal_shutdown")
 /** Jarvis will not write [key]. */
 fun isProtected(key: String): Boolean = key in PROTECTED
 
-/** Disabling the shared hardware gate would also disable custom wake phrases. */
-internal fun canWriteSetting(key: String, value: String): Boolean =
-    key !in PROTECTED && (key != "wakeword_enabled" || value == "true")
+/** Raw objects bypass value checks, so keys with a fixed direction must go through a typed write. */
+internal fun canPushRawSetting(key: String): Boolean =
+    key !in PROTECTED && key != "wakeword_enabled" && key !in META_BACKGROUND_OFF
+
+internal fun canWriteSetting(key: String, value: String): Boolean = when (key) {
+    in PROTECTED -> false
+    "wakeword_enabled" -> value == "true"
+    in META_BACKGROUND_OFF -> value == "false"
+    else -> true
+}
 
 data class SettingsState(
     // Key to raw text, for every setting someone has set. Anything else is at its default.
@@ -171,7 +179,8 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
                 if (ready) {
                     read(full = true)
                 } else {
-                    _state.update { it.copy(pending = emptyMap()) }
+                    // A refused opt-out can be attempted once again after a fresh connection.
+                    _state.update { it.copy(pending = emptyMap(), kept = it.kept - META_BACKGROUND_OFF) }
                 }
             }
         }
@@ -294,7 +303,7 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
      * another replica would; for namespaces beyond the settings ones (contacts). Null when the glasses do not answer.
      */
     suspend fun readNamespace(namespace: String, objects: List<PushObject> = emptyList()): List<DriveObject>? = reads.withLock {
-        if (objects.any { it.uri in PROTECTED || it.uri == "wakeword_enabled" }) return null
+        if (objects.any { !canPushRawSetting(it.uri) }) return null
         if (connection.state.value.link != LinkState.READY || _state.value.unserved) return null
         val id = UUID.randomUUID().toString()
         val s = Sync(ConcurrentHashMap(mapOf(id to namespace)), push = mapOf(namespace to objects))
@@ -330,7 +339,7 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
         val changed = s.objects.values.sumOf { it.size }
         val now = System.currentTimeMillis()
         val objects = s.objects.mapValues { (_, list) -> synchronized(list) { list.toList() } }
-        val stored = merge(objects, s.versions, full) {
+        val stored = merge(objects, s.versions, full, complete = full && finished && uuid.isNotEmpty()) {
             it.copy(reading = false, readAt = if (finished || changed > 0) now else it.readAt)
         }
         say(
@@ -357,15 +366,18 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
         objects: Map<String, List<DriveObject>>,
         seen: Map<String, Versions>,
         full: Boolean,
+        complete: Boolean = false,
         more: (SettingsState) -> SettingsState,
     ): Map<String, String> {
         val stores = byNamespace.toMutableMap()
+        val reported = mutableSetOf<String>()
         for ((namespace, list) in objects) {
             val before = if (full) emptyMap() else stores[namespace].orEmpty()
             stores[namespace] = before.toMutableMap().apply {
                 for (o in list) {
                     raw[o.uri] = namespace to o.raw
                     if (o.type != TYPE_KV) continue
+                    if (o.uri in META_BACKGROUND_OFF) reported.add(o.uri)
                     if (o.deleted) remove(o.uri) else put(o.uri, o.data)
                 }
             }
@@ -382,10 +394,16 @@ class GlassesSettings(private val connection: GlassesConnection, drive: RlDriveR
         kept.forEach { key -> say("The glasses kept $key at ${shown(key, stored[key] ?: catalogue[key]?.default)}") }
         // An svc31 write the settings service took and did not apply goes once more straight into the store.
         val retry = kept.filter { key -> catalogue[key]?.viaDrive == false && retried.add(key) }.associateWith { pending.getValue(it) }
+        val nowOff = reported.filter { same(Kind.BOOL, stored[it] ?: catalogue[it]?.default, "false") }
         _state.update {
-            more(it.copy(stored = stored, pending = it.pending - settled.keys - kept.toSet(), kept = it.kept + kept))
+            more(it.copy(stored = stored, pending = it.pending - settled.keys - kept.toSet(), kept = (it.kept + kept) - nowOff.toSet()))
         }
         retry.forEach { (key, want) -> writeDrive(key, want) }
+        // Reuse actual reads, including changes pushed by the glasses. Never poll or resubmit a pending/refused write.
+        if (complete || reported.isNotEmpty()) {
+            val pair = connection.state.value.target?.serial
+            _state.value.metaSettingsToDisable(catalogue, pair, reported, complete).forEach { writeQuietly(it, "false") }
+        }
         return stored
     }
 
@@ -510,7 +528,7 @@ fun encodeWrite(info: SettingInfo, value: String): ByteArray? {
     }
 }
 
-private fun loadCatalogue(): Map<String, SettingInfo> {
+internal fun loadCatalogue(): Map<String, SettingInfo> {
     val stream = checkNotNull(GlassesSettings::class.java.getResourceAsStream("settings.tsv")) { "settings.tsv is missing" }
     return stream.bufferedReader().useLines { lines ->
         lines.filter { it.isNotBlank() && !it.startsWith("#") }.map { line ->

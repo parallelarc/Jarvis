@@ -12,7 +12,7 @@
 | --- | --- |
 | `wakeword_enabled` | 保持 `true`。基线固件的原生与自定义唤醒共用此开关。禁止为屏蔽原生助手而关闭它。 |
 | `custom_wake_word_enabled` | 保留已录入的自定义短语，有短语时确保启用。 |
-| `hatch_enabled`（Muse） | 自定义短语录入、接管和重连均不再要求开启 Muse。 |
+| `hatch_enabled`（Muse） | [设备设置策略](06-settings-and-mobileconfig.md#13-受保护的设置)保持关闭。自定义短语录入、接管和重连均不再要求开启 Muse。 |
 | `wakeword_sound_enabled` | 屏蔽原生提示音时设为 `false`，保留唤醒能力。 |
 
 [WakeWordModel](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/WakeWord.kt) 负责录入界面。检查 `validPhrase` 对去除首尾空白后长度的要求。当前需录入 3 份样本，单份不足 `MIN_BYTES` 时重录。这些限制来自手机实现。
