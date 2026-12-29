@@ -127,6 +127,7 @@ class CodexDaemonConnection:
     def __init__(self, socket_path: Path | None = None, client_name: str = "jarvisd") -> None:
         self.socket_path = socket_path
         self.client_name = client_name
+        self.admission: Callable[[str], Awaitable[None]] | None = None
         self._ws = None
         self._reader_task: asyncio.Task | None = None
         self._seq = 0
@@ -187,6 +188,8 @@ class CodexDaemonConnection:
     ) -> Any:
         if not _skip_ensure:
             await self.ensure_connected()
+        if self.admission is not None:
+            await self.admission(method)
         assert self._ws is not None
         self._seq += 1
         req_id = self._seq

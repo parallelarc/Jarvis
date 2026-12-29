@@ -28,8 +28,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
-import uvicorn
 
+from hosts import HostError, Session
 from runtime_paths import APP_SUPPORT, REPO_ROOT, TOKEN_FILE
 from codex_hub import RETRY_ACTIVITY, VOICE_DIRECT_NOTE, VOICE_TURN_LABEL, CodexHub, resolve_jarvis_version
 from voice_archive import VoiceArchive, voice_context
@@ -648,6 +648,7 @@ class JarvisHubState:
         token: str,
         speech: SpeechEngine | None = None,
         codex: CodexHub | None = None,
+        session: Session | None = None,
         audio_cache_dir: Path | None = None,
         trusted_tailnet_ips: set[str] | None = None,
     ) -> None:
@@ -655,6 +656,7 @@ class JarvisHubState:
         self.trusted_tailnet_ips: set[str] | None = set(trusted_tailnet_ips) if trusted_tailnet_ips is not None else None
         self.speech = speech or SpeechEngine(load_models=True)
         self.codex = codex or CodexHub()
+        self.session = session
         self.bridge_ws: WebSocket | None = None
         self.ws_send_lock = asyncio.Lock()
         # Created lazily on the first voice upload so constructing the hub never touches the user's disk.
@@ -722,6 +724,7 @@ class JarvisHubState:
         self.asset_receivers: dict[str, AssetReceiver] = {}
         self.archive = VoiceArchive(self.audio_cache_dir)
         self._upload_lock = asyncio.Lock()
+        self._awaiting_registry: set[str] = set()
         self._background: set[asyncio.Task] = set()
         self._listen_after: str = ""
         self.question: PendingRecording | None = None
@@ -781,6 +784,18 @@ class JarvisHubState:
             return False
         return self.is_trusted_tailnet_peer(client_host)
 
+    def pending_work(self) -> bool:
+        # Stopping presentation does not necessarily finish a Codex turn or a deferred upload.
+        return (self._upload_lock.locked() or any(not task.done() for task in self._background)
+                or bool(self.pending_rpc or self.asset_receivers or getattr(self.codex, "active_turn_id", None)))
+
+    def busy(self) -> bool:
+        return (self.phase != "idle" or bool(self.question and not self.question.result.done())
+                or self.pending_work())
+
+    def online(self) -> bool:
+        return self.session is None or self.session.valid()
+
     def snapshot(self) -> dict[str, Any]:
         rec_sec = round(self.speech_turn.duration_sec, 1) if self.speech_turn else 0.0
         live_text = self.speech_turn.preview_text if self.speech_turn else self.last_transcript
@@ -820,6 +835,8 @@ class JarvisHubState:
             return False
         payload = json.dumps({"type": msg_type, **fields}, ensure_ascii=False)
         async with self.ws_send_lock:
+            if ws is not self.bridge_ws or not self.online():
+                return False
             try:
                 await ws.send_text(payload)
                 return True
@@ -831,7 +848,7 @@ class JarvisHubState:
         if ws is None or self.phone_owns_tts():
             return False
         async with self.ws_send_lock:
-            if ws is not self.bridge_ws or self.phone_owns_tts():
+            if ws is not self.bridge_ws or not self.online() or self.phone_owns_tts():
                 return False
             try:
                 await ws.send_bytes(data)
@@ -1428,7 +1445,12 @@ class JarvisHubState:
         self._listen_after = ""
         self.active_turn_task = self._track(self._run_codex_and_speak(*args, cancelled=self.tts_cancel, **kwargs))
 
-    async def submit_audio_utterance(
+    async def submit_audio_utterance(self, audio_b64: str, **options) -> dict[str, Any]:
+        # Remain busy through the asynchronous context write and task scheduling too.
+        async with self._upload_lock:
+            return await self._submit_recording(audio_b64, **options)
+
+    async def _submit_recording(
         self,
         audio_b64: str,
         *,
@@ -1464,8 +1486,22 @@ class JarvisHubState:
         if not looks_valid:
             return {**self.snapshot(), "ok": False, "error": "UNSUPPORTED_AUDIO"}
         try:
-            async with self._upload_lock:
-                saved, created = await asyncio.to_thread(self.archive.save, tid, audio, ext)
+            if not self.online():
+                return {"ok": False, "error": "HOST_OFFLINE"}
+            saved, created = await asyncio.to_thread(self.archive.save, tid, audio, ext)
+            if self.session:
+                # A temporary registry outage can leave a complete local file whose
+                # first submission never reached Codex. Retry only if the registry
+                # also confirms that no host has previously admitted this turn.
+                if created:
+                    self._awaiting_registry.add(tid)
+                receipt = await self.session.record(tid, audio)
+                created = receipt == "new" and tid in self._awaiting_registry
+                self._awaiting_registry.discard(tid)
+                if receipt == "conflict":
+                    return {"ok": False, "error": "TURN_ID_CONFLICT"}
+        except HostError:
+            return {"ok": False, "error": "HOST_OFFLINE"}
         except OSError:
             return {**self.snapshot(), "ok": False, "error": "AUDIO_SAVE_FAILED"}
         except ValueError as exc:
@@ -2634,10 +2670,11 @@ class JarvisHubState:
             self.asset_receivers.pop(req_id, None)
 
 
-def create_app(hub: JarvisHubState | None = None) -> Starlette:
-    state = hub or JarvisHubState(token=load_or_create_token())
+def create_app(state: JarvisHubState) -> Starlette:
 
     def require_auth(request: Request) -> JSONResponse | None:
+        if not state.online():
+            return JSONResponse({"ok": False, "error": "HOST_OFFLINE"}, status_code=503)
         client_host = request.client.host if request.client else ""
         if not state.check_request_auth(
             auth_header=request.headers.get("authorization", ""),
@@ -2649,6 +2686,8 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         return None
 
     def require_localhost(request: Request) -> JSONResponse | None:
+        if not state.online():
+            return JSONResponse({"ok": False, "error": "HOST_OFFLINE"}, status_code=503)
         client_host = request.client.host if request.client else ""
         if client_host not in ("127.0.0.1", "::1", "testclient"):
             return JSONResponse({"ok": False, "error": "LOCAL_ONLY"}, status_code=403)
@@ -2657,12 +2696,14 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
         return None
 
     async def health(_: Request) -> JSONResponse:
+        if not state.online():
+            return JSONResponse({"ok": False, "error": "HOST_OFFLINE"}, status_code=503)
         return JSONResponse({"ok": True, "service": "jarvisd", "version": resolve_jarvis_version(), "phase": state.phase})
 
     async def get_status(request: Request) -> JSONResponse:
         if err := require_auth(request):
             return err
-        return JSONResponse(state.snapshot())
+        return JSONResponse({**state.snapshot(), "pendingWork": state.pending_work()})
 
     async def post_toggle(request: Request) -> JSONResponse:
         if err := require_auth(request):
@@ -2819,6 +2860,8 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             speak=can_present and bool(body.get("speak", True)),
             push_hud=can_present and bool(body.get("pushHud", False)),
         )
+        if res.get("error") == "HOST_OFFLINE":
+            return JSONResponse(res, status_code=503)
         return JSONResponse(res, status_code=200 if res.get("ok") else 400)
 
     async def hud_page_endpoint(request: Request) -> JSONResponse:
@@ -3042,6 +3085,9 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
     # ---------------- Persistent Multiplexed Android WebSocket ----------------
 
     async def ws_bridge(ws: WebSocket) -> None:
+        if not state.online():
+            await ws.close(code=1013)
+            return
         client_host = ws.client.host if ws.client else ""
         auth_ok = state.check_request_auth(
             auth_header=ws.headers.get("authorization", ""),
@@ -3083,6 +3129,9 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
             while True:
                 message = await ws.receive()
                 if message.get("type") == "websocket.disconnect" or state.bridge_ws is not ws:
+                    break
+                if not state.online():
+                    await ws.close(code=1013)
                     break
                 if message.get("bytes") is not None:
                     if not state.phone_owns_voice_input():
@@ -3290,6 +3339,10 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
                         speak=bool(ev.get("speak", True)),
                         push_hud=bool(ev.get("pushHud", False)),
                     )
+                    if result.get("error") == "HOST_OFFLINE":
+                        # Let the phone keep this upload queued until it reaches a live owner.
+                        await ws.close(code=1013)
+                        break
                     if result.get("ok") is False:
                         if ev.get("turnId") == state.turn_id and state.phase in ("starting", "recording"):
                             state._release_direct_turn_watchdog()
@@ -3481,14 +3534,5 @@ def create_app(hub: JarvisHubState | None = None) -> Starlette:
     return app
 
 
-def main() -> None:
-    app = create_app()
-    host = os.getenv("JARVIS_BIND", "0.0.0.0")
-    print(f"[jarvisd] Listening on {host}:{PORT}", flush=True)
-    # Compatibility clients can still send ?token=. Keep request URLs out of access and WebSocket logs.
-    uvicorn.run(app, host=host, port=PORT, log_level="warning", access_log=False,
-                proxy_headers=False, ws_max_size=16 * 1024 * 1024)
-
-
 if __name__ == "__main__":
-    main()
+    raise SystemExit("请使用 jarvis start 手动上线。")

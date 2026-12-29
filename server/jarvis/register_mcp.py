@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import os
 from pathlib import Path
 import sys
@@ -54,7 +53,7 @@ def registration_matches(actual: dict, expected: dict) -> bool:
                     for k, v in expected["tools"].items()))
 
 
-async def setup_codex_integration() -> dict:
+async def setup_codex_integration(session) -> dict:
     # Keep the virtualenv path. Resolving its symlink would select the base interpreter.
     py = sys.executable
     edits = [
@@ -63,6 +62,7 @@ async def setup_codex_integration() -> dict:
         for service, script in SERVICES.items()
     ]
     hub = CodexHub()
+    hub.conn.admission = session.admit
     try:
         await hub.conn.ensure_connected()
         # An upgrade must not leave our obsolete stdio process enabled, nor own someone else's config.
@@ -88,5 +88,4 @@ async def setup_codex_integration() -> dict:
 
 
 if __name__ == "__main__":
-    result = asyncio.run(setup_codex_integration())
-    print(json.dumps({name: len(names) for name, names in result["mcp_servers"].items()}))
+    raise SystemExit("请使用 jarvis start，只有上线的主机可以注册眼镜工具。")

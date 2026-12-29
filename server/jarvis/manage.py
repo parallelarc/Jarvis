@@ -16,6 +16,8 @@ import sys
 import tempfile
 import time
 
+import hosts
+from hosts import HostError
 from migration import MigrationError, backup, restore, verify
 from runtime_paths import APP_SUPPORT, LEGACY_PREFS, MASTER_STATE_FILE, MODELS_HOME, REPO_ROOT, TOKEN_FILE, read_binding
 
@@ -69,7 +71,7 @@ def binding() -> str | None:
         raise Problem("无法读取主对话绑定，请检查本机数据或恢复备份。") from None
 
 
-async def inspect_codex(thread: str | None, *, startup=False, check_mcp=False) -> None:
+async def inspect_codex(thread: str | None, *, startup=False, check_mcp=False, require_idle=False) -> None:
     from codex_hub import CodexDaemonConnection, DEFAULT_DAEMON_SOCK
     from register_mcp import SERVICES, _server_cfg, registration_matches
 
@@ -93,6 +95,8 @@ async def inspect_codex(thread: str | None, *, startup=False, check_mcp=False) -
                 raise Problem("原主对话不匹配或已归档，未切换对话。")
             if found.get("cwd") and not Path(found["cwd"]).is_dir():
                 raise Problem("原主对话的工作目录在本机不可用，请先恢复该目录。")
+            if require_idle and (found.get("status") or {}).get("type") not in ("idle", "notLoaded"):
+                raise Problem("无法确认 Codex 主对话空闲，请检查执行任务和待确认操作。")
         if check_mcp:
             config = await conn.call("config/read", {"includeLayers": False}, timeout=8)
             servers = config["config"].get("mcp_servers") or {}
@@ -139,14 +143,22 @@ def launchctl(*args: str) -> str:
     return result.stdout.decode(errors="replace")
 
 
+def job() -> str | None:
+    for line in launchctl("list").splitlines():
+        fields = line.split()
+        if fields[-1:] == [LABEL]:
+            return fields[0]
+    return None
+
+
 def loaded() -> bool:
-    return any(line.split()[-1:] == [LABEL] for line in launchctl("list").splitlines())
+    return job() not in (None, "-")
 
 
 def agent_config() -> dict:
     # Do not copy the caller's environment (especially credentials) to the plist.
     env = {
-        "HOME": str(HOME), "JARVIS_AGENT": "1", "JARVIS_PORT": str(PORT),
+        "HOME": str(HOME), "JARVIS_MANUAL_START": "1", "JARVIS_PORT": str(PORT),
         "PATH": f"{HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
     }
@@ -159,7 +171,8 @@ def agent_config() -> dict:
         "ProgramArguments": [sys.executable, "-u", str(HERE / "manage.py"), "_serve"],
         "WorkingDirectory": str(HERE),
         "EnvironmentVariables": env,
-        "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 20,
+        # Loading this job alone must never take ownership.
+        "RunAtLoad": False, "KeepAlive": False,
         "StandardOutPath": str(LOGS / "jarvisd.log"),
         "StandardErrorPath": str(LOGS / "jarvisd-error.log"),
         "Umask": 0o077,
@@ -175,15 +188,77 @@ def write_agent(path: Path, content: bytes) -> None:
         file.replace(path)
 
 
-def serve() -> None:
-    # launchd restarts this whole sequence if the daemon exits. Never retry a voice turn.
-    from jarvisd import load_or_create_token
+async def monitor(session, state, server) -> None:
+    while not server.should_exit:
+        await asyncio.sleep(hosts.POLL)
+        try:
+            if not session.valid():
+                break
+            pending = await asyncio.to_thread(session.renew, state.codex.master_thread_id)
+            if not pending:
+                continue
+            if not state.busy():
+                try:
+                    await inspect_codex(state.codex.master_thread_id, require_idle=True)
+                    current = await asyncio.to_thread(session.call, "check")
+                    if current["pending"] != pending:
+                        continue
+                except Exception:
+                    pass
+                else:
+                    # No awaits between the final idle check and closing admission.
+                    if not state.busy():
+                        break
+            await asyncio.to_thread(session.call, "busy", pending=pending)
+        except HostError:
+            # A missed heartbeat never extends the local deadline.
+            if not session.valid():
+                break
+        except Exception:
+            break
+    session.closed = True
+    server.should_exit = True
+
+
+async def run_bridge(session) -> None:
+    import jarvisd
+    import uvicorn
+    from codex_hub import CodexHub
     from register_mcp import setup_codex_integration
-    check_environment()
-    load_or_create_token()
-    asyncio.run(inspect_codex(binding(), startup=True))
-    asyncio.run(asyncio.wait_for(setup_codex_integration(), timeout=60))
-    os.execv(sys.executable, [sys.executable, "-u", str(HERE / "jarvisd.py")])
+    thread = binding()
+    await asyncio.to_thread(session.renew, thread)
+    await inspect_codex(thread, startup=True, require_idle=True)
+    await asyncio.to_thread(session.renew, thread)
+    token = jarvisd.load_or_create_token()
+    result = await asyncio.wait_for(setup_codex_integration(session), timeout=60)
+    thread = result["master_thread"]["thread_id"]
+    await asyncio.to_thread(session.renew, thread)
+    state = jarvisd.JarvisHubState(token=token, codex=CodexHub(), session=session)
+    if state.codex.master_thread_id != thread:
+        raise Problem("主对话绑定发生变化，未启动桥接。")
+    state.codex.conn.admission = session.admit
+    config = uvicorn.Config(jarvisd.create_app(state), host=os.getenv("JARVIS_BIND", "0.0.0.0"),
+                            port=PORT, log_level="warning", access_log=False,
+                            proxy_headers=False, ws_max_size=16 * 1024 * 1024)
+    server = uvicorn.Server(config)
+    watcher = asyncio.create_task(monitor(session, state, server))
+    try:
+        await server.serve()
+    finally:
+        watcher.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await watcher
+
+
+def serve() -> None:
+    with hosts.service_lock():
+        session = hosts.consume_start()
+        try:
+            check_environment()
+            asyncio.run(run_bridge(session))
+        finally:
+            # Never acknowledge handoff until the listener and all clients have exited.
+            session.release()
 
 
 def api(route: str) -> dict:
@@ -231,7 +306,7 @@ def wait_ready() -> None:
             return
         except Problem:
             if time.monotonic() >= deadline:
-                raise Problem("服务已加载，仍在等待就绪。请用 jarvis doctor 检查，启动失败会自动重试。")
+                raise Problem("服务已加载，仍在等待就绪。请用 jarvis doctor 检查，启动失败后请手动重试。")
             time.sleep(1)
 
 
@@ -246,6 +321,9 @@ def usb_reverse(enable: bool) -> None:
 
 def stop(*, restarting: bool = False) -> None:
     if not loaded():
+        if job() is not None:
+            launchctl("bootout", f"{DOMAIN}/{LABEL}")
+        hosts.finish_stop()
         return
     try:
         state = health()
@@ -254,12 +332,13 @@ def stop(*, restarting: bool = False) -> None:
             raise Problem("无法核实旧服务是否空闲，未重启。请先执行 jarvis doctor。") from None
         # A failed startup has no HTTP server. An explicit stop must still work.
         state = None
-    if state and (state.get("phase") != "idle" or state.get("awaitingVoiceAnswer")):
+    if state and (state.get("phase") != "idle" or state.get("awaitingVoiceAnswer") or state.get("pendingWork")):
         raise Problem("正在对话或等待确认，请空闲后再试。")
     launchctl("bootout", f"{DOMAIN}/{LABEL}")
     for _ in range(50):
         if not loaded():
             usb_reverse(False)
+            hosts.finish_stop()
             return
         time.sleep(0.1)
     raise Problem("旧进程尚未退出，未启动第二个服务。")
@@ -268,26 +347,44 @@ def stop(*, restarting: bool = False) -> None:
 def start(action: str) -> None:
     check_environment()
     thread = binding()
-    persistent = installed() or action == "install"
-    path = AGENT if persistent else RUNTIME / "session.plist"
-    if loaded():
-        if action == "start":
-            wait_ready()
-            usb_reverse(True)
-            return
-        # A missing dependency, signed-out account or inaccessible thread must not take
-        # a functioning service offline. The agent also checks these on every cold start.
-        asyncio.run(inspect_codex(thread))
+    running = loaded()
+    if running and action == "start":
+        ready()
+        if not (RUNTIME / "session.json").exists():
+            raise Problem("旧版桥接正在运行，请先在空闲时停止并完成主机登记。")
+        print("本机桥接已在运行。")
+        return
+    if not running:
+        hosts.identity()
+    asyncio.run(inspect_codex(thread, require_idle=True))
+    hosts.request("list")
+    legacy = installed()
+    if running:
         stop(restarting=True)
+    elif job() is not None:
+        launchctl("bootout", f"{DOMAIN}/{LABEL}")
+    if legacy:
+        AGENT.unlink()
     LOGS.mkdir(parents=True, mode=0o700, exist_ok=True)
+    path = RUNTIME / "session.plist"
     write_agent(path, plistlib.dumps(agent_config()))
-    launchctl("bootstrap", DOMAIN, str(path))
+    session = hosts.prepare_start(thread)
+    try:
+        launchctl("bootstrap", DOMAIN, str(path))
+        launchctl("kickstart", f"{DOMAIN}/{LABEL}")
+    except Exception:
+        session.release()
+        raise
     wait_ready()
     usb_reverse(True)
 
 
 def status() -> None:
-    print("登录自启", "已安装" if installed() else "未安装")
+    print("发现旧登录项，请用 jarvis disable 清理。" if installed() else "启动方式：手动")
+    if (hosts.ROOT / "host.json").exists():
+        hosts.show()
+    else:
+        print("本机未登记。")
     if not loaded():
         raise Problem("桥接未启动，请执行 jarvis start。")
     state = ready()
@@ -327,12 +424,12 @@ def doctor() -> bool:
             print("原主对话可读取")
         else:
             raise Problem("尚无主对话绑定。如需迁移，请在启动前恢复备份。")
-    except Problem as exc:
+    except (Problem, HostError) as exc:
         print(exc)
         ok = False
     try:
         status()
-    except Problem as exc:
+    except (Problem, HostError) as exc:
         print(exc)
         ok = False
     cli = shutil.which("tailscale") or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
@@ -374,17 +471,35 @@ def exclusive():
 def main() -> int:
     if not 1 <= PORT <= 65535:
         raise Problem("JARVIS_PORT 必须为 1 到 65535 的整数。")
-    if sys.argv[1:] == ["_serve"] and os.getenv("JARVIS_AGENT") == "1":
+    if sys.argv[1:] == ["_registry"]:
+        hosts.registry_rpc()
+        return 0
+    if sys.argv[1:] == ["_serve"] and os.getenv("JARVIS_MANUAL_START") == "1":
         serve()
         return 0
+    if sys.argv[1:2] == ["hosts"]:
+        parser = argparse.ArgumentParser(prog="jarvis hosts", description="查看登记主机，初始化登记中心或通过 SSH 加入。")
+        sub = parser.add_subparsers(dest="operation")
+        sub.add_parser("init", help="在固定 Mac 上创建唯一登记中心").add_argument("name")
+        join = sub.add_parser("join", help="加入已有登记中心")
+        join.add_argument("ssh_alias")
+        join.add_argument("name")
+        options = parser.parse_args(sys.argv[2:])
+        if options.operation:
+            with exclusive():
+                if options.operation == "join" and not options.ssh_alias:
+                    raise Problem("请提供固定 Mac 的 SSH 别名。")
+                hosts.enroll(options.name, getattr(options, "ssh_alias", ""), binding())
+        hosts.show()
+        return 0
     parser = argparse.ArgumentParser(prog="jarvis", description="管理本机 Jarvis 桥接服务",
-                                     epilog="启动并启用登录自启用 jarvis install，仅准备环境用 jarvis install --prepare，测试用 jarvis test。")
+                                     epilog="jarvis install 只准备环境。jarvis hosts 查看登记，start 手动接管，stop 下线。promote / demote 分别等同 start / stop。")
     parser.add_argument("action", nargs="?", default="status", choices=(
-        "install", "start", "stop", "restart", "disable", "status", "doctor",
+        "hosts", "promote", "demote", "start", "stop", "restart", "disable", "status", "doctor",
         "addresses", "tools", "logs", "preflight", "backup", "verify", "restore", "help"))
     parser.add_argument("path", nargs="?", type=Path)
     args = parser.parse_args()
-    op = args.action
+    op = {"promote": "start", "demote": "stop"}.get(args.action, args.action)
     if (op in {"preflight", "backup", "verify", "restore"}) != (args.path is not None):
         parser.error("preflight 需要指定绑定文件，backup、verify 和 restore 需要指定目录。")
     if op == "help":
@@ -406,7 +521,7 @@ def main() -> int:
         transfer(op, args.path)
     else:
         with exclusive():
-            if op in {"install", "start", "restart"}:
+            if op in {"start", "restart"}:
                 start(op)
             elif op in {"backup", "restore"}:
                 transfer(op, args.path)
@@ -423,7 +538,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         sys.exit(main())
-    except (Problem, MigrationError) as exc:
+    except (Problem, MigrationError, HostError) as exc:
         print(exc, file=sys.stderr)
     except Exception as exc:
         # Never print API payloads, private file names or a traceback in launchd logs.
