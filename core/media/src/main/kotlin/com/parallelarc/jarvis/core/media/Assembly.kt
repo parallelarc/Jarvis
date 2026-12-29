@@ -104,23 +104,28 @@ class Assembly(
         var format = if (type == CaptureType.VIDEO) Format.MP4 else Format.JPEG
         val kept = when (type) {
             CaptureType.VIDEO -> {
+                val stagedDisplay = File(dir, DISPLAY_PART).takeIf { it.isFile && it.length() > 0L }
+                val (cameraFile, displayFile) = resolveVideoRoles(main, stagedDisplay)
                 val made = File(scratch, "$handle.mp4").apply { parentFile?.mkdirs() }
-                val finished = steadyOrCrop(dir, main, made, handle, landscape, meta.optInt("steadiness"))
+                val finished = steadyOrCrop(dir, cameraFile, displayFile, made, handle, landscape, meta.optInt("steadiness"))
                 val (uri, where) = try {
-                    // Retain the sensor file if the gallery is about to receive a processed copy.
+                    // Retain raw camera and display tracks whenever the gallery receives a processed/composited copy.
                     val original = File(keep, VIDEO)
+                    val savedDisplay = File(keep, DISPLAY)
                     if (finished != null) {
-                        val partial = File(keep, "$VIDEO.part")
-                        main.copyTo(partial, overwrite = true)
-                        Files.move(partial.toPath(), original.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                        copyAtomically(cameraFile, original)
                     } else original.delete()
-                    insert(format, takenAt) { out -> (if (finished != null) made else main).inputStream().use { it.copyTo(out) } }
+                    if (displayFile != null) {
+                        copyAtomically(displayFile, savedDisplay)
+                    } else savedDisplay.delete()
+                    insert(format, takenAt) { out -> (if (finished != null) made else cameraFile).inputStream().use { it.copyTo(out) } }
                 } finally {
                     made.delete()
                 }
                 val what = listOfNotNull(
                     "steadied".takeIf { finished?.steadied == true },
                     "landscape".takeIf { finished?.landscape == true },
+                    "display recording".takeIf { finished?.displayOverlay == true },
                     "hyperlapsed".takeIf { finished?.hyperlapsed == true },
                 )
                 say("Saved a ${(what + "video").joinToString(" ")}: $where")
@@ -184,11 +189,28 @@ class Assembly(
         )
     }
 
-    /** The video steadied, cut to landscape or sped up as a hyperlapse into [made], or null to keep it as it came: nothing to do,
+    /**
+     * Verifies which staged video is the POV camera clip and which is Meta Ray-Ban Display's 600×600 screen track.
+     * Drops an unreadable display file so the POV clip still imports normally.
+     */
+    private fun resolveVideoRoles(mainFile: File, displayFile: File?): Pair<File, File?> {
+        if (displayFile == null) return mainFile to null
+        val displayMeta = probeVideoTrack(displayFile) ?: return mainFile to null
+        val mainMeta = probeVideoTrack(mainFile)
+        return if (shouldSwapDualVideoRoles(mainMeta, displayMeta)) displayFile to mainFile else mainFile to displayFile
+    }
+
+    private fun copyAtomically(source: File, target: File) {
+        val partial = File(target.parentFile, "${target.name}.part")
+        source.copyTo(partial, overwrite = true)
+        Files.move(partial.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    }
+
+    /** The video steadied, cut to landscape, overlaid with a Display recording or sped up as a hyperlapse into [made], or null to keep it as it came: nothing to do,
      * or this phone could not. */
-    private fun steadyOrCrop(dir: File, main: File, made: File, handle: String, landscape: Boolean, steadiness: Int): Finished? =
-        runCatching { finishVideo(context, main, made, File(dir, IMU), File(dir, FRAMES), steadiness, landscape, steadyOnPhone, steadiedOnGlasses) }.getOrElse {
-            say("Could not steady or crop ${handle.take(8)} (${it.message}): saving it as it came")
+    private fun steadyOrCrop(dir: File, main: File, display: File?, made: File, handle: String, landscape: Boolean, steadiness: Int): Finished? =
+        runCatching { finishVideo(context, main, made, File(dir, IMU), File(dir, FRAMES), steadiness, landscape, steadyOnPhone, steadiedOnGlasses, display) }.getOrElse {
+            say("Could not finish ${handle.take(8)} (${it.message}): saving it as it came")
             null
         }
 
@@ -227,9 +249,11 @@ class Assembly(
     companion object {
         const val STILL = "still.heic"
         const val VIDEO = "original.mp4"
+        const val DISPLAY = "display.mp4"
         const val IMU = "imu"
         const val FRAMES = "frames"
         private const val MAIN = "main"
+        private const val DISPLAY_PART = "display"
         private const val MOTION = "motion"
         private const val META = "meta.json"
         private const val STALE_MS = 7 * 24 * 3_600_000L
@@ -239,8 +263,9 @@ class Assembly(
         private fun fileName(format: Format, takenAt: Long) =
             "Jarvis_" + NAME.format(Instant.ofEpochMilli(takenAt).atZone(ZoneId.systemDefault())) + "." + format.ext
 
-        private fun partName(capture: Capture, assetId: String): String? = when (assetId) {
+        internal fun partName(capture: Capture, assetId: String): String? = when (assetId) {
             capture.main?.id -> MAIN
+            capture.display?.id -> DISPLAY_PART
             capture.motion?.id -> MOTION
             capture.imu?.id -> IMU
             capture.frames?.id -> FRAMES

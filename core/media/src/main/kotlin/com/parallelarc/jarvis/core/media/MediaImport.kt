@@ -298,6 +298,7 @@ class MediaImport(
         val asset = capture.assets.first { it.id == assetId }
         val what = when (assetId) {
             capture.main?.id -> if (capture.isVideo) "video" else "photo"
+            capture.display?.id -> "display recording"
             capture.motion?.id -> "live photo's clip"
             capture.preview?.id -> "preview"
             capture.imu?.id -> "motion log"
@@ -461,21 +462,37 @@ class MediaImport(
                     requestCapture(link, capture.handle, LINK_WIFI)
                 }
             }
-            awaitOnCurrentSession(readyAt)
+            awaitOnCurrentSession(readyAt, captures)
         } finally {
             awaited = emptySet()
         }
     }
 
     /** Wait for Airship transfers on the existing seamless [connection] session without ever disconnecting Bluetooth. */
-    private suspend fun awaitOnCurrentSession(readyAt: Long): Boolean {
+    private suspend fun awaitOnCurrentSession(readyAt: Long, captures: List<Capture>): Boolean {
         val expecting = awaited.isNotEmpty()
+        val displayAssets = captures.mapNotNull { c -> c.display?.let { c.handle to it } }
+        var requestedDisplayExplicitly = false
+        var waitSince = readyAt
         while (connection.state.value.link == LinkState.READY && connection.onAddedWifi) {
             delay(200)
             val idle = receiver.transfers.value.isEmpty()
             if (idle && expecting && awaited.isEmpty()) break
-            if (idle && !expecting && receiver.queueEmptyAt > readyAt) break
-            val quiet = now() - maxOf(receiver.lastActivity, readyAt)
+            val quiet = now() - maxOf(receiver.lastActivity, waitSince)
+            if (idle && !requestedDisplayExplicitly && displayAssets.isNotEmpty()) {
+                val missingDisplays = displayAssets.filter { (_, asset) -> asset.id in awaited }
+                val queueSettled = receiver.queueEmptyAt > waitSince || quiet > DISPLAY_NUDGE_MILLIS
+                if (missingDisplays.isNotEmpty() && queueSettled) {
+                    requestedDisplayExplicitly = true
+                    waitSince = now()
+                    connection.submit { link ->
+                        for ((handle, asset) in missingDisplays) requestAsset(link, handle, asset.id)
+                    }
+                    say("Requested ${missingDisplays.size} display recording track(s) over Wi-Fi")
+                    continue
+                }
+            }
+            if (idle && !expecting && receiver.queueEmptyAt > waitSince) break
             if (quiet > IDLE_MILLIS || now() - readyAt > MAX_MILLIS) break
         }
         val ok = !expecting || awaited.isEmpty()
@@ -492,7 +509,12 @@ class MediaImport(
         withTimeoutOrNull(BLUETOOTH_BACK_MILLIS) { connection.state.first { it.link == LinkState.READY } } ?: return false
         _overBluetooth.value = true
         val handles = captures.map { it.handle }.toSet()
-        connection.submit { link -> for (capture in captures) requestCapture(link, capture.handle, LINK_BLUETOOTH) }
+        connection.submit { link ->
+            for (capture in captures) {
+                for (asset in capture.wanted) if (asset.delivered) requestAsset(link, capture.handle, asset.id)
+                requestCapture(link, capture.handle, LINK_BLUETOOTH)
+            }
+        }
         val came = _inFlight.filter { (it intersect handles).isEmpty() }.map { true }
         val gone = flow {
             awayFor(GONE_MILLIS)
@@ -552,8 +574,9 @@ class MediaImport(
     /** [input] steadied or cut as an import would, into [output], with the logs kept for [handle]: for checking by hand. */
     fun finishAgain(input: File, handle: String, output: File, landscape: Boolean, steadiness: Int): String {
         val logs = index.originals(handle)
-        val done = finishVideo(context, input, output, File(logs, Assembly.IMU), File(logs, Assembly.FRAMES), steadiness, landscape, { steadyOnPhone() }, steadiedOnGlasses)
-        return done?.let { "steadied ${it.steadied}, landscape ${it.landscape}, hyperlapsed ${it.hyperlapsed}" } ?: "nothing to do"
+        val display = File(logs, Assembly.DISPLAY).takeIf { it.isFile }
+        val done = finishVideo(context, input, output, File(logs, Assembly.IMU), File(logs, Assembly.FRAMES), steadiness, landscape, { steadyOnPhone() }, steadiedOnGlasses, display)
+        return done?.let { "steadied ${it.steadied}, landscape ${it.landscape}, display ${it.displayOverlay}, hyperlapsed ${it.hyperlapsed}" } ?: "nothing to do"
     }
 
     /**
@@ -704,6 +727,7 @@ class MediaImport(
         const val STUCK_MILLIS = 90_000L
         const val STUCK_JOIN_MILLIS = 15_000L
         const val PREVIEW_MAX_BYTES = 500_000L
+        const val DISPLAY_NUDGE_MILLIS = 1_500L
         const val IDLE_MILLIS = 12_000L
         const val MAX_MILLIS = 30 * 60_000L
         const val BLUETOOTH_BACK_MILLIS = 60_000L

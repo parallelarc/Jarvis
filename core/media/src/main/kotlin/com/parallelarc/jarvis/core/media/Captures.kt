@@ -61,6 +61,7 @@ data class Capture(
     val steadiness: Int = 0,
 ) {
     private val stills: List<Asset> get() = assets.filter { it.kind == KIND_STILL }.sortedBy { it.size }
+    private val videos: List<Asset> get() = assets.filter { it.kind == KIND_VIDEO }.sortedBy { it.size }
 
     /** The full-resolution still. A video's only still is its poster, not a photo. */
     val still: Asset? get() = if (kindCode == CAPTURE_VIDEO || stills.size < 2) null else stills.last()
@@ -68,8 +69,8 @@ data class Capture(
     val type: CaptureType
         get() = when {
             kindCode == CAPTURE_VIDEO -> CaptureType.VIDEO
-            still != null -> if (assets.any { it.kind == KIND_VIDEO }) CaptureType.LIVE else CaptureType.PHOTO
-            assets.any { it.kind == KIND_VIDEO } -> CaptureType.VIDEO
+            still != null -> if (videos.isNotEmpty()) CaptureType.LIVE else CaptureType.PHOTO
+            videos.isNotEmpty() -> CaptureType.VIDEO
             else -> CaptureType.OTHER
         }
 
@@ -79,19 +80,25 @@ data class Capture(
     /** The video, or the photo's still. */
     val main: Asset?
         get() = when (type) {
-            CaptureType.VIDEO -> assets.filter { it.kind == KIND_VIDEO }.maxByOrNull { it.size }
+            CaptureType.VIDEO -> videos.lastOrNull()
             CaptureType.PHOTO, CaptureType.LIVE -> still
             CaptureType.OTHER -> null
         }
 
+    /** The smaller companion video recorded from the in-lens waveguide during a Display recording. */
+    val display: Asset? get() = if (type == CaptureType.VIDEO && videos.size >= 2) videos.first() else null
+
+    /** Whether this capture carries both the outer camera video and the in-lens Display recording track. */
+    val isDisplayRecording: Boolean get() = display != null
+
     /** A live photo's clip. */
-    val motion: Asset? get() = if (type == CaptureType.LIVE) assets.filter { it.kind == KIND_VIDEO }.maxByOrNull { it.size } else null
+    val motion: Asset? get() = if (type == CaptureType.LIVE) videos.lastOrNull() else null
 
     val imu: Asset? get() = assets.firstOrNull { it.kind == KIND_IMU }
     val frames: Asset? get() = assets.firstOrNull { it.kind == KIND_FRAMES }
 
-    /** Everything an import keeps: the photo or video, a live photo's clip, and the two sensor logs. */
-    val wanted: List<Asset> get() = if (isMedia) listOfNotNull(main, motion, imu, frames) else emptyList()
+    /** Everything an import keeps: the photo or video, a live photo's clip, a Display recording's screen track, and the two sensor logs. */
+    val wanted: List<Asset> get() = if (isMedia) listOfNotNull(main, display, motion, imu, frames) else emptyList()
 
     /** The small JPEG the glasses make of every capture: a photo's thumbnail, a video's poster. */
     val preview: Asset? get() = stills.firstOrNull()

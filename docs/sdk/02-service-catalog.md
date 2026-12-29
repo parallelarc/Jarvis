@@ -48,7 +48,7 @@
 
 ### Display recording 状态
 
-带屏眼镜从系统菜单发起的录屏有独立的 `device_odc_state`。真机在 `svc28` 类型 `2043` 的 `HNDeviceState.state_common`（字段 1）内用字段 37 上报，依次为 1 准备、2 已开始、3 停止中、4 已停止。回到未知状态时可省略字段 37。[状态解码](../../core/connection/src/main/kotlin/com/parallelarc/jarvis/core/connection/Status.kt)只在该更新或完整快照中把缺省值视作重置，其余增量保留原状态。普通相机使用字段 3，不能据此判断录屏是否开始。参见[录屏时序](04-camera-and-media-pipeline.md#display-recording-启动与状态)。
+带屏眼镜从系统菜单发起的录屏有独立的 `device_odc_state`。真机在 `svc28` 类型 `2043` 的 `HNDeviceState.state_common`（字段 1）内用字段 37 上报，依次为 1 准备、2 已开始、3 停止中、4 已停止。回到未知状态时可省略字段 37。[状态解码](../../core/connection/src/main/kotlin/com/parallelarc/jarvis/core/connection/Status.kt)只在该更新或完整快照中把缺省值视作重置，其余增量保留原状态。普通相机使用字段 3，不能据此判断录屏是否开始。参见[录屏时序](04-camera-and-media-pipeline.md#display-recording-双视频导入与镜片叠加)。
 
 ### 2.1 `SnApp` 应用生命周期（`SVC_STATUS = 28`）
 
