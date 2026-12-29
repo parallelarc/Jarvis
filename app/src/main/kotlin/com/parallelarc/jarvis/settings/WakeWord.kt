@@ -45,7 +45,6 @@ import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.core.settings.GlassesSettings
 import com.parallelarc.jarvis.core.settings.asBool
 import com.parallelarc.jarvis.language.VOICE_KEY
-import com.parallelarc.jarvis.log.EventLog
 import com.parallelarc.jarvis.pairs.pairPrefs
 import com.parallelarc.jarvis.stage.StoryPage
 import com.parallelarc.jarvis.ui.JarvisIcons
@@ -59,8 +58,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** Where a custom wake word enrolment is. */
@@ -212,7 +209,6 @@ class WakeWordModel @Inject constructor(
             val name = result.wakeword.ifEmpty { text }
             keep(name)
             settings.writeQuietly(CWW_KEY, "true")
-            settings.writeQuietly(MUSE_KEY, "true")
             settings.writeQuietly("assistant_enabled", "true")
             settings.writeQuietly("wakeword_enabled", "true")
             settings.writeQuietly("wakeword_sound_enabled", "false")
@@ -400,17 +396,4 @@ fun keepCustomWakePhrase(scope: CoroutineScope, context: Context, connection: Gl
     }
 }
 
-/** With a custom phrase on the glasses, turns hatch_enabled on after each read: newer firmware wakes on the phrase only with it. */
-fun keepMuseWithWakeWord(scope: CoroutineScope, settings: GlassesSettings, log: EventLog) {
-    scope.launch {
-        settings.state.map { it.readAt }.distinctUntilChanged().collect { readAt ->
-            if (readAt == null || settings.value(CWW_KEY)?.let { asBool(it) } != true) return@collect
-            val state = settings.state.value
-            if (MUSE_KEY in state.pending || MUSE_KEY in state.kept || settings.value(MUSE_KEY)?.let { asBool(it) } == true) return@collect
-            if (settings.writeQuietly(MUSE_KEY, "true")) log.add("Custom wake word: turning on the glasses' Muse switch, which newer firmware wants for it. With it on, notifications are read out late")
-        }
-    }
-}
-
 private const val CWW_KEY = "custom_wake_word_enabled"
-private const val MUSE_KEY = "hatch_enabled"

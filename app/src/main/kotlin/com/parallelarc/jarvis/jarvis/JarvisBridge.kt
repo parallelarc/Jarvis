@@ -950,22 +950,15 @@ class JarvisBridge @Inject constructor(
 
         closeStaleWakeEnrollmentSessions()
 
-        // On v131 firmware, `wakeword_enabled` powers the entire Qualcomm hardware wake-word DSP HAL (including custom
-        // "Hey Jarvis"), so keep `wakeword_enabled = true` + `custom_wake_word_enabled = true` + `hatch_enabled = true`,
-        // while muting Meta's native wake chime (`wakeword_sound_enabled = false`) when `disableNativeHeyMeta` is on!
+        // Native and custom phrases share the hardware wake engine. Muse is a separate setting.
         if (glassesSettings.value("assistant_enabled") == "false") {
             glassesSettings.writeQuietly("assistant_enabled", "true")
         }
         if (glassesSettings.value("wakeword_enabled") == "false") {
             glassesSettings.writeQuietly("wakeword_enabled", "true")
         }
-        if (hasEnrolledPhrase) {
-            if (glassesSettings.value("custom_wake_word_enabled") == "false") {
-                glassesSettings.writeQuietly("custom_wake_word_enabled", "true")
-            }
-            if (glassesSettings.value("hatch_enabled") == "false") {
-                glassesSettings.writeQuietly("hatch_enabled", "true")
-            }
+        if (hasEnrolledPhrase && glassesSettings.value("custom_wake_word_enabled") == "false") {
+            glassesSettings.writeQuietly("custom_wake_word_enabled", "true")
         }
         val wantSound = if (_config.value.disableNativeHeyMeta) "false" else "true"
         if (glassesSettings.value("wakeword_sound_enabled") != null &&

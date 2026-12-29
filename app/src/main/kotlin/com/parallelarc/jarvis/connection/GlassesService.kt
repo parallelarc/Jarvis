@@ -57,7 +57,6 @@ import com.parallelarc.jarvis.outside.Outside
 import com.parallelarc.jarvis.settings.KeepOnGlasses
 import com.parallelarc.jarvis.settings.PhoneSteady
 import com.parallelarc.jarvis.settings.keepCustomWakePhrase
-import com.parallelarc.jarvis.settings.keepMuseWithWakeWord
 import com.parallelarc.jarvis.ui.allows
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -213,7 +212,6 @@ class GlassesService : Service() {
             keepAssistantConfig(scope, connection, glassesConfig, glassesSettings, assistantConfig, log)
             developer.keep(scope)
             keepCameraInLine(scope, glassesSettings, assistantConfig, log)
-            keepMuseWithWakeWord(scope, glassesSettings, log)
             keepCustomWakePhrase(scope, this, connection, assistant)
             keepFocusOnWear(scope, connection, features, hearing, log)
             keepLandscape(scope, connection, glassesSettings, glassesConfig, log)
