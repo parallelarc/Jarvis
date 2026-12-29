@@ -30,6 +30,7 @@ import com.parallelarc.jarvis.core.assistant.MediaControl
 import com.parallelarc.jarvis.core.connection.CAMERA_PHOTO_STARTED
 import com.parallelarc.jarvis.core.connection.CAMERA_PREVIEW_PHOTO_STARTED
 import com.parallelarc.jarvis.core.connection.CAMERA_VIDEO_STARTED
+import com.parallelarc.jarvis.core.connection.DisplayRecording
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.GlassesLink
 import com.parallelarc.jarvis.core.connection.PrompterLook
@@ -949,22 +950,15 @@ class JarvisBridge @Inject constructor(
 
         closeStaleWakeEnrollmentSessions()
 
-        // On v131 firmware, `wakeword_enabled` powers the entire Qualcomm hardware wake-word DSP HAL (including custom
-        // "Hey Jarvis"), so keep `wakeword_enabled = true` + `custom_wake_word_enabled = true` + `hatch_enabled = true`,
-        // while muting Meta's native wake chime (`wakeword_sound_enabled = false`) when `disableNativeHeyMeta` is on!
+        // Native and custom phrases share the hardware wake engine. Muse is a separate setting.
         if (glassesSettings.value("assistant_enabled") == "false") {
             glassesSettings.writeQuietly("assistant_enabled", "true")
         }
         if (glassesSettings.value("wakeword_enabled") == "false") {
             glassesSettings.writeQuietly("wakeword_enabled", "true")
         }
-        if (hasEnrolledPhrase) {
-            if (glassesSettings.value("custom_wake_word_enabled") == "false") {
-                glassesSettings.writeQuietly("custom_wake_word_enabled", "true")
-            }
-            if (glassesSettings.value("hatch_enabled") == "false") {
-                glassesSettings.writeQuietly("hatch_enabled", "true")
-            }
+        if (hasEnrolledPhrase && glassesSettings.value("custom_wake_word_enabled") == "false") {
+            glassesSettings.writeQuietly("custom_wake_word_enabled", "true")
         }
         val wantSound = if (_config.value.disableNativeHeyMeta) "false" else "true"
         if (glassesSettings.value("wakeword_sound_enabled") != null &&
@@ -1084,18 +1078,21 @@ class JarvisBridge @Inject constructor(
         if (loopJob?.isActive != true) restartConnection()
     }
 
-    /** Brings 12MP originals over Wi-Fi Direct in the background ONLY while no Bluetooth voice mic is active. */
+    /** A pending photo sync must not start Wi-Fi Direct during voice capture or Display recording. */
     private fun scheduleIdleGallerySync(delayMs: Long = 650L) {
         bgSyncJob?.cancel()
         bgSyncJob = scope.launch {
             delay(delayMs)
-            while (micJob?.isActive == true) delay(800L)
-            delay(250L)
-            if (micJob?.isActive != true &&
-                connection.state.value.link == LinkState.READY &&
-                media.fresh.value.isNotEmpty() &&
-                !media.importing.value &&
-                !live.usingWifi
+            fun busy() = micJob?.isActive == true || connection.state.value.device?.displayRecordingBusy == true
+            do {
+                while (busy()) {
+                    if (connection.state.value.link != LinkState.READY) return@launch
+                    delay(800L)
+                }
+                delay(250L)
+            } while (busy())
+            if (connection.state.value.link == LinkState.READY &&
+                media.fresh.value.isNotEmpty() && !media.importing.value && !live.usingWifi
             ) {
                 media.importAllNew()
             }
@@ -4151,7 +4148,8 @@ class JarvisBridge @Inject constructor(
         try {
             when (action) {
                 "runtime_status" -> {
-                    val recording = shutter.recording.first()
+                    val recording = shutter.recording.first() ||
+                        connection.state.value.device?.displayRecording == DisplayRecording.STARTED
                     val observed = openingContext("status")
                     val runtime = phoneRuntime(context)
                         .put("speechOutputDeviceType", phoneSpeech?.routeType() ?: JSONObject.NULL)

@@ -1000,6 +1000,8 @@ class Assistant(
             return
         }
         when (event.id) {
+            // Field 1 can be private notification text. Keep only the timing of this system request.
+            EV_TTS_REQUEST -> say("TtsRequest (15): glasses requested system speech")
             EV_WW_VERIFICATION_COMPLETE -> {
                 val fields = runCatching { Thrift.loads(event.body) }.getOrDefault(emptyMap())
                 val session = l.partnerSessions[fields[1].asText()] ?: return

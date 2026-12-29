@@ -50,14 +50,12 @@ import com.parallelarc.jarvis.jarvis.JarvisPhase
 import com.parallelarc.jarvis.jarvis.glassesAvailable
 import com.parallelarc.jarvis.language.keepAssistantConfig
 import com.parallelarc.jarvis.log.EventLog
-import com.parallelarc.jarvis.notify.PhoneContacts
 import com.parallelarc.jarvis.outside.DeveloperMode
 import com.parallelarc.jarvis.outside.Glimpse
 import com.parallelarc.jarvis.outside.Outside
 import com.parallelarc.jarvis.settings.KeepOnGlasses
 import com.parallelarc.jarvis.settings.PhoneSteady
 import com.parallelarc.jarvis.settings.keepCustomWakePhrase
-import com.parallelarc.jarvis.settings.keepMuseWithWakeWord
 import com.parallelarc.jarvis.ui.allows
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -83,9 +81,6 @@ class GlassesService : Service() {
     // Injected so it exists from the first link: it registers as the glasses' assistant on READY.
     @Inject
     lateinit var assistant: Assistant
-
-    @Inject
-    lateinit var contacts: PhoneContacts
 
     @Inject
     lateinit var sharing: PhoneSharing
@@ -203,7 +198,6 @@ class GlassesService : Service() {
         if (!started) {
             started = true
             connection.start(scope, targetFrom(intent))
-            contacts.start(scope)
             sharing.start(scope)
             navigation.start(scope)
             moveToLe()
@@ -213,7 +207,6 @@ class GlassesService : Service() {
             keepAssistantConfig(scope, connection, glassesConfig, glassesSettings, assistantConfig, log)
             developer.keep(scope)
             keepCameraInLine(scope, glassesSettings, assistantConfig, log)
-            keepMuseWithWakeWord(scope, glassesSettings, log)
             keepCustomWakePhrase(scope, this, connection, assistant)
             keepFocusOnWear(scope, connection, features, hearing, log)
             keepLandscape(scope, connection, glassesSettings, glassesConfig, log)

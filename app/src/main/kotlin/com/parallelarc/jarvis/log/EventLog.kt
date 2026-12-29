@@ -153,6 +153,7 @@ class LogFeed @Inject constructor(
         val d = now.device
         if (d != null) {
             if (d.hinge != old?.hinge) add("Hinge: ${d.hinge}")
+            if (d.displayRecording != old?.displayRecording) add("Display recording: ${d.displayRecording ?: "unknown"}")
             d.battery?.let { b -> if (b.charging != old?.battery?.charging) add("Charging: ${b.charging} (${b.percent}%)") }
             if (d.deepSleepPending != old?.deepSleepPending || d.inDeepSleep != old?.inDeepSleep) {
                 add("Power: deep sleep pending ${d.deepSleepPending}, in deep sleep ${d.inDeepSleep}")
