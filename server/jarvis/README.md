@@ -14,7 +14,7 @@
 gh api repos/parallelarc/Jarvis/contents/install.sh -H 'Accept: application/vnd.github.raw+json' | bash -s -- --start
 ```
 
-**第一台 Mac 选 1，其他 Mac 选 2。** 见[主机登记](#主机登记与手动上线)。启动成功后，将终端显示的地址填入手机「我的 → Jarvis 语音助手 → Mac 服务地址」。以后只需 `jarvis start`。
+首次启动[自动登记和接管](#主机登记与手动上线)。启动成功后，将终端显示的地址填入手机「我的 → Jarvis 语音助手 → Mac 服务地址」。以后只需 `jarvis start`。
 
 已有本地代码时，在仓库根目录运行 `./install.sh --start`。如果只想安装，去掉本地命令的 `--start` 或把管道末尾换成 `| bash`。默认安装不启动桥接。[换机](#迁移到另一台-mac)时若要迁移媒体，先安装并恢复资料，再手动上线。
 
@@ -41,20 +41,24 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 ## 主机登记与手动上线
 
-执行 `jarvis start`，首次在终端选择一次。用 ↑ ↓ 或数字选择，回车确认，按 q 取消。窄窗口、无颜色模式或不支持光标控制的终端使用数字提示。设置 `NO_COLOR=1` 可关闭颜色。以后沿用本机身份，已经上线时再次执行会显示连接地址，不重启服务。
+在要使用的 Mac 上执行 `jarvis start`。第一次启动自动完成本机登记，无需选角色、填别名或配置 SSH。以后换机也只需在目标 Mac 上执行同一条命令。重复执行会检查其他主机并显示本机地址，已运行的本机桥接不会重启。
 
-| 首次选择 | 何时使用 | 操作 |
-| --- | --- | --- |
-| 1 设为固定主机 | 首次部署，推荐在 Mac mini 上选 | 建立唯一登记中心并以 `main` 登记本机。只用这台 Mac 时无需 SSH。 |
-| 2 加入已有的固定主机 | 已有登记中心，想让另一台 Mac 也可以接管 | 填写固定主机的 SSH 别名和本机唯一别名。SSH 须已验证主机密钥，能免交互登录同一用户并执行 `~/.local/bin/jarvis`。 |
+**Mac mini 和 MacBook 轮流用。** 两台 Mac 都更新 Jarvis 并登录同一 Tailscale 账号。在 Mac mini 上执行 `jarvis start` 后，MacBook 上的 Jarvis 会下线。Mac mini 就绪后，终端提示「本机已接管 Jarvis，其他主机已下线」。切回来时在 MacBook 上执行同一命令。手机仍需改用当前主机的地址与凭据。
 
-多个登记中心之间没有互斥。未选择角色时直接回车会取消登记。没有交互终端时不会自动新建登记中心。脚本可先用 `jarvis hosts init main` 或 `jarvis hosts join mini laptop` 单独登记，再执行 `jarvis start`。其中 `mini` 是 SSH 别名，`laptop` 是本机别名。不要用设备序列号命名。
+**切换的影响。** 旧机立即停止接收新指令，录音、播报、传输和待确认的语音交互可能中断。Jarvis 不退出 Codex，也不向旧机发送任务取消指令。对话和文件留在各自的 Mac 上。若启动失败，请检查本机提示和 `jarvis status`，必要时手动启动原机。
 
-**从旧版升级。** 已有登记中心时，在桥接空闲后执行 `jarvis stop`，先更新登记机，再更新其余主机。登记中心沿用已有身份，后续写入时清除旧的共享会话摘要。尚未支持主机登记的旧服务无法参与交接，切换前须在空闲时执行 `jarvis disable` 停止旧版并移除已有登录项。未注册命令时在仓库根目录用 `server/jarvis/jarvis.sh disable`。不要在每台 Mac 各建一份登记中心，不同中心之间没有互斥。
+**连接条件。** [自动接管](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)要求本人名下的在线 Mac 能通过 Tailscale IPv4 互访 TCP 18769。无需开放公网端口。连接被拒绝表示没有接管监听，超时或未收到有效确认时停止本次启动。未运行 Tailscale 的独立安装只能在本机使用。旧版、离线、被网络策略隐藏的 Mac 无法自动交接，网络隔离时无法保证跨机互斥。恢复连接后在目标机再次执行 `jarvis start`。
 
-**接管。** 手动上线前检查本机 Codex 登录状态和本机已绑定的主对话。若已有主机，新机等待旧机退出。旧机有任务、录音、传输或待确认操作时拒绝交接，空闲后手动重试。旧机下线仅停止 Jarvis，不退出 Codex，也不关闭其他对话。若新机接管后启动失败，先用 `jarvis hosts` 核查，再在可用的机器手动启动。手机地址与凭据仍需切到对应主机。
+**升级已有安装。** 先在其他 Mac 上停掉不支持自动接管的旧桥接，更新各机后再启动目标机。若有旧登录项，用 `jarvis disable` 清理。已有 SSH 登记的主机继续使用原登记中心，不会在连接失败时另建一份。
 
-**网络中断。** 登记中心使用固定 Mac 上的 SQLite 文件，本机直接访问，其他 Mac 经 SSH 调用，无额外监听端口。登记机需保持唤醒并可访问，即使它没有运行桥接。上线资格有效期 30 秒，服务通常每 4 秒续期，按本地时间提前 3 秒停止接收。新机只有在旧机交还资格或过期后才能获得资格。未手动发起上线时不会选出下一个主机。联系不到登记中心时，不能重新上线或向 Codex 提交新语音。断网不会撤销已送达 Codex 的任务，无法确认执行结果时请先核实，避免重复发令。
+<details>
+<summary>兼容已有 SSH 登记</summary>
+
+已有多机登记的用户先更新固定 Mac，再更新其余主机。固定 Mac 须保持唤醒，能通过 SSH 免交互登录同一用户并执行 `~/.local/bin/jarvis`。显式配置仍支持 `jarvis hosts init main` 和 `jarvis hosts join mini laptop`。其中 `mini` 为已验证主机密钥的 SSH 别名，`laptop` 为本机别名。请勿使用设备序列号。
+
+固定 Mac 上的 SQLite 事务协调交接。原机停止接收指令并退出后交还上线资格。资格有效期 30 秒，通常每 4 秒续期，按本地时间提前 3 秒停止接收。未续期的旧机不能自动恢复上线。
+
+</details>
 
 **身份与数据。** `~/Library/Application Support/JarvisServer` 下的 `host.json`、`session.json` 和登记机的 `registry.sqlite3` 只供本机使用。不要复制、同步或重置这些文件，不要把它们放入归档。登记中心记录别名、主机身份校验信息、上线资格和语音请求去重摘要，不收集 Codex 会话标识、原声、对话正文或 Codex 凭据。只允许可信用户登录登记机。登记文件丢失时应先让所有桥接下线并核实原数据。
 
@@ -66,7 +70,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 | 常用命令 | 用途 |
 | --- | --- |
-| `jarvis start` | 手动上线，首次使用时引导登记 |
+| `jarvis start` | 本机上线，其他主机下线 |
 | `jarvis stop` | 下线并保留本机数据 |
 | `jarvis status` 或 `jarvis` | 查看服务和设备状态 |
 | `jarvis update` | [检查并更新](#更新与卸载)，保持当前运行状态 |
@@ -80,7 +84,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 | 命令 | 行为 |
 | --- | --- |
 | `install`、`install --prepare` | 安装并检查 Python 环境，注册全局命令。不会启动桥接、创建绑定、修改 Codex 配置或安装登录项。 |
-| `hosts` | 查看当前主机和备用机。初次配置见[主机登记](#主机登记与手动上线)。 |
+| `hosts` | 查看本机登记记录和已有 SSH 组的成员。独立安装的其他 Mac 由 Tailscale 发现。 |
 | `start`、`promote` | 手动申请接管并显示手机连接地址。 |
 | `status` | 查看本机角色、服务响应和主对话绑定，显示手机和眼镜最近的连接状态。 |
 | `doctor` | 另查 Python 依赖、Codex 登录和本机主对话可读性、MCP 配置、Tailscale 和可选转写模型。核心检查失败时返回非零。不会开启麦克风或进行试播。 |
@@ -103,7 +107,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 **更新**　执行 `jarvis update`。管道安装会跟随安装分支，默认是 `main`。开发仓库只在 `main` 上更新。需要能访问私有仓库。更新会核对仓库来源、工作区和提交历史，在临时目录检查新版代码和依赖，再快进到已检查的提交。遇到本地改动、分叉或依赖校验失败时保留原代码。没有 Git 记录的安装包需用新版安装包更新。
 
-更新不会发起接管或重启。已在线时，在空闲后运行 `jarvis restart` 加载新版。离线时下次 `jarvis start` 生效。多机部署请先更新固定主机。若管道安装的旧命令尚不支持 `update`，在有仓库访问权限的终端一次性运行 `git -C "$HOME/Library/Application Support/JarvisServer/source" pull --ff-only --no-tags`，再用 `jarvis install` 检查依赖。
+更新不会发起接管或重启。已在线时，在空闲后运行 `jarvis restart` 加载新版。离线时下次 `jarvis start` 生效。已有 SSH 登记时请先更新固定主机。若管道安装的旧命令尚不支持 `update`，在有仓库访问权限的终端一次性运行 `git -C "$HOME/Library/Application Support/JarvisServer/source" pull --ff-only --no-tags`，再用 `jarvis install` 检查依赖。
 
 **卸载**　执行 `jarvis uninstall`，选择后回车。按 q 取消。桥接有任务、待确认操作或无法确认运行状态时会停止卸载。卸载会停止本机桥接，移除对应的工具注册、命令、安装器追加的 PATH 配置及专用 Python 环境。管道安装的干净源码副本会一并移除。用户开发仓库、含本地内容的副本、Codex 登录和对话始终保留。
 
@@ -114,7 +118,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 手动安装的模型、备份、自定义资料目录和无法确认归属的文件保留。卸载不会重启 Codex，已打开的客户端可能需要刷新工具列表。无交互终端时须显式使用 `jarvis uninstall --keep-data`。仅在确认永久清理默认数据时使用 `jarvis uninstall --purge --yes`。
 
-**多台 Mac**　固定主机下线后仍负责登记。另一台 Mac 在线时禁止卸载固定主机。保留数据卸载后，其他 Mac 需等固定主机重装才可上线。要永久清理整组，先在各加入方删除本机数据以退出登记，再清理固定主机。退出时需要能通过 SSH 连接已更新的固定主机。
+**已有 SSH 登记的多台 Mac**　固定主机下线后仍负责登记。另一台 Mac 在线时禁止卸载固定主机。保留数据卸载后，其他 Mac 需等固定主机重装才可上线。要永久清理整组，先在各加入方删除本机数据以退出登记，再清理固定主机。退出时需要能通过 SSH 连接已更新的固定主机。
 
 ## 迁移到另一台 Mac
 
@@ -122,7 +126,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 1. 登录目标机 Codex。远程使用时让手机和目标机加入同一 Tailscale 网络。若要保留语音偏好或媒体，先看[可选资料迁移](#可选资料迁移)。
 2. **仅旧版未登记的桥接需要手动停用。** 在旧机空闲时执行 `jarvis disable`。未注册命令时在仓库根目录用 `server/jarvis/jarvis.sh disable`。同一中心的主机会自动交接。
-3. 在目标机[一行安装并启动](#新电脑一行安装)，已安装时直接运行 `jarvis start`。按[主机登记说明](#主机登记与手动上线)选择角色。
+3. 在目标机[一行安装并启动](#新电脑一行安装)，已安装时直接运行 `jarvis start`。[自动接管](#主机登记与手动上线)完成后核对终端提示。
 
 在手机「我的 → Jarvis 语音助手 → Mac 服务地址」改用目标机地址，按需更新凭据。先做一次只读问答，再拔掉手机 USB、关闭 Wi-Fi，用移动网络和 Tailscale 复测。若登记中心在 Mac mini，可在 MacBook 断网后验证 Mac mini 能否独立使用。
 

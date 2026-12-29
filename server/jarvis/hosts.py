@@ -147,6 +147,8 @@ def _transaction(db, msg, now):
             state["until"] = now + LEASE
             result["pending"] = state["pending"]
         elif op == "turn":
+            if state["pending"]:
+                raise HostError("正在切换主机，请稍后重试。")
             turn, content = msg["turn"], msg["content"]
             if not all(_valid(DIGEST, value) for value in (turn, content)):
                 raise HostError("无效的语音请求。")
@@ -253,32 +255,16 @@ def enroll(name: str, via: str = "") -> None:
 
 
 def enroll_on_start() -> None:
-    """Only a person starting an unregistered Mac may choose its registry."""
+    """Reuse a pinned registry and resume partial registration without prompting."""
     path = ROOT / "host.json"
     if path.exists() or path.is_symlink():
-        if identity().get("registry"):
-            return
-    elif (ROOT / "registry.sqlite3").exists():
+        local = identity()
+        if not local.get("registry"):
+            enroll(local["name"], local["via"])
+        return
+    if (ROOT / "registry.sqlite3").exists():
         raise HostError("发现已有登记中心但缺少本机身份，请先检查 JarvisServer 目录。")
-    if not ui.interactive():
-        raise HostError("首次启动请在交互终端执行 jarvis start，或用 jarvis hosts --help 查看手动登记方法。")
-    print("\n  " + ui.paint("首次设置 · 这台 Mac 的角色", "1"))
-    try:
-        choice = ui.menu("固定主机  ·  首次部署或只用一台 Mac",
-                         "加入已有主机  ·  已有固定 Mac")
-        if choice == "1":
-            enroll("main")
-        elif choice == "2":
-            via = ui.ask("固定主机的 SSH 别名")
-            if not via:
-                raise HostError("缺少 SSH 别名，未上线。")
-            name = ui.ask("本机别名（默认 laptop）") or "laptop"
-            enroll(name, via)
-        else:
-            raise HostError("未选择主机用途，已取消启动。")
-        ui.done("主机登记完成")
-    except (KeyboardInterrupt, EOFError):
-        raise HostError("已取消启动。") from None
+    enroll("main")
 
 
 def request(op: str, **fields) -> dict:
@@ -302,21 +288,22 @@ def show() -> None:
         ui.note("当前没有主机在线。")
 
 
-def claim() -> str:
+def claim() -> Session:
     session = secrets.token_hex(32)
     state = request("list")
     fields = dict(session=session, generation=state["generation"])
     try:
         result = request("claim", **fields)
-        if result["waiting"]:
-            ui.step("等待旧主机空闲并退出…")
+        takeover = result["waiting"]
+        if takeover:
+            ui.step("正在切换到本机…")
         deadline = time.monotonic() + LEASE + 12
         while result["waiting"]:
             if time.monotonic() >= deadline:
                 raise HostError("未收到交接确认，请查看 jarvis hosts。")
             time.sleep(1)
             result = request("wait", **fields)
-        return session
+        return Session(session, takeover=takeover)
     except BaseException:
         with contextlib.suppress(HostError):
             request("cancel", session=session)
@@ -324,8 +311,9 @@ def claim() -> str:
 
 
 class Session:
-    def __init__(self, session: str):
+    def __init__(self, session: str, *, takeover=False):
         self.session = session
+        self.takeover = takeover
         self.deadline = self.wall_deadline = 0.
         self.closed = False
 
@@ -346,8 +334,8 @@ class Session:
         if not self.valid():
             raise HostError("本机已离线，未提交请求。")
         if method in ("turn/start", "turn/steer", "thread/start"):
-            await asyncio.to_thread(self.call, "check")
-            if not self.valid():
+            status = await asyncio.to_thread(self.call, "check")
+            if status["pending"] or not self.valid():
                 raise HostError("本机已离线，未提交请求。")
 
     def release(self):
@@ -364,7 +352,7 @@ class Session:
 
 def prepare_start() -> Session:
     with service_lock():
-        session = Session(claim())
+        session = claim()
         try:
             _write(ROOT / "session.json", {"session": session.session, "pending": True})
         except BaseException:
@@ -380,6 +368,15 @@ def consume_start() -> Session:
         raise HostError("本次手动启动已使用，请重新执行 jarvis start。")
     _write(path, dict(data, pending=False))
     return Session(data["session"])
+
+
+def report_start(session: Session, **fields) -> None:
+    """Pass a local startup result to the waiting CLI, never to the phone."""
+    _write(ROOT / "session.json", dict(session=session.session, pending=False, **fields))
+
+
+def start_report() -> dict:
+    return _read(ROOT / "session.json")
 
 
 def finish_stop() -> None:
