@@ -59,8 +59,11 @@ class BridgeLinkTest {
         time += tailnet.delayMs()
         assertEquals(Action.PING, tailnet.check(false, false, false))
         time += tailnet.delayMs()
+        assertEquals(Action.PING, tailnet.check(false, false, false))
+        assertEquals(8_000L, tailnet.delayMs())
+        time += tailnet.delayMs()
         assertEquals(Action.RECONNECT, tailnet.check(false, false, false))
-        assertEquals(11_000L, time)
+        assertEquals(19_000L, time)
     }
 
     @Test fun idleTailnetSessionKeepsASocketWithRecentTrafficOrALateReply() {
@@ -74,10 +77,13 @@ class BridgeLinkTest {
         assertEquals(Action.PING, tailnet.check(false, false, false))
         time += tailnet.delayMs()
         assertEquals(Action.PING, tailnet.check(false, false, false))
-        time += 2_999
+        time += tailnet.delayMs()
+        assertEquals(Action.PING, tailnet.check(false, false, false))
+        time += 7_999
         tailnet.received()
         time += 1_000
         assertEquals(Action.WAIT, tailnet.check(false, false, false))
+        assertEquals(4_000L, tailnet.delayMs())
     }
 
     @Test fun aWakeStartsCheckingTheOldSocketImmediatelyAndProtectsUploads() {
@@ -87,8 +93,10 @@ class BridgeLinkTest {
         time += tailnet.delayMs()
         assertEquals(Action.PING, tailnet.check(false, true, false))
         time += tailnet.delayMs()
+        assertEquals(Action.PING, tailnet.check(false, true, false))
+        time += tailnet.delayMs()
         assertEquals(Action.RECONNECT, tailnet.check(false, true, false))
-        assertEquals(6_000L, time)
+        assertEquals(14_000L, time)
         tailnet.received()
         repeat(4) {
             assertEquals(Action.PING, tailnet.check(true, true, true))

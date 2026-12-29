@@ -16,7 +16,7 @@
 gh api repos/parallelarc/Jarvis/contents/install.sh -H 'Accept: application/vnd.github.raw+json' | bash -s -- --start
 ```
 
-首次启动[自动登记和接管](#主机登记与手动上线)。在同一私人 Tailscale 账号下，Jarvis App 会自动连接在线的 Jarvis Connector。打开「我的 → Jarvis 语音助手」，在「当前 Mac 地址」核对终端显示的地址。以后只需 `jarvis start`。
+首次启动[自动登记和接管](#主机登记与手动上线)。在同一私人 Tailscale 账号下，Jarvis App 会自动连接在线的 Jarvis Connector。打开「我的 → Mac 连接」，在「当前 Mac 地址」核对终端显示的地址。以后只需 `jarvis start`。
 
 已有本地代码时，在仓库根目录运行 `./install.sh --start`。如果只想安装，去掉本地命令的 `--start` 或把管道末尾换成 `| bash`。默认安装后 Jarvis Connector 保持离线。[换机](#迁移到另一台-mac)时若要迁移媒体，先安装并恢复资料，再手动上线。
 
@@ -134,7 +134,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 2. **仅旧版未登记的桥接需要手动停用。** 在旧机空闲时执行 `jarvis disable`。未注册命令时在仓库根目录用 `server/jarvis/jarvis.sh disable`。同一中心的主机会自动交接。
 3. 在目标机[一行安装并启动](#新电脑一行安装)，已安装时直接运行 `jarvis start`。[自动接管](#主机登记与手动上线)完成后核对终端提示。
 
-在 Jarvis App 的「我的 → Jarvis 语音助手」中核对「当前 Mac 地址」，确认已通过 Tailscale 自动连接目标机。先做一次只读问答，再拔掉手机 USB、关闭 Wi-Fi，用移动网络和 Tailscale 复测。若登记中心在 Mac mini，可在 MacBook 断网后验证 Mac mini 能否独立使用。
+在 Jarvis App 的「我的 → Mac 连接」中核对「当前 Mac 地址」，确认已通过 Tailscale 自动连接目标机。先做一次只读问答，再拔掉手机 USB、关闭 Wi-Fi，用移动网络和 Tailscale 复测。若登记中心在 Mac mini，可在 MacBook 断网后验证 Mac mini 能否独立使用。
 
 **切回旧机。** 使用 SSH 登记时，先确认旧机已加入同一登记中心。在旧机执行 `jarvis start`，Jarvis App 会自动重新连接旧机；非 Tailscale 环境则在备用连接切回旧机的地址和凭据。两台 Mac 的历史不会合并。
 

@@ -3185,6 +3185,42 @@ class JarvisHubTests(unittest.TestCase):
                 ws.send_json({"type": "mic.started", "turnId": followup_cmd["turnId"], "source": "glasses"})
 
 
+    def test_reconnect_welcome_and_pong_do_not_wait_for_stale_socket(self) -> None:
+        import asyncio
+        from unittest.mock import AsyncMock, Mock
+
+        async def run():
+            state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+            endpoint = next(r.endpoint for r in create_app(state).routes if r.path == "/ws/bridge")
+            old = AsyncMock()
+            state.bridge_ws = old
+            closing, release = asyncio.Event(), asyncio.Event()
+
+            async def stuck_close(code):
+                closing.set()
+                await release.wait()
+
+            old.close.side_effect = stuck_close
+            new = Mock(headers={"authorization": AUTH["Authorization"]}, query_params={},
+                       accept=AsyncMock(), send_text=AsyncMock())
+            new.receive = AsyncMock(side_effect=[
+                {"type": "websocket.receive", "text": '{"type":"ping"}'},
+                {"type": "websocket.disconnect"},
+            ])
+            # A blocked write and a half-open close can both outlive the phone's new handshake.
+            async with state.ws_send_lock:
+                try:
+                    await asyncio.wait_for(endpoint(new), 1)
+                    await asyncio.wait_for(closing.wait(), 1)
+                    self.assertEqual([json.loads(c.args[0])["type"] for c in new.send_text.await_args_list],
+                                     ["bridge.welcome", "pong"])
+                    self.assertFalse(state.device["phoneConnected"])
+                finally:
+                    release.set()
+                    await asyncio.gather(*state._background)
+
+        asyncio.run(run())
+
     def test_discovery_checks_live_phone_membership_at_health_and_welcome(self) -> None:
         from starlette.websockets import WebSocketDisconnect
 

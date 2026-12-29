@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -25,6 +26,13 @@ internal class BridgeRoute(
     private val token: String = "",
     val discovered: Boolean = false,
 ) {
+    val welcomeTimeoutMs: Long get() = if (discovered) RELAY_TIMEOUT_MS else 9_000L
+
+    // A longer overall deadline alone would still lose to the shared client's 5 s TCP timeout.
+    fun connectionClient(): OkHttpClient =
+        if (discovered) client.newBuilder().connectTimeout(RELAY_CONNECT_MS, TimeUnit.MILLISECONDS).build()
+        else client
+
     fun request(url: String): Request.Builder = Request.Builder().url(url).apply {
         if (discovered) header("X-Jarvis-Discovery", "1")
         applyJarvisClientAuth(if (discovered) "" else token)
@@ -39,6 +47,9 @@ internal class BridgeRoute(
 }
 
 private const val MAX_PEERS = 32
+private const val LAST_HOST_TIMEOUT_MS = 5_000L
+private const val RELAY_CONNECT_MS = 15_000L
+private const val RELAY_TIMEOUT_MS = 20_000L
 
 /** Never expand a prefix. Tailscale installs individual peer routes on small Android networks. */
 internal fun tailnetPeers(local: Set<String>, routes: List<Pair<String, Int>>): List<String> {
@@ -82,21 +93,40 @@ internal suspend fun discoverBridge(
     peers: List<String>,
     client: OkHttpClient,
     lastConnectedBase: String? = null,
-    probe: suspend (BridgeRoute) -> BridgeHealthResult = { probeBridge(it, it.base == lastConnectedBase) },
+    recovering: Boolean = false,
+    probe: suspend (BridgeRoute) -> BridgeHealthResult = {
+        val timeout = when {
+            it.base != lastConnectedBase -> 2_000L
+            recovering -> RELAY_TIMEOUT_MS
+            else -> LAST_HOST_TIMEOUT_MS
+        }
+        probeBridge(it, timeout)
+    },
 ): DiscoveryResult {
     if (peers.isEmpty()) return DiscoveryResult(hint = "等待 Tailscale 提供设备地址")
-    if (peers.size > MAX_PEERS) return DiscoveryResult(hint = "设备较多，请关闭自动跟随并指定 Mac", ambiguous = true)
+    if (peers.size > MAX_PEERS) return DiscoveryResult(hint = "Tailscale 设备超过 $MAX_PEERS 台，已暂停自动查找", ambiguous = true)
     val matches = mutableListOf<BridgeRoute>()
     var unreachable = 0
     var lastHostUnreachable = false
-    for (batch in peers.chunked(6)) {
+    // Check all the fast candidates before waiting on an extended recovery probe.
+    val routes = peers.map { BridgeRoute("http://$it:18768", client, discovered = true) }
+    val ordered = if (recovering) routes.sortedBy { it.base == lastConnectedBase } else routes
+    for (batch in ordered.chunked(6)) {
         val found = coroutineScope {
-            batch.map { ip ->
-                async {
-                    val route = BridgeRoute("http://$ip:18768", client, discovered = true)
-                    route to probe(route)
-                }
+            val previous = batch.firstOrNull { recovering && it.base == lastConnectedBase }
+            val slow = previous?.let { async { probe(it) } }
+            val others = batch.filterNot { it === previous }.map { route ->
+                async { route to probe(route) }
             }.awaitAll()
+            if (previous == null || slow == null) return@coroutineScope others
+            // Keep looking for conflicts, but don't let a dead old Mac stall a handoff for 20 s.
+            val result = if (matches.isNotEmpty() || others.any { it.second == BridgeHealthResult.READY }) {
+                withTimeoutOrNull(LAST_HOST_TIMEOUT_MS) { slow.await() } ?: run {
+                    slow.cancel()
+                    BridgeHealthResult.UNREACHABLE
+                }
+            } else slow.await()
+            others + (previous to result)
         }
         for ((route, result) in found) {
             when (result) {
@@ -111,7 +141,9 @@ internal suspend fun discoverBridge(
         if (matches.size > 1) return DiscoveryResult(hint = "多台 Jarvis 在线，请在目标 Mac 执行 jarvis start", ambiguous = true)
     }
     matches.singleOrNull()?.let { return DiscoveryResult(it, "正在连接在线 Mac") }
-    val hint = if (unreachable == peers.size) {
+    val hint = if (lastHostUnreachable) {
+        "上次连接的 Mac 暂无响应，正在自动重连。请检查两端网络和 Tailscale"
+    } else if (unreachable == peers.size) {
         "设备均未响应，请检查手机网络和 Tailscale。恢复后会自动重连"
     } else {
         "未找到在线 Mac，请检查 Tailscale 并确认已运行 jarvis start"
@@ -119,10 +151,8 @@ internal suspend fun discoverBridge(
     return DiscoveryResult(hint = hint, checkedPeers = peers.toSet(), lastHostUnreachable = lastHostUnreachable)
 }
 
-private suspend fun probeBridge(route: BridgeRoute, reconnecting: Boolean): BridgeHealthResult = try {
-    // A cold relay can need several round trips. Extend only the previous host's deadline,
-    // without adding it to the VPN routes or preferring it over another live Connector.
-    val probe = route.client.newBuilder().callTimeout(if (reconnecting) 5L else 2L, TimeUnit.SECONDS).build()
+private suspend fun probeBridge(route: BridgeRoute, timeoutMs: Long): BridgeHealthResult = try {
+    val probe = route.connectionClient().newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
     val request = route.request("${route.base}/api/v1/health").build()
     val call = probe.newCall(request)
     coroutineScope {
@@ -154,6 +184,7 @@ internal suspend fun discoverTailnet(
     context: Context,
     http: OkHttpClient,
     lastConnectedBase: String?,
+    recovering: Boolean,
 ): DiscoveryResult {
     val manager = context.getSystemService(ConnectivityManager::class.java)
     val waiting = DiscoveryResult(hint = "等待手机连接 Tailscale")
@@ -172,7 +203,7 @@ internal suspend fun discoverTailnet(
     }
     val client = http.newBuilder().socketFactory(network.socketFactory)
         .followRedirects(false).followSslRedirects(false).build()
-    val result = discoverBridge(tailnetPeers(local, routes), client, lastConnectedBase)
+    val result = discoverBridge(tailnetPeers(local, routes), client, lastConnectedBase, recovering)
     return if (manager.activeNetwork == network) result else waiting
 }
 

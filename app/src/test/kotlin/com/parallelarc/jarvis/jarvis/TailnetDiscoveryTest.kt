@@ -146,6 +146,35 @@ class TailnetDiscoveryTest {
         assertTrue(stalled.lastHostUnreachable)
     }
 
+    @Test fun timeoutOnPreviousMacWithOtherOfflinePeersExtendsOnlyThatRoute() = runBlocking {
+        val transport = client.newBuilder().connectTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+            .addInterceptor { chain ->
+                val request = chain.request()
+                val budget = chain.call().timeout().timeoutNanos() / 1_000_000L
+                if (request.url.host == second) {
+                    check(budget == 2_000L)
+                    throw java.net.ConnectException("refused")
+                }
+                if (budget < 14_000 || chain.connectTimeoutMillis() < 8_000) throw SocketTimeoutException()
+                check(request.header("Authorization") == null && request.header("X-Jarvis-Discovery") == "1")
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body("""{"ok":true,"service":"jarvisd","phoneDiscovery":true}""".toResponseBody()).build()
+            }.build()
+        val peers = listOf(first, second)
+        val down = discoverBridge(peers, transport, base(first))
+        assertTrue(down.lastHostUnreachable)
+        assertTrue(down.hint.contains("自动重连"))
+        assertFalse(down.hint.contains("jarvis start"))
+        val result = discoverBridge(peers, transport, base(first), recovering = down.lastHostUnreachable)
+        val route = checkNotNull(result.route)
+        assertEquals(base(first), route.base)
+        assertEquals(20_000L, route.welcomeTimeoutMs)
+        assertEquals(15_000, route.connectionClient().connectTimeoutMillis)
+        assertEquals(5_000, transport.connectTimeoutMillis)
+        assertEquals(9_000L, BridgeRoute(base(first), transport).welcomeTimeoutMs)
+        assertNull(discoverBridge(listOf(second), transport, base(first), recovering = true).route)
+    }
+
     @Test fun changeCancelsAStalledHttpReadAndRediscoversImmediately() = runBlocking {
         val changes = Channel<Unit>(Channel.CONFLATED)
         val stalled = CompletableDeferred<Unit>()
@@ -175,7 +204,7 @@ class TailnetDiscoveryTest {
                 }
             }
             val ready = async {
-                changes.untilChange { discoverBridge(listOf(first), transport, base(first)) }
+                changes.untilChange { discoverBridge(listOf(first), transport, base(first), recovering = true) }
                     ?: changes.untilChange { discoverBridge(listOf(second), transport, base(first)) }
             }
             withTimeout(3_000) { stalled.await() }
@@ -187,13 +216,33 @@ class TailnetDiscoveryTest {
 
     @Test fun lastHostCannotOverrideHandoffOrAmbiguity() = runBlocking {
         val peers = listOf(first, second)
-        val switched = discoverBridge(peers, client, lastConnectedBase = base(first)) {
+        val switched = discoverBridge(peers, client, lastConnectedBase = base(first), recovering = true) {
             if (it.base == base(second)) BridgeHealthResult.READY else BridgeHealthResult.UNREACHABLE
         }
         assertEquals(base(second), switched.route?.base)
-        val conflict = discoverBridge(peers, client, lastConnectedBase = base(first)) { BridgeHealthResult.READY }
+        val conflict = discoverBridge(peers, client, lastConnectedBase = base(first), recovering = true) { BridgeHealthResult.READY }
         assertTrue(conflict.ambiguous)
         assertNull(conflict.route)
+    }
+
+    @Test fun slowPreviousMacDoesNotBlockAHandOffInALaterBatch() = runBlocking {
+        val peers = listOf(first) + (10..14).map { "100.64.0.$it" } + second
+        val stalled = CompletableDeferred<Unit>()
+        val result = withTimeout(8_000) {
+            discoverBridge(peers, client, base(first), recovering = true) {
+                when (it.base) {
+                    base(first) -> try {
+                        kotlinx.coroutines.awaitCancellation()
+                    } finally {
+                        stalled.complete(Unit)
+                    }
+                    base(second) -> BridgeHealthResult.READY
+                    else -> BridgeHealthResult.UNAVAILABLE
+                }
+            }
+        }
+        assertTrue(stalled.isCompleted)
+        assertEquals(base(second), result.route?.base)
     }
 
     @Test fun rejectOtherServicesOfflineOrDeniedPhonesAndAcceptLegacyPersonalMac() {
