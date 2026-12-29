@@ -50,7 +50,7 @@
 
 核对[目标检索范围](../MCP.md#目标工具清单)时，混合多天的照片和视频，跨页查找同一时间段内的指定类型。列表只返回元数据，读取原件时核对资产标识。以下为现有路径。
 
-- [Android 桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)保留本地导入。新预览、导入完成和语音提交都不会主动附图。[Mac 服务](../../server/jarvis/jarvisd.py)忽略旧客户端推送的预览、高清更新和排队事件。验证无上传时需同时检查发送端。
+- [Jarvis App 桥接模块](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)保留本地导入。新预览、导入完成和语音提交都不会主动附图。[Jarvis Connector](../../server/jarvis/jarvisd.py)忽略旧客户端推送的预览、高清更新和排队事件。验证无上传时需同时检查发送端。
 - `glasses_list_captures` 按 `media_type` 和时间范围筛选，再按时间倒序、句柄排序和 `offset`、`limit` 分页。`from_ms` 含起点，`until_ms` 不含终点，均为 Unix 毫秒。指定时间时排除未知日期。旧端不支持筛选时报告错误。
 - `glasses_get_photo` 按句柄或 `latest` 读取照片。最新一张比较眼镜、已导入的眼镜照片和仍有原始数据的临时抓拍。`glasses_take_photo` 默认请求高清。优先随 JPEG 取回可用的 `still.heic`，两者分开报告。
 - 已导入的资产直接从手机读取。需要导入时，[导入等待逻辑](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/CaptureImport.kt)先检查 Wi-Fi 开关和直连权限，再等待对应编号的成功或失败。遇到 `WIFI_OFF` 或 `WIFI_DIRECT_PERMISSION_REQUIRED` 时，告知佩戴者如何恢复。若已有 `captureId`，按 `retry` 中的工具与原编号读取，避免再次拍摄。用关闭 Wi-Fi 拍照、打开后按原编号取回、关闭后再读手机副本验证。

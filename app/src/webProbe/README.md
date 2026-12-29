@@ -4,7 +4,7 @@
 
 ## 真实对话试用
 
-手动打开眼镜应用列表中的「Jarvis」，等蓝色光环和待机提示出现，照常说唤醒词。按[手动阅读与打断](../../../docs/sdk/05-display-hud-and-virtual-band.md#手动阅读)分别试收音时返回、思考时返回和朗读时单击或双击停读。停读后可单击前进、左右滑动翻页。开启连续追问，让 Jarvis 用三个选项提问。等问题读完，左右滑动核对高亮和编号，单击核对回答，再试直接说话及返回取消。网页没有独立的收音、发言或授权按钮。待机时若退出只出现 Resume 菜单，连续返回两次并核对手机 `live=false`。再次使用时手动打开即可。日常对话、追问和播报仍由原有手机与 Mac 服务处理。
+手动打开眼镜应用列表中的「Jarvis」，等蓝色光环和待机提示出现，照常说唤醒词。按[手动阅读与打断](../../../docs/sdk/05-display-hud-and-virtual-band.md#手动阅读)分别试收音时返回、思考时返回和朗读时单击或双击停读。停读后可单击前进、左右滑动翻页。开启连续追问，让 Jarvis 用三个选项提问。等问题读完，左右滑动核对高亮和编号，单击核对回答，再试直接说话及返回取消。网页没有独立的收音、发言或授权按钮。待机时若退出只出现 Resume 菜单，连续返回两次并核对手机 `live=false`。再次使用时手动打开即可。日常对话、追问和播报仍由 Jarvis App 与 Jarvis Connector 配合处理。
 
 - 只测滑动和单击时，在待机光环页执行 `web_probe live-choice`。固定三选一卡片不收音，滑动切换、单击显示结果，返回或测试卡显示满一分钟未确认时退出。`live-status` 中的 `choice` 只记录测试状态或从一开始的选项编号。真实提问的原声、选项回传与主对话接收情况另行验证。
 - 首次登记、导入凭据和读取验收计数使用同签名 `-PwebProbe=true` 的 Release 包。已登记的页面、配对连接服务和联网验证也随普通构建安装，普通包不包含诊断接收器。入口的 HTTPS 兼容凭据单独导入，不进仓库和 APK。安装前先保存原包、开发者开关和应用列表状态。
@@ -75,12 +75,14 @@ python3 -B -m unittest discover -s app/src/webProbe
 
 按[开发指南](../../../CONTRIBUTING.md#3-覆盖安装到已有配对的手机)设置签名环境，使用上文的 `-PwebProbe=true` 构建命令。核对 `app/build/web-probe/outputs/apk/release/app-release.apk` 与已安装包的签名一致，使用 `adb install -r` 覆盖，保留应用数据和配对。普通构建不包含下面的命令入口。
 
-使用 ADB 在另一个终端执行。每次设置写入后等 `ready=true`，发出 `read`，读完再用 `status` 核对。不要仅凭写请求已发送判断成功。命令需要有 DUMP 权限。
+在仓库根目录另开终端，读取工具包构建产物的应用标识，再使用 ADB 执行。每次设置写入后等 `ready=true`，发出 `read`，读完再用 `status` 核对。不要仅凭写请求已发送判断成功。命令需要有 DUMP 权限。
 
 ```sh
+probe_package=$(python3 -c 'import json; print(json.load(open("app/build/web-probe/outputs/apk/release/output-metadata.json"))["applicationId"])')
 web_probe() {
+    [ -n "$probe_package" ] || return 1
     adb shell am broadcast --receiver-foreground \
-        -n com.macedonga.visor.lab/com.parallelarc.jarvis.connection.WebProbeReceiver --es op "$@"
+        -n "$probe_package/com.parallelarc.jarvis.connection.WebProbeReceiver" --es op "$@"
 }
 web_probe status
 web_probe read

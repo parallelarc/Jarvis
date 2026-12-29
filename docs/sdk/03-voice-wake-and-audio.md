@@ -50,7 +50,7 @@ sequenceDiagram
     M->>C: turn/start（text + localAudio）
     C-->>M: 回答增量
     M-->>P: tts.start(mode=phone) → tts.clause ×N → tts.end
-    P->>P: 手机逐句调用小爱语音引擎，转换到 24 kHz PCM
+    P->>P: 手机按所选音色逐句合成 24 kHz PCM
     Note over P: 尝试路由至眼镜，按播放进度翻页
     P->>M: tts.done（手机完成播放流程）
 ```
@@ -60,17 +60,19 @@ sequenceDiagram
 - [PhoneVoiceCapture.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/PhoneVoiceCapture.kt) 中的 `PhoneAudioTurnRecorder` 依据声音强度、尾部静音和录音时长判停。当前累计约 240 毫秒人声后，尾部静音达 1.35 秒会触发提交。整轮超过 10 秒后，静音阈值增至 1.85 秒。手动提交不走静音判停。两种方式都受 120 秒整轮上限约束。调试时核对 `PAUSE_SUBMIT_MS`、`PAUSE_SUBMIT_LONG_MS` 和 `MAX_DURATION_MS`，覆盖短问、长句、无声和用户改口。
 - 默认无人声等待上限为 7.5 秒。采集器只判断语音是否暂时停下。下一段是否需要继续听由 Codex 结合语音上下文决定，分段效果与多段理解分开验证。
 - 手机优先把整段语音编码为 AAC-LC（M4A），编码不可用时用 WAV。只提交一个 `mic.audio` 文件，桥接连接不可用时通过 `POST /api/v1/chat/audio` 补交。沿用原 `turnId`，处理拒绝、取消和超时时只结束对应轮次。
-- [Mac 服务](../../server/jarvis/jarvisd.py) 将录音作为 `localAudio` 交给 [Codex 主对话](../../server/jarvis/codex_hub.py)。[留档与异步转写](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)独立进行，历史先显示占位文字，成功后按录音名更新。
+- [Jarvis Connector](../../server/jarvis/jarvisd.py) 将录音作为 `localAudio` 交给 [Codex 主对话](../../server/jarvis/codex_hub.py)。[留档与异步转写](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)独立进行，历史先显示占位文字，成功后按录音名更新。
 
 **采集时间与页面。** `durationMs` 是整段录音时长。`PhoneAudioTurnRecorder` 按超过静音阈值的首尾帧估算人声起止时间，以第一帧的手机时钟和样本偏移换算。插话计入起始缓冲。人声判断受噪声与采集延迟影响。页面与播报状态在唤醒、开启追问或插话切换时记录，早于收音提示。特别验证等待追问期间发生翻页、打断或延迟补交的情况。字段与验证见[语音上下文](07-jarvisd-bridge-and-mcp-api.md#语音上下文)。
 
 ### 合成、播放与翻页
 
 - `tts.start(mode = "phone")` 开始播报，`tts.clause` 携带文本与原文偏移，`tts.end` 表示服务端已发完。[PhoneNeuralTts.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/PhoneNeuralTts.kt) 中的 `PhoneClauseSpeaker` 按顺序播放，允许下一句合成与当前句播放重叠。
+- 每次回答或试听开始时固定使用手机上选定的音色。合成失败时停止本轮播报，保留原文，不切换引擎或播放替代语音。
+- [NeuTts.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/NeuTts.kt) 校验本地资源，预热 Mini 1 和默认音色 Mei。旧的 Wei、Hao 选择统一迁移到 Mei，已选小爱则保持原设置。仅在送入本地模型前处理时刻和常见英文名称，例如将 `3:45` 读作“三点四十五分”，将 `Wi-Fi`、`App` 读作“无线网络”、“应用”。按改写后的长度优先在标点处分段，镜片偏移和历史沿用原文。[JNI](../../app/src/main/cpp/neutts_jni.c) 通过回调传回 24 kHz 单声道 PCM16，取消后在回调处停止。模型在手机上运行，关闭遥测。
 - [XiaoAiTts.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/XiaoAiTts.kt) 显式连接小爱语音引擎（`com.xiaomi.mibrain.speech`）。为防止 Android 自动改用其他引擎，启动合成前要求可用服务只有小爱。固定请求引擎声明为可离线使用、已安装的中文音色 `zh`。环境要求与验证见[开发指南](../../CONTRIBUTING.md#2-构建与测试)。
 - **离线限制**　小爱语音引擎在单独断网时能完成固定中文样句的合成。允许联网时，即使指定相同音色并请求内嵌合成，策略仍由系统引擎决定，实测其进程有网络流量。不可承诺纯离线，验证方法见[排障手册](08-pitfalls-and-troubleshooting.md#语音)。
-- 每句使用独立标识，等待 `synthesizeToFile` 完成，再校验内存中的 WAV 并转成 24 kHz 单声道 PCM16。播放器只接收这一份音频。超时、引擎报错或文件残缺时停止合成后续分句，不改用其他引擎。文件完整性和实际发音需分别验证。
-- 独立的连续中文数数短句在送入引擎前去掉数字间的顿号或逗号，镜片和历史保留原文。
+- 小爱每句使用独立标识，等待 `synthesizeToFile` 完成，再校验内存中的 WAV 并转成 24 kHz 单声道 PCM16。播放器只接收这一份音频。文件完整性和实际发音需分别验证。
+- 送入小爱前，对独立的连续中文数数短句去掉数字间的顿号或逗号，镜片和历史保留原文。
 - 设置中的「试听」由用户主动触发，复用回答的合成和眼镜播放路径，不开启插话监听。日常问答仍按插话开关处理。试听完整不代表同时收音时也能听到全句。
 - `bindGlasses` 要求眼镜可用、匹配 A2DP 设备且首选设备设置成功，监听路由变化并在丢失目标时暂停和清空缓冲。按播放头实际进度和分句内的原文偏移估计[镜片页码](05-display-hud-and-virtual-band.md)，不再固定提前翻页。停顿、语速变化和省略朗读的 Markdown 会影响分句内估算。流式播放由应用预缓冲，短句无需等到硬件缓冲区写满。
 - 日常与兼容路径都由 `awaitStreamingTrackDrain` 在播放中读取进度。正常播完后为蓝牙传输留出余量，再调用 `stop()` 并释放播放器。提前停止会重置播放头，随后清空缓冲可能丢弃尚未播放的音频。等待上限按剩余时长加启动余量计算。用户插话、翻页或眼镜断开时仍立即停止。

@@ -1,16 +1,16 @@
 # Jarvis 系统架构
 
-> **本文维护规则（Agent）**　系统分工、兼容条件或场景实现变化时，对照两端源码和集成测试更新相关路径及差距。接口字段与排障细节链接到分册。只有可复现的证据才能关闭对应差距。目标变更以[产品规格](SPEC.md)为准，文档分工见[项目总纲](../AGENTS.md)。
+> **本文维护规则（Agent）**　系统分工、兼容条件或场景实现变化时，对照相关模块源码和集成测试更新相关路径及差距。接口字段与排障细节链接到分册。只有可复现的证据才能关闭对应差距。目标变更以[产品规格](SPEC.md)为准，文档分工见[项目总纲](../AGENTS.md)。
 
 ## 系统边界
 
-佩戴者离开电脑后，仍通过眼镜使用 Mac 上的同一个 Codex 主对话处理复杂任务。下图表示目标职责。一副眼镜、一台 Android 手机和一台 Mac 构成一条使用链路。设备能力由[统一的 MCP 工具契约](MCP.md)限定。实际注册范围见[源码与目标的差异](MCP.md#源码与目标的差异)。
+下图以眼镜为例，按[项目术语](SPEC.md#项目术语)展示设备、Jarvis App 和 Jarvis Connector 如何配合。图中的蓝牙和 Wi-Fi 连接只描述眼镜接入方式。眼镜工具的能力边界见 [MCP 工具契约](MCP.md)。实际注册范围见[源码与目标的差异](MCP.md#源码与目标的差异)。
 
 ```mermaid
 flowchart LR
-    G["眼镜<br/>佩戴者的输入和输出"]
-    P["Android 伴侣<br/>设备连接、媒体、历史和设置"]
-    H["Mac 服务<br/>交互转发和记录关联"]
+    G["设备 · 眼镜<br/>佩戴者的输入和输出"]
+    P["Jarvis App · Android 手机<br/>设备连接、媒体、历史和设置"]
+    H["Jarvis Connector · Mac<br/>交互转发和记录关联"]
     C["Codex 主对话<br/>理解、授权与电脑任务执行"]
     G <-->|蓝牙及按需 Wi-Fi| P
     P <-->|同一主机的桥接连接| H
@@ -21,15 +21,15 @@ flowchart LR
 
 | 边界 | 负责 | 实现入口 |
 | --- | --- | --- |
-| 眼镜与手机 | 接管唤醒、收音、镜片显示、眼镜播放、设备设置和媒体导入。区分蓝牙连接、佩戴状态、输入就绪和实际音频输出设备。 | [SDK 索引](sdk/README.md)、[JarvisBridge](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) |
-| 手机与 Mac | 关联轮次、传输与补交，区分采集完成、请求送达和结果返回。手机保留设备与历史界面，不能成为第二个 Codex 入口。 | [Android 界面](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)、[jarvisd](../server/jarvis/jarvisd.py) |
-| Mac 与 Codex | 绑定主对话，传入原始语音和设备上下文，传递工具请求、询问与回应，按需提供媒体。Codex 内部的会话组织、权限判定和 Agent 调度均由 Codex 管理。 | [Codex 会话适配](../server/jarvis/codex_hub.py)、[工具注册](../server/jarvis/register_mcp.py) |
+| 眼镜与 Jarvis App | 接管唤醒、收音、镜片显示、眼镜播放、设备设置和媒体导入。区分蓝牙连接、佩戴状态、输入就绪和实际音频输出设备。 | [SDK 索引](sdk/README.md)、[JarvisBridge](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) |
+| Jarvis App 与 Jarvis Connector | 关联轮次、传输与补交，区分采集完成、请求送达和结果返回。手机保留设备与历史界面，不能成为第二个 Codex 入口。 | [Android 界面](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)、[jarvisd](../server/jarvis/jarvisd.py) |
+| Jarvis Connector 与 Codex | 绑定主对话，传入原始语音和设备上下文，传递工具请求、询问与回应，按需提供媒体。Codex 内部的会话组织、权限判定和 Agent 调度均由 Codex 管理。 | [Codex 会话适配](../server/jarvis/codex_hub.py)、[工具注册](../server/jarvis/register_mcp.py) |
 
 ## 交互如何衔接
 
 ### 从开口到继续听
 
-眼镜端产生唤醒事件。手机收到真实声音后才提示就绪，保留佩戴者开口时的输入。传输分段可以取决于设备和网络，不能据此决定用户已经说完。Mac 把语音交给 Codex，留档转写不阻塞回答。
+眼镜端产生唤醒事件。手机收到真实声音后才提示就绪，保留佩戴者开口时的输入。传输分段可以取决于设备和网络，不能据此决定用户已经说完。Jarvis Connector 把语音交给 Codex，留档转写不阻塞回答。
 
 Codex 需要知道这是一轮眼镜语音交互，包括当前设备状态、先前输出进度、插话和待答问题。它应能选择继续听、暂不回答或给出回答。Jarvis 负责采集和传回下一段输入，避免用关键词表或本地对话策略代替判断。现有接口与缺口见[桥接手册](sdk/07-jarvisd-bridge-and-mcp-api.md)。
 
@@ -101,15 +101,15 @@ Codex 需要知道这是一轮眼镜语音交互，包括当前设备状态、�
 | 09 | [主对话](../server/jarvis/codex_hub.py)接收原声，回传回答和部分工具活动。 | 用真实可读报告和不可读报告分别验证结论、依据、继续追问和无意外写入。核对[工具迁移差异](MCP.md#源码与目标的差异)，设备端无需提供电脑任务工具。 |
 | 10 | [眼镜提问](sdk/07-jarvisd-bridge-and-mcp-api.md#codex-询问与执行)可展示有序选项和说明，将原声或[全屏选择](sdk/05-display-hud-and-virtual-band.md#手动阅读)送回原轮次。部分原生请求仍被拒绝或返回空答案。 | 已用三选一测试卡在眼镜上验证滑动切换和单击确认，真实提问的回传仍待实测。原生审批未打通，需区分回复与实际执行。用模拟操作验证自由回答、同意、改口、拒绝、无答复、迟到与结果未知。 |
 | 11 | [执行中追加原声](#长任务仍在执行时)已有模拟验证。[停止呈现](../server/jarvis/jarvisd.py)保留主对话任务。 | 在原轮次结束前验证追加要求确已送达。分别验证停止播报、结束交谈、真正停止目标任务及重戴后主动查询进度。不能以眼镜静音或桥接收到文件作为成功依据。 |
-| 12 | 手机对话页只供回看，可搜索近期提问和回答，查看同步状态、复制或回听。主界面的状态卡和「我的」均可打开[连接与语音设置](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)。[设备条件](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/GlassesInteraction.kt)检查连接、摘下及镜腿合拢。[「我的」页面](../app/src/main/kotlin/com/parallelarc/jarvis/settings/SettingsScreen.kt)单独承载舞台，[渲染器](../app/src/main/kotlin/com/parallelarc/jarvis/stage/Stage.kt)随模型视图释放。 | 佩戴状态未知时仍允许已连接的眼镜。实测状态上报、设备切换以及断开后的历史和设置。核对冷启动和离开「我的」后首页的渲染负载。 |
+| 12 | 手机对话页只供回看，可搜索近期提问和回答，查看同步状态、复制或回听。主界面的状态卡和「我的」均可打开[连接与语音设置](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)。[设备条件](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/GlassesInteraction.kt)检查连接、摘下及镜腿合拢。[「我的」页面](../app/src/main/kotlin/com/parallelarc/jarvis/settings/SettingsScreen.kt)为带屏眼镜提供[独立提词器](../app/src/main/kotlin/com/parallelarc/jarvis/display/PrompterScreen.kt)入口。[应用管理](../app/src/main/kotlin/com/parallelarc/jarvis/settings/AppsScreen.kt)保留在代码中，旧导航栈恢复时跳过这个页面。[设置目录](sdk/06-settings-and-mobileconfig.md#设置入口)统一限制搜索和快捷方式。[眼镜页](../app/src/main/kotlin/com/parallelarc/jarvis/settings/GlassesPage.kt)保留设备资料、连接状态与配对操作。旧版[独立助手界面](../app/src/debug/kotlin/com/parallelarc/jarvis/metaai/MetaAiScreen.kt)仅随调试版构建。正式版「诊断与日志」保留设备排障入口。3D 舞台仅在「我的」展示，[渲染器](../app/src/main/kotlin/com/parallelarc/jarvis/stage/Stage.kt)随模型视图释放。 | 佩戴状态未知时仍允许已连接的眼镜。实测状态上报、设备切换以及断开后的历史和设置。核对冷启动和离开「我的」后首页的渲染负载。 |
 | 13 | [手机待发队列](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceOutbox.kt)保留已编码的输入。Mac 按文件去重，过期轮次补交不接管新一轮。 | [文件接收与执行](sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)之间仍有异常退出窗口。补交沿用原时间和当时页面，核对换网、音频路由丢失及重戴不续播。 |
-| 14 | [手机桥接](sdk/07-jarvisd-bridge-and-mcp-api.md#连接就绪与熄屏)在断开时通过 [Tailscale 设备路由](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/TailnetDiscovery.kt)查找在线 Mac，收到地址匹配的就绪消息后才连接和补交该机的录音。[当前 Mac 地址](sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)取自实际连接，断开即清除。手动配置独立保留。[安装脚本](../install.sh)准备环境并注册当前用户命令。[维护命令](../server/jarvis/maintenance.py)预先验证代码与依赖。[更新流程](../server/jarvis/README.md#更新与卸载)只在原进程仍在线且任务空闲时重启，核对新进程实际加载的提交，卸载时区分程序和数据。[终端界面](../server/jarvis/terminal.py)按终端能力显示交互菜单或逐行提示。[服务管理](../server/jarvis/manage.py)首次启动自动登记。[自动接管](../server/jarvis/handoff.py)在同一 Tailscale 账号的可达本人 Mac 间确认旧机已停止接收指令，随后启动端报告结果和手机地址。[主机登记](../server/jarvis/hosts.py)保留本机身份、上线期限和已有 SSH 登记。[主对话绑定](../server/jarvis/codex_hub.py)只保存在本机，[备份](../server/jarvis/migration.py)只转移语音偏好和媒体归档。 | 已在手机保留原配置的情况下验证自动连接另一台在线 Mac。仍需双机验证 Tailscale 在线接管和手机连续跟随、已有 SSH 登记、切回各自的主对话、断网交接、登录后保持下线和本机历史回听。核对统一设备查询能否区分状态未知、能力不可用和数据过期。 |
-| 15 | [全屏对话](sdk/05-display-hud-and-virtual-band.md#手动打开全屏应用)由用户打开，已实测追问、长答跟页、手动停播和快门拍照后恢复阅读。锁屏拔线时已验证双向通信。未打开时仍用提词器与免登录图片简报，简报已验证换图和返回文字。[首次配置](../app/src/main/kotlin/com/parallelarc/jarvis/setup/Onboarding.kt)跳过实体手环，保留虚拟手环调试。 | 手机与 Mac 仍可能断开。需核对全屏连续换图、返回文字、退出后问答，以及录像和高清导入期间的页面恢复。 |
+| 14 | [眼镜配对](sdk/06-settings-and-mobileconfig.md#眼镜配对与恢复)分为首次机主授权和加密备份恢复。初次授权依赖 Meta 应用配置。[手机桥接](sdk/07-jarvisd-bridge-and-mcp-api.md#连接就绪与熄屏)在断开时通过 [Tailscale 设备路由](../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/TailnetDiscovery.kt)查找在线 Mac，收到地址匹配的就绪消息后才连接和补交该机的录音。[当前 Mac 地址](sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)取自实际连接，断开即清除。手动配置独立保留。[安装脚本](../install.sh)准备环境并注册当前用户命令。[维护命令](../server/jarvis/maintenance.py)预先验证代码与依赖。[更新流程](../server/jarvis/README.md#更新与卸载)只在原进程仍在线且任务空闲时重启，核对新进程实际加载的提交，卸载时区分程序和数据。[终端界面](../server/jarvis/terminal.py)按终端能力显示交互菜单或逐行提示。[服务管理](../server/jarvis/manage.py)首次启动自动登记。[自动接管](../server/jarvis/handoff.py)在同一 Tailscale 账号的可达本人 Mac 间确认旧机已停止接收指令，随后启动端报告结果和手机地址。[主机登记](../server/jarvis/hosts.py)保留本机身份、上线期限和已有 SSH 登记。[主对话绑定](../server/jarvis/codex_hub.py)只保存在本机，[备份](../server/jarvis/migration.py)只转移语音偏好和媒体归档。 | 已在手机保留原配置的情况下验证自动连接另一台在线 Mac。仍需在具备授权配置的独立测试设备上验证首次配对及重连。另需双机验证 Tailscale 在线接管和手机连续跟随、已有 SSH 登记、切回各自的主对话、断网交接、登录后保持下线和本机历史回听。核对统一设备查询能否区分状态未知、能力不可用和数据过期。 |
+| 15 | [全屏对话](sdk/05-display-hud-and-virtual-band.md#手动打开全屏应用)由用户打开，已实测追问、长答跟页、手动停播和快门拍照后恢复阅读。锁屏拔线时已验证双向通信。未打开时仍用提词器与免登录图片简报，简报已验证换图和返回文字。[首次配置](../app/src/main/kotlin/com/parallelarc/jarvis/setup/Onboarding.kt)跳过实体手环，虚拟手环继续参与内部控制，手动调试入口只在调试版显示。 | 手机与 Mac 仍可能断开。需核对全屏连续换图、返回文字、退出后问答，以及录像和高清导入期间的页面恢复。 |
 
 ## 现有传输约束
 
 日常语音路径中，手机与 Mac 之间的上行和下行均不得传输实时 PCM。上行传信令和整段语音文件，下行传文本分句。此约束用于减少移动网络抖动对连续播放和收音的影响，不限制眼镜与手机的本地采集与播放。
 
-回答播报与设置中的试听共用手机上的[小爱语音引擎](sdk/03-voice-wake-and-audio.md#合成播放与翻页)，经蓝牙媒体输出到眼镜。小爱自行决定是否联网。合成失败时，Jarvis 不调用其他引擎，也不请求 Mac 代为合成。取得新的回答仍需连接 Codex。
+回答播报与设置中的试听使用[手机选定的音色](sdk/03-voice-wake-and-audio.md#合成播放与翻页)，经蓝牙媒体输出到眼镜。内置模型的手机端默认用 NeuTTS 的 Mei 离线合成。用户手动选择小爱时，由小爱决定是否联网。合成失败时，Jarvis 不调用其他引擎，也不请求 Mac 代为合成。取得新的回答仍需连接 Codex。
 
 输入与合成的兼容能力按方向独立判断。缺少对应能力的旧桥仍可能使用 Mac 识别或合成。网络故障不能触发切换到实时 PCM。兼容分支、已有实验模式和历史工具不构成新功能承诺。具体字段见[桥接手册](sdk/07-jarvisd-bridge-and-mcp-api.md)，运行条件见[服务手册](../server/jarvis/README.md)。

@@ -6,7 +6,11 @@
 
 > **本文维护规则（Agent）**　用户入口、运行条件或能力边界改变时，按实际使用路径核对简介和上手步骤。只介绍可用功能及限制，计划和实现细节链接到对应文档。（[项目总纲](AGENTS.md)）
 
-Jarvis 是面向 Meta Ray-Ban Display 的 Codex 眼镜客户端。离开电脑也能戴着眼镜，用中文请 Mac 上的同一个 Codex 主对话查阅项目、分析报告，听取结论，在镜片上阅读和追问。Android 手机负责连接设备，提供历史和设置。日常语音问答无需打开镜片应用。已配置全屏入口的用户可以在眼镜应用列表手动打开「Jarvis」，在同一页查看对话和图片，无需登录 Meta。
+Jarvis 让你戴着 Meta Ray-Ban Display 眼镜，用中文请 Mac 上的同一个 Codex 主对话查阅项目、分析报告，听取结论，在镜片上阅读和追问。
+
+在眼镜场景中，手机上的 **Jarvis App** 连接眼镜并提供历史和设置，Mac 上的 **Jarvis Connector** 连接 Codex 主对话。眼镜和小爱同学音箱统称为**设备**。名称和适用范围见[项目术语](docs/SPEC.md#项目术语)。
+
+日常语音问答无需打开镜片应用。已配置全屏入口的用户可以在眼镜应用列表手动打开「Jarvis」，在同一页查看对话和图片，无需登录 Meta。
 
 [产品体验规格](docs/SPEC.md)列出 15 个验收场景。[当前实现与差距](docs/ARCHITECTURE.md#当前实现与差距)逐项说明哪些已有实现，哪些仍需修正或实测。
 
@@ -25,15 +29,15 @@ Jarvis 提问时可以直接回答。开启连续追问后，带选项的问题�
 
 ## 安装与首次使用
 
-1. 在 Mac 上登录 Codex，按[一行安装](server/jarvis/README.md#新电脑一行安装)手动上线。已有代码可直接运行 `./install.sh --start`。在要使用的 Mac 上运行 `jarvis start` 即可[自动接管](server/jarvis/README.md#主机登记与手动上线)，首次也无需选择角色。同一 Tailscale 账号下其他可达的本人 Mac 会停止 Jarvis，启动端显示结果和手机连接地址。用 [`jarvis update` 升级](server/jarvis/README.md#更新与卸载)，在线时自动等空闲后重启，离线时保持离线。`jarvis uninstall` 卸载时可选择保留数据。[换机](server/jarvis/README.md#迁移到另一台-mac)时每台 Mac 使用自己的 Codex 主对话。
-2. 按 [开发指南](CONTRIBUTING.md) 构建 Android 客户端。已有设备配对时，使用原应用身份与签名覆盖安装。
-3. 手机和 Mac 登录同一私人 Tailscale 账号。打开手机 Jarvis，默认会[自动发现并跟随在线 Mac](docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)，无需填写 IP。点主界面的 Jarvis 状态卡，或进入「我的 → Jarvis 语音助手」，在「当前 Mac 地址」核对实际连接并测试延迟。「备用连接」保留手动配置，换机时无需修改。
+1. 在 Mac 上登录 Codex，用[一行命令](server/jarvis/README.md#新电脑一行安装)安装并启动 Jarvis Connector。已有代码可直接运行 `./install.sh --start`。在要使用的 Mac 上运行 `jarvis start` 即可[自动接管](server/jarvis/README.md#主机登记与手动上线)，首次也无需选择角色。同一 Tailscale 账号下其他可达的本人 Mac 会停止各自的 Jarvis Connector，启动端显示结果和手机连接地址。用 [`jarvis update` 升级](server/jarvis/README.md#更新与卸载)，在线时自动等空闲后重启，离线时保持离线。`jarvis uninstall` 卸载时可选择保留数据。[换机](server/jarvis/README.md#迁移到另一台-mac)时每台 Mac 使用自己的 Codex 主对话。
+2. 按[开发指南](CONTRIBUTING.md)构建 Jarvis App 并安装到 Android 手机上。已有设备配对时，使用原应用身份与签名覆盖安装。首次配对需要 Meta 机主授权和应用配置。已有眼镜可用[加密配对备份](docs/sdk/06-settings-and-mobileconfig.md#眼镜配对与恢复)恢复。
+3. 手机和 Mac 登录同一私人 Tailscale 账号。打开 Jarvis App，默认会[自动发现并跟随在线 Mac](docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)，无需填写 IP。点主界面的 Jarvis 状态卡，或进入「我的 → Jarvis 语音助手」，在「当前 Mac 地址」核对实际连接并测试延迟。「备用连接」保留手动配置，换机时无需修改。
 4. 戴上眼镜问一个只读问题，核对眼镜播报、镜片内容和手机历史是否对应同一轮。换网后继续询问，检查是否仍在同一主对话中。
 
 ## 开发导航
 
-[项目总纲](AGENTS.md) 说明开发和维护边界。[系统架构](docs/ARCHITECTURE.md) 解释眼镜、手机和 Mac 的分工。[MCP 工具契约](docs/MCP.md)区分目标工具和源码现状。修改具体模块时，按 [SDK 索引](docs/sdk/README.md) 查阅分册。
+[项目总纲](AGENTS.md) 说明开发和维护边界。[系统架构](docs/ARCHITECTURE.md) 解释设备、Jarvis App 和 Jarvis Connector 的分工。[MCP 工具契约](docs/MCP.md)区分目标工具和源码现状。修改具体模块时，按 [SDK 索引](docs/sdk/README.md) 查阅分册。
 
 ## 致谢与许可证
 
-底层眼镜 AirShield / DataX Android 协议栈衍生自开源项目 Visor，全仓库代码遵循 [GNU AGPL-3.0 许可证](LICENSE)。
+全仓库代码遵循 [GNU AGPL-3.0 许可证](LICENSE)。底层协议栈的来源见[开源致谢](core/NOTICE.md)。

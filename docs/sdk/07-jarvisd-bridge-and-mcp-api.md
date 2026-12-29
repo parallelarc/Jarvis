@@ -1,8 +1,8 @@
-# 07 · Mac `jarvisd` 桥接协议与 MCP 工具手册
+# 07 · Jarvis Connector `jarvisd` 桥接协议与 MCP 工具手册
 
 > **本文维护规则（Agent）**　接口或工具变化时，交叉核对调用端、接收端、注册表和契约测试，更新字段、权限、错误与兼容行为。明确区分注册配置和执行时的实际校验。（[项目总纲](../../AGENTS.md)）
 
-[Android 桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 与 [Mac 服务](../../server/jarvis/jarvisd.py) 通过 WebSocket 交换状态和事件，另有 HTTP 请求接口。配置和启动见[服务手册](../../server/jarvis/README.md)。
+[Jarvis App 桥接模块](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 与 [Jarvis Connector](../../server/jarvis/jarvisd.py) 通过 WebSocket 交换状态和事件，另有 HTTP 请求接口。配置和启动见[服务手册](../../server/jarvis/README.md)。
 
 日常语音来自眼镜，手机对话页负责查阅历史。旧客户端的文字、附图、气泡重播、投屏和主对话重绑接口已移除。旧设备控制调用的存在不代表开放独立的手机对话入口。分工见[系统架构](../ARCHITECTURE.md)。
 
@@ -21,7 +21,7 @@
 | 移动网络下的 Tailscale 地址 | `http://<Mac-Tailscale-IP>:18768` |
 | 本机工具请求 | `/internal/glasses/*` 和 `/internal/phone/*` |
 
-**自动跟随。** 手机默认在首次启动和连接断开时[发现在线 Mac](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/TailnetDiscovery.kt)。仅在当前 VPN 有 Tailscale 地址特征时读取 Android 提供的 IPv4 单机路由，排除手机自身和内部 DNS。只请求这些设备默认端口的健康接口，不展开网段。每批最多 6 台，每次请求最多 2 秒。超过 32 个候选或同时发现多台可用 Jarvis 时暂停自动选择。多机在线时在目标机再次执行 `jarvis start`。已连通时不轮询其他设备。
+**自动跟随。** 手机默认在首次启动和连接断开时[发现在线 Mac](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/TailnetDiscovery.kt)。仅在当前 VPN 有 Tailscale 地址特征时读取 Android 提供的 IPv4 单机路由，排除手机自身和内部 DNS。只请求这些设备默认端口的健康接口，不展开网段。每批最多 6 台，单次请求限时 2 秒。若上次对话主机仍在当前 VPN 的单机路由中，给该地址 5 秒以应对中继建链延迟。延长等待不增加候选，也不影响多机冲突和身份校验。超过 32 个候选或同时发现多台可用 Jarvis 时暂停自动选择。多机在线时在目标机再次执行 `jarvis start`。已连通时不轮询其他设备。
 
 发现请求和自动连接均绑定该 VPN，不跟随重定向，不带手动令牌。请求头 `X-Jarvis-Discovery: 1` 让 Mac 在健康响应中额外返回 `phoneDiscovery`，按连接来源核对当前[本人 Android 节点](../../server/jarvis/handoff.py)，在 WebSocket 握手时再次核对。仅在服务在线且身份为 `jarvisd` 时尝试连接，收到 `bridge.welcome` 并核对 `state.endpoints.tailscaleUrl` 与目标一致后才发送设备状态。旧服务缺少 `phoneDiscovery` 时沿用其 Tailscale 对端认证。Android 路由本身无法证明设备所有者，自动发现面向可信私人网络。共享网络建议关闭自动跟随、指定可信地址。
 
@@ -46,7 +46,7 @@
 | `POST /api/v1/hud/page` | 镜片多页 HUD 翻页控制（`{"action": "next"\|"prev"\|"first"\|"last"\|"goto"\|"close", "page": 0}`）。手机负责分页时，Mac 发送游标，由手机显示本地页。见[手动阅读](05-display-hud-and-virtual-band.md#手动阅读) |
 | `GET /api/v1/history` | 读取主对话历史、关联图片和已交付的视频元数据。可回听的轮次带 `audioName`，能还原原标识时带 `bridgeTurnId`。成功转写后更新问题文字。 |
 | `GET /api/v1/photos/{name}` | 读取按需传回的历史图片或已有的兼容缓存。 |
-| `GET \| POST /api/v1/voice` | 查询或设置 Mac 兼容路径的音色与合成模式。手机使用固定的小爱音色，忽略这些设置。支持 `preview: true` 试听 |
+| `GET \| POST /api/v1/voice` | 查询或设置 Mac 兼容路径的音色与合成模式。手机音色在 Jarvis App 选择，忽略这些设置。支持 `preview: true` 试听 |
 | `GET /api/v1/master-thread` | 查询主对话，不支持在手机端重新绑定。 |
 
 ---
@@ -57,9 +57,12 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ### 连接就绪与熄屏
 
-[手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)收到 `bridge.welcome` 才发布在线状态、上报设备和补交队列。单次建连含等待欢迎消息最多 9 秒。候选全部失败后退避 1 至 6 秒，默认网络、设备路由变化或眼镜唤醒可提前结束等待。补交仍按[原轮次](#34-重传与留存)处理。
+[手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)收到 `bridge.welcome` 才发布在线状态、上报设备和补交队列。单次建连含等待欢迎消息最多 9 秒。补交仍按[原轮次](#34-重传与留存)处理。
 
-默认网络变化或唤醒时，先向现有连接发送应用层 `ping`，服务返回 `pong`。交互期间长时间没有下行消息也会触发检查。有效下行即可清除未应答计数。连续两次各等 8 秒仍无应答才重连，发送队列有积压时最多等四次。计时用手机运行时间，排除深睡。底层明确报告关闭或失败时直接进入重连。
+**恢复连接。** 自动跟随开启时，默认网络或设备路由变化、眼镜唤醒、手动重试都会打断未完成的查找、握手和退避，重新核对当前网络。已连通时只向现有连接发送应用层 `ping`，服务返回 `pong`。收到有效下行就清除未应答计数。底层报告连接关闭或失败后直接重连。Jarvis App 不开关系统 VPN。
+
+- 自动发现的连接连续 5 秒没有下行消息后发心跳，连续两次各等 3 秒仍无应答才重连。手动和备用连接仅在交互期间定期检查，每隔约 12 秒检查最近 10 秒的下行，各等 8 秒。发送队列有积压时，两种连接都保留最多四次、每次 8 秒的等待。计时使用手机运行时间，排除深睡。
+- 未找到候选时，查找耗时计入 1 至 6 秒的退避。上次主机超时或无路由时，下一轮前只暂停 0.5 至 2 秒，其余情况至少暂停 1 秒。测量恢复速度要从手机到主机的路径恢复算到收到欢迎消息，单独记录此前网络不可用的时长。
 
 [前台服务](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/GlassesService.kt)仅在眼镜可用且有交互时申请[限时 CPU 唤醒锁](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/InteractionPower.kt)，不点亮屏幕。启动、收音、思考、播报每阶段上限依次为 15、150、30、150 秒。轮次或阶段变化时重新计算，倒计时刷新不续期。全屏网页仅对已启用的本机页面端口按实际入站流量续期，静默 30 秒到期。语音和网页分别结束，最后一项结束、摘下眼镜、眼镜断连或服务停止时释放。仅保持桥接或配对不占锁。
 
@@ -106,7 +109,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ### 3.3 手机负责收音和合成的轮次
 
-手机上报 `audioInput = "codex_direct"` 与 `ttsEngine = "phone_edge"` 后，手机处理眼镜录音、分段、整段编码和回答合成。`phone_edge` 是旧协议保留的手机合成标识。手机同时发送 `ttsBackend = "xiaomi"`，状态快照分别保留协议标识与手机上报的实际后端。确认实际引擎需核对[手机合成路径](03-voice-wake-and-audio.md#合成播放与翻页)。Mac 将原声交给 Codex，另行尝试留档转写。双向都没有实时音频帧。
+手机上报 `audioInput = "codex_direct"` 与 `ttsEngine = "phone_edge"` 后，手机处理眼镜录音、分段、整段编码和回答合成。`phone_edge` 是旧协议保留的手机合成标识。手机通过 `ttsBackend` 上报所选引擎，Mei 对应 `neutts`，小爱对应 `xiaomi`。切换时刷新设备状态，状态快照保留协议标识与所选后端。确认实际引擎需核对[手机合成路径](03-voice-wake-and-audio.md#合成播放与翻页)。Mac 将原声交给 Codex，另行尝试留档转写。双向都没有实时音频帧。
 
 **上行整段语音**（WebSocket 消息或 `POST /api/v1/chat/audio` 请求体）
 
@@ -208,7 +211,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ### Codex 询问与执行
 
-**等待用户回答。** 手机上报 `voiceQuestions = true`，手机负责转交眼镜原声和小爱播报，且开启连续追问时，Mac 在眼镜输入中提供 `voice_turn`。`glasses_ask` 接受问题文字、语音标识和可选的有序 `options`，由 [Mac 桥接](../../server/jarvis/jarvisd.py) 在当前回答中呈现问题，避免重复朗读。默认模式能否发出原生结构化询问取决于 Codex 配置，Jarvis 不改全局开关。
+**等待用户回答。** 手机上报 `voiceQuestions = true`，手机负责转交眼镜原声并按所选音色播报，且开启连续追问时，Mac 在眼镜输入中提供 `voice_turn`。`glasses_ask` 接受问题文字、语音标识和可选的有序 `options`，由 [Mac 桥接](../../server/jarvis/jarvisd.py) 在当前回答中呈现问题，避免重复朗读。默认模式能否发出原生结构化询问取决于 Codex 配置，Jarvis 不改全局开关。
 
 1. `POST /internal/glasses/ask` 要求 `voiceTurn` 与当前语音匹配，同一时间只等待一个问题。普通 `glasses_listen_again` 只延长续听，不等待回话结果。
 2. `turn.summary` 给出 `replyTurnId`（`qa_` 加 32 个小写十六进制字符）。只有匹配的 `tts.done` 报告完整播放，才接收携带该标识的 `mic.local_start` 和 `mic.audio`。沿用手机本地追问机制，问题播报期间不额外开麦。
