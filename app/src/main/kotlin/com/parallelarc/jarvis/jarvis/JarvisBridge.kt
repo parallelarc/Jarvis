@@ -105,6 +105,37 @@ import org.json.JSONObject
 
 enum class JarvisPhase { IDLE, STARTING, RECORDING, THINKING, SPEAKING }
 
+/** User-selectable Codex reasoning effort for the persistent Jarvis master conversation. */
+enum class CodexReasoningEffort(
+    val wire: String,
+    val label: String,
+    val detail: String,
+) {
+    LOW("low", "轻度", "响应最快，适合日常简单问答"),
+    MEDIUM("medium", "均衡", "默认推荐，兼顾响应速度与思考深度"),
+    HIGH("high", "深度", "适合复杂分析、代码排查与方案规划"),
+    XHIGH("xhigh", "极深", "最高推理强度，思考耗时会明显变长"),
+    ;
+
+    companion object {
+        val DEFAULT = MEDIUM
+
+        fun fromWire(raw: String?): CodexReasoningEffort {
+            val clean = raw?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            return entries.firstOrNull { it.wire == clean } ?: DEFAULT
+        }
+    }
+}
+
+internal fun normalizeReasoningEffort(raw: String?): String = CodexReasoningEffort.fromWire(raw).wire
+
+// Only an explicit Mac edit may replace a saved phone choice. Welcome and general snapshots can be stale.
+internal fun reasoningPreferenceUpdate(msg: JSONObject): String? {
+    if (msg.optString("type") != "state.sync" || !msg.optBoolean("reasoningChanged")) return null
+    val value = msg.optJSONObject("state")?.optString("reasoningEffort") ?: return null
+    return CodexReasoningEffort.entries.firstOrNull { it.wire == value }?.wire
+}
+
 data class JarvisChatImage(
     val filename: String,
     val exists: Boolean = true,
@@ -128,16 +159,18 @@ data class JarvisConfig(
     val serverUrl: String = "",
     val autoDiscover: Boolean = true,
     val token: String = "",
+    val reasoningEffort: String = CodexReasoningEffort.DEFAULT.wire,
     val hudEnabled: Boolean = true,
     val handsFreeWake: Boolean = true,
     val disableNativeHeyMeta: Boolean = true,
     val fullDuplexBargeIn: Boolean = false,
     val continuousFollowUp: Boolean = true,
 ) {
-    /** Fixed optimal interaction defaults; only the optional fallback Mac address and token stay user-editable. */
+    /** Fixed optimal interaction defaults; fallback Mac address/token and Codex reasoning effort stay user-editable. */
     internal fun enforced(): JarvisConfig = copy(
         enabled = true,
         autoDiscover = true,
+        reasoningEffort = normalizeReasoningEffort(reasoningEffort),
         hudEnabled = true,
         handsFreeWake = true,
         disableNativeHeyMeta = true,
@@ -167,6 +200,7 @@ data class JarvisState(
     val lastAnswerSummary: String = "",
     val lastError: String = "",
     val masterThreadName: String = "Jarvis · 眼镜主控",
+    val reasoningEffort: String = CodexReasoningEffort.DEFAULT.wire,
     val macLanUrl: String = "",
     val macTailscaleUrl: String = "",
     val customWakePhrase: String = "",
@@ -306,7 +340,7 @@ class JarvisBridge @Inject constructor(
     private val _config = MutableStateFlow(loadConfig())
     val config: StateFlow<JarvisConfig> = _config.asStateFlow()
 
-    private val _state = MutableStateFlow(JarvisState())
+    private val _state = MutableStateFlow(JarvisState(reasoningEffort = _config.value.reasoningEffort))
     val state: StateFlow<JarvisState> = _state.asStateFlow()
 
     private val presentation = GlassesPresentation()
@@ -471,14 +505,17 @@ class JarvisBridge @Inject constructor(
         }
         val savedUrl = prefs.getString("server_url", null)
         val savedTok = prefs.getString("token", null)
+        val savedEffort = prefs.getString("reasoning_effort", null)
         val cfg = JarvisConfig(
             serverUrl = (savedUrl ?: seedUrl).trim(),
             token = (savedTok ?: seedTok).trim(),
+            reasoningEffort = normalizeReasoningEffort(savedEffort),
         ).enforced()
         // Normalize any legacy preferences from earlier builds that allowed toggling these defaults.
         if (
             !prefs.getBoolean("enabled", true) ||
             !prefs.getBoolean("auto_discover", true) ||
+            savedEffort != cfg.reasoningEffort ||
             !prefs.getBoolean("hud_enabled", true) ||
             !prefs.getBoolean("hands_free_wake", true) ||
             !prefs.getBoolean("disable_native_hey_meta", true) ||
@@ -488,6 +525,7 @@ class JarvisBridge @Inject constructor(
             prefs.edit()
                 .putBoolean("enabled", cfg.enabled)
                 .putBoolean("auto_discover", cfg.autoDiscover)
+                .putString("reasoning_effort", cfg.reasoningEffort)
                 .putBoolean("hud_enabled", cfg.hudEnabled)
                 .putBoolean("hands_free_wake", cfg.handsFreeWake)
                 .putBoolean("disable_native_hey_meta", cfg.disableNativeHeyMeta)
@@ -866,6 +904,7 @@ class JarvisBridge @Inject constructor(
             .putBoolean("auto_discover", next.autoDiscover)
             .putString("server_url", next.serverUrl.trim())
             .putString("token", next.token.trim())
+            .putString("reasoning_effort", next.reasoningEffort)
             .putBoolean("hud_enabled", next.hudEnabled)
             .putBoolean("hands_free_wake", next.handsFreeWake)
             .putBoolean("disable_native_hey_meta", next.disableNativeHeyMeta)
@@ -874,11 +913,15 @@ class JarvisBridge @Inject constructor(
             .apply()
         val prevDisableMeta = _config.value.disableNativeHeyMeta
         val prevFollowUp = _config.value.continuousFollowUp
+        val prevEffort = _config.value.reasoningEffort
         val reconnectNeeded = _config.value.requiresReconnect(next, connectedRoute?.discovered == true)
         if (reconnectNeeded || next.serverUrl != _config.value.serverUrl || next.token != _config.value.token) {
             prefs.edit().remove("last_lan_url").remove("last_tailscale_url").apply()
         }
         _config.value = next
+        if (next.reasoningEffort != prevEffort) {
+            _state.update { it.copy(reasoningEffort = next.reasoningEffort) }
+        }
         if (!next.fullDuplexBargeIn && bargePromotedTurnId.isEmpty()) stopBargeInMonitor()
         if (!next.continuousFollowUp) cancelScheduledFollowUp()
         if (next.enabled) {
@@ -893,9 +936,19 @@ class JarvisBridge @Inject constructor(
             stopLocalSpeaker()
             _state.update { it.withRoute(null).copy(phase = JarvisPhase.IDLE, turnId = "") }
             restartConnection()
-        } else if (next.continuousFollowUp != prevFollowUp) {
-            pushDeviceState()
+        } else {
+            if (next.reasoningEffort != prevEffort) {
+                socket?.send(JSONObject().put("type", "reasoning.set").put("effort", next.reasoningEffort).toString())
+            }
+            if (next.continuousFollowUp != prevFollowUp) {
+                pushDeviceState()
+            }
         }
+    }
+
+    /** Updates the Codex reasoning effort used for the persistent Jarvis master thread and syncs it to the connected Mac. */
+    fun setReasoningEffort(effort: CodexReasoningEffort) {
+        updateConfig { it.copy(reasoningEffort = effort.wire) }
     }
 
     private fun recordWakeSessionOpenState(sessionId: String, open: Boolean) {
@@ -1328,7 +1381,7 @@ class JarvisBridge @Inject constructor(
                             _state.update { it.withRoute(route).copy(discoveryHint = "", lastError = "") }
                         }
                         eventLog.add("Bridge: ready via $path")
-                        pushDeviceState(webSocket)
+                        pushDeviceState(webSocket, initial = true)
                         flushOutbox(webSocket)
                         refreshHistory()
                     }
@@ -1440,7 +1493,7 @@ class JarvisBridge @Inject constructor(
         }
     }
 
-    private fun pushDeviceState(targetWs: WebSocket? = socket) {
+    private fun pushDeviceState(targetWs: WebSocket? = socket, initial: Boolean = false) {
         val ws = targetWs ?: return
         val s = connection.state.value
         val payload = JSONObject()
@@ -1468,6 +1521,8 @@ class JarvisBridge @Inject constructor(
             .put("fullDuplexBargeIn", _config.value.fullDuplexBargeIn)
             .put("audioInput", "codex_direct")
             .put("continuousFollowUp", _config.value.continuousFollowUp)
+        // Reapply the phone's offline selection once, never on routine battery or connection updates.
+        if (initial) payload.put("reasoningEffort", _config.value.reasoningEffort)
         ws.send(payload.toString())
     }
 
@@ -1495,6 +1550,10 @@ class JarvisBridge @Inject constructor(
             }
             "bridge.welcome", "state.sync" -> {
                 val remote = msg.optJSONObject("state") ?: return
+                reasoningPreferenceUpdate(msg)?.let { effort ->
+                    prefs.edit().putString("reasoning_effort", effort).apply()
+                    _config.update { it.copy(reasoningEffort = effort) }
+                }
                 applyRemoteState(remote)
                 // jarvisd opening the Codex turn for an uploaded utterance acknowledges that the upload arrived.
                 val remotePhase = remote.optString("phase")
@@ -1871,6 +1930,8 @@ class JarvisBridge @Inject constructor(
         val remoteTurnId = remote.optString("turnId")
         if (remoteTurnId.isNotBlank() && !presentation.allows(remoteTurnId)) return
         val masterName = remote.optJSONObject("masterThread")?.optString("name").orEmpty()
+        val remoteEffort = remote.optString("reasoningEffort").takeIf { it.isNotBlank() }
+            ?: remote.optJSONObject("masterThread")?.optString("reasoningEffort")?.takeIf { it.isNotBlank() }
         val endpoints = remote.optJSONObject("endpoints")
         val lanUrl = endpoints?.optString("lanUrl").orEmpty()
         val tsUrl = endpoints?.optString("tailscaleUrl").takeIf { !it.isNullOrBlank() && it != "null" }.orEmpty()
@@ -1917,6 +1978,7 @@ class JarvisBridge @Inject constructor(
                 // A successful Mac turn does not clear a local synthesis or playback error.
                 lastError = err.ifBlank { cur.playbackError.orEmpty() },
                 masterThreadName = masterName.ifBlank { cur.masterThreadName },
+                reasoningEffort = remoteEffort?.let(::normalizeReasoningEffort) ?: cur.reasoningEffort,
                 macLanUrl = lanUrl.ifBlank { cur.macLanUrl },
                 macTailscaleUrl = tsUrl.ifBlank { cur.macTailscaleUrl },
                 hudActive = hudObj?.optBoolean("active", cur.hudActive) ?: cur.hudActive,

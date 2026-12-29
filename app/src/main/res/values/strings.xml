@@ -507,6 +507,8 @@
 
     <string name="topic_meta_ai">Mac connection</string>
     <string name="mac_connection_title">Mac connection</string>
+    <string name="reasoning_effort_title">Reasoning effort</string>
+    <string name="reasoning_effort_sub">Controls Codex thinking depth for Jarvis replies; takes effect on the next question</string>
     <string name="wake_word_row_title">Wake word</string>
     <string name="wake_word_unset">Not set</string>
     <string name="topic_language">Language and voice</string>

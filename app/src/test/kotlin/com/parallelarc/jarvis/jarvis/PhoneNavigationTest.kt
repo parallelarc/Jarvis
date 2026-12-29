@@ -105,12 +105,13 @@ class PhoneNavigationTest {
         }
     }
 
-    @Test fun optimalJarvisDefaultsCannotBeTurnedOffWhileBackupAddressStaysEditable() {
+    @Test fun optimalJarvisDefaultsCannotBeTurnedOffWhileBackupAddressAndReasoningStayEditable() {
         val mutated = JarvisConfig(
             enabled = false,
             serverUrl = "http://192.168.1.8:18768",
             autoDiscover = false,
             token = "backup-token-1234",
+            reasoningEffort = "HIGH",
             hudEnabled = false,
             handsFreeWake = false,
             disableNativeHeyMeta = false,
@@ -126,6 +127,35 @@ class PhoneNavigationTest {
         assertTrue(mutated.continuousFollowUp)
         assertEquals("http://192.168.1.8:18768", mutated.serverUrl)
         assertEquals("backup-token-1234", mutated.token)
+        assertEquals("high", mutated.reasoningEffort)
+    }
+
+    @Test fun codexReasoningEffortNormalizesAndChangesWithoutReconnecting() {
+        assertEquals(CodexReasoningEffort.LOW, CodexReasoningEffort.fromWire("low"))
+        assertEquals(CodexReasoningEffort.MEDIUM, CodexReasoningEffort.fromWire("medium"))
+        assertEquals(CodexReasoningEffort.HIGH, CodexReasoningEffort.fromWire("HIGH"))
+        assertEquals(CodexReasoningEffort.XHIGH, CodexReasoningEffort.fromWire(" xhigh "))
+        assertEquals(CodexReasoningEffort.MEDIUM, CodexReasoningEffort.fromWire("unknown"))
+        assertEquals(CodexReasoningEffort.MEDIUM, CodexReasoningEffort.fromWire(null))
+
+        val base = JarvisConfig(reasoningEffort = "medium").enforced()
+        val updated = base.copy(reasoningEffort = "xhigh").enforced()
+        assertEquals("xhigh", updated.reasoningEffort)
+        assertFalse(base.requiresReconnect(updated, autoConnected = true))
+        assertFalse(base.requiresReconnect(updated, autoConnected = false))
+        assertEquals("medium", base.copy(reasoningEffort = "invalid").enforced().reasoningEffort)
+    }
+
+    @Test fun onlyExplicitMacChangesCanReplaceTheOfflinePhoneChoice() {
+        val state = org.json.JSONObject().put("reasoningEffort", "high")
+        val msg = org.json.JSONObject().put("type", "bridge.welcome").put("state", state)
+        assertEquals(null, reasoningPreferenceUpdate(msg))
+        msg.put("type", "state.sync")
+        assertEquals(null, reasoningPreferenceUpdate(msg))
+        msg.put("reasoningChanged", true)
+        assertEquals("high", reasoningPreferenceUpdate(msg))
+        state.put("reasoningEffort", "unsupported")
+        assertEquals(null, reasoningPreferenceUpdate(msg))
     }
 
     @Test fun permissionChecklistExcludesNotificationListenerByDefault() {
