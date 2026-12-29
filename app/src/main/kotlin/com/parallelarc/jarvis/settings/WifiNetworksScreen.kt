@@ -139,7 +139,7 @@ fun WifiNetworksScreen(model: WifiNetworksModel = hiltViewModel()) {
             var password by remember { mutableStateOf("") }
             var open by remember { mutableStateOf(false) }
             var failed by remember { mutableStateOf<WifiResult?>(null) }
-            JarvisSheet({ adding = false }) {
+            JarvisSheet({ adding = false }, dismissible = !busy) {
                 SheetTitle(stringResource(R.string.wifi_add))
                 SheetField(name, { name = it; failed = null }, hint = stringResource(R.string.wifi_network_name), focus = nameFirst)
                 Box(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 10.dp)) {

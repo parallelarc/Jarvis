@@ -1,9 +1,11 @@
 package com.parallelarc.jarvis.gallery
 
 import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -11,9 +13,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -57,9 +57,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -67,6 +68,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -88,6 +90,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -119,11 +122,17 @@ import com.parallelarc.jarvis.ui.rememberHaptics
 import com.parallelarc.jarvis.ui.rememberTrailingFold
 import java.io.File
 import kotlin.math.max
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The stage over a day-by-day sheet of what is on the phone and the glasses. */
 @Composable
-fun GalleryScreen(model: GalleryModel = hiltViewModel()) {
+fun GalleryScreen(
+    requestedMedia: String? = null,
+    onHandled: () -> Unit = {},
+    model: GalleryModel = hiltViewModel(),
+) {
     val context = LocalContext.current
     val colors = Jarvis.colors
     val haptics = rememberHaptics()
@@ -145,9 +154,11 @@ fun GalleryScreen(model: GalleryModel = hiltViewModel()) {
     var stagedKey by rememberSaveable { mutableStateOf<String?>(null) }
     val staged = shown.firstOrNull { it.key == stagedKey } ?: shown.firstOrNull()
     var selection by remember { mutableStateOf(emptySet<String>()) }
-    var choosing by rememberSaveable { mutableStateOf(false) }
-    val selecting = choosing || selection.isNotEmpty()
+    var choosing by remember { mutableStateOf(false) }
+    val chosen = remember(shown, selection) { shown.filter { it.key in selection } }
+    val selecting = choosing || chosen.isNotEmpty()
     var openKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var viewerSession by rememberSaveable { mutableIntStateOf(0) }
     var editKey by rememberSaveable { mutableStateOf<String?>(null) }
     val deleted by model.undoable.collectAsStateWithLifecycle()
     val bounds = remember { HashMap<String, Rect>() }
@@ -157,7 +168,35 @@ fun GalleryScreen(model: GalleryModel = hiltViewModel()) {
         choosing = false
     }
 
+    LaunchedEffect(chosen, selection) {
+        if (chosen.size != selection.size) {
+            selection = chosen.mapTo(mutableSetOf()) { it.key }
+            if (selection.isEmpty()) choosing = false
+        }
+    }
     BackHandler(enabled = selecting && openKey == null) { endSelection() }
+
+    // Resolve external hints against our own index only. A notification may beat MediaStore.
+    LaunchedEffect(requestedMedia, editKey) {
+        val target = requestedMedia ?: return@LaunchedEffect
+        if (editKey != null) return@LaunchedEffect
+        fun find(list: List<GalleryItem>?) = list?.firstOrNull { it.phone?.uri?.toString() == target }
+        val item = find(listed) ?: run {
+            model.library.reload()
+            withTimeoutOrNull(3_000) { snapshotFlow { find(listed) }.first { it != null } }
+        }
+        if (item != null) {
+            endSelection()
+            favoritesOnly = false
+            // The viewer may have paged away from the same initial item.
+            viewerSession++
+            stagedKey = item.key
+            openKey = item.key
+        } else {
+            Toast.makeText(context, R.string.gallery_unavailable, Toast.LENGTH_SHORT).show()
+        }
+        onHandled()
+    }
 
     // Places: asked for once, from the sheet, until given or put off.
     val prefs = remember { context.getSharedPreferences("gallery", Context.MODE_PRIVATE) }
@@ -193,15 +232,11 @@ fun GalleryScreen(model: GalleryModel = hiltViewModel()) {
         }
     }
 
-    fun tap(item: GalleryItem, stageOpen: Boolean) {
-        when {
-            selecting -> selection = if (item.key in selection) selection - item.key else selection + item.key
-            item.onGlassesOnly && ready -> importOne(item)
-            stageOpen && staged?.key != item.key -> {
-                haptics.tick(0.4f)
-                stagedKey = item.key
-            }
-            else -> openKey = item.key
+    fun tap(item: GalleryItem) {
+        if (selecting) {
+            selection = if (item.key in selection) selection - item.key else selection + item.key
+        } else {
+            openKey = item.key
         }
     }
 
@@ -226,10 +261,11 @@ fun GalleryScreen(model: GalleryModel = hiltViewModel()) {
         val edge = { max(sheetTop.value, fullPx - fold * (fullPx - stripPx)).coerceIn(stripPx, fullPx) }
         val screenLong = with(density) { maxOf(maxWidth, maxHeight).roundToPx() }
 
+        val gridAccessibility = if (openKey == null) Modifier else Modifier.clearAndSetSemantics { }
         LazyVerticalGrid(
             columns = GridCells.Fixed(COLUMNS),
             state = grid,
-            modifier = Modifier
+            modifier = gridAccessibility
                 .fillMaxSize()
                 .graphicsLayer {
                     clip = true
@@ -292,7 +328,7 @@ fun GalleryScreen(model: GalleryModel = hiltViewModel()) {
                         arriving = item.capture?.handle in inFlight,
                         progress = progress[item.capture?.handle],
                         staged = stageOpen && item.key == staged?.key,
-                        onTap = { tap(item, stageOpen) },
+                        onTap = { tap(item) },
                         onBounds = { bounds[item.key] = it },
                         onGone = { bounds.remove(item.key) },
                     )
@@ -302,7 +338,7 @@ fun GalleryScreen(model: GalleryModel = hiltViewModel()) {
 
         // The stage, over the sheet: the picked moment and its light, folding away as the sheet rides up.
         Box(
-            Modifier
+            gridAccessibility
                 .fillMaxWidth()
                 .layout { measurable, constraints ->
                     val h = edge().toInt()
@@ -321,13 +357,13 @@ fun GalleryScreen(model: GalleryModel = hiltViewModel()) {
                 favoritesOnly = favoritesOnly,
                 loaded = loaded,
                 selecting = selecting,
-                onOpen = { staged?.let { if (selecting) tap(it, false) else openKey = it.key } },
+                onOpen = { staged?.let(::tap) },
                 onImport = { staged?.let { importOne(it) } },
                 onBounds = { bounds[STAGE_KEY] = it },
             )
             TopBar(
                 selecting = selecting,
-                count = selection.size,
+                count = chosen.size,
                 favoritesOnly = favoritesOnly,
                 showFavorites = favoritesOnly || anyFavorite,
                 canSelect = shown.isNotEmpty(),
@@ -343,22 +379,27 @@ fun GalleryScreen(model: GalleryModel = hiltViewModel()) {
             )
         }
 
-        val chosen = shown.filter { it.key in selection }
-        // What the bar last showed, kept while it fades out.
-        val lastChosen = remember { mutableStateOf(emptyList<GalleryItem>()) }
-        SideEffect { if (chosen.isNotEmpty()) lastChosen.value = chosen }
         AnimatedVisibility(
-            visible = selection.isNotEmpty() && openKey == null,
+            visible = chosen.isNotEmpty() && openKey == null,
             modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 20.dp),
             enter = fadeIn(tween(180)) + slideInVertically(spring(dampingRatio = 0.8f, stiffness = 500f)) { it / 2 },
-            exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 },
+            exit = ExitTransition.None,
         ) {
+            if (chosen.isEmpty()) return@AnimatedVisibility
             SelectionBar(
-                chosen.ifEmpty { lastChosen.value },
+                chosen,
                 canImport = ready,
                 onImport = {
-                    gate { model.import(chosen) }
-                    endSelection()
+                    gate {
+                        val pending = model.items.value.orEmpty().filter {
+                            it.key in selection && it.onGlassesOnly && it.capture != null &&
+                                it.key !in model.inFlight.value && (!favoritesOnly || it.favorite)
+                        }
+                        if (model.ready.value && pending.isNotEmpty()) {
+                            model.import(pending)
+                            endSelection()
+                        }
+                    }
                 },
                 onShare = { model.shareIntent(chosen)?.let(context::startActivity) },
                 onFavorite = { on -> haptics.toggle(); model.favorite(chosen, on) },
@@ -367,37 +408,40 @@ fun GalleryScreen(model: GalleryModel = hiltViewModel()) {
         }
 
         // Frozen while open: a favourite turned off in the favourites view stays where it is.
-        val viewerKeys = remember(openKey != null) { shown.map { it.key } }
+        val viewerKeys = remember(openKey, loaded, viewerSession) { shown.map { it.key } }
         val viewerItems = remember(viewerKeys, items) {
             val byKey = items.associateBy { it.key }
             viewerKeys.mapNotNull(byKey::get)
         }
-        openKey?.let { key ->
-            Viewer(
-                items = viewerItems,
-                startKey = key,
-                previews = previews,
-                progress = { progress[it.capture?.handle] },
-                arriving = { it.capture?.handle in inFlight },
-                canImport = ready,
-                origin = { k -> if (k == STAGE_KEY) bounds[STAGE_KEY] else if (k == staged?.key && fold < 0.2f) bounds[STAGE_KEY] else bounds[k] },
-                // From the phone's own index: the glasses need not be near for the details.
-                originals = { (it.kept?.handle ?: it.capture?.handle)?.let(model.media.index::originals) },
-                onPage = { item ->
-                    stagedKey = item.key
-                    // Bring the tile into view under the viewer, so closing has somewhere to land.
-                    if (bounds[item.key] == null && !(item.key == staged?.key && fold < 0.2f)) gridIndex[item.key]?.let { grid.requestScrollToItem(it) }
-                },
-                onClose = { openKey = null },
-                onFavorite = { haptics.toggle(); model.favorite(listOf(it), !it.favorite) },
-                onShare = { model.shareIntent(listOf(it))?.let(context::startActivity) },
-                onDelete = { delete(listOf(it)) },
-                onImport = { importOne(it) },
-                onEdit = { editKey = it.key },
-            )
+        if (loaded) openKey?.let { start ->
+            key(start, viewerSession) {
+                Viewer(
+                    items = viewerItems,
+                    startKey = start,
+                    editing = editKey != null,
+                    previews = previews,
+                    progress = { progress[it.capture?.handle] },
+                    arriving = { it.capture?.handle in inFlight },
+                    canImport = ready,
+                    origin = { k -> if (k == STAGE_KEY) bounds[STAGE_KEY] else if (k == staged?.key && fold < 0.2f) bounds[STAGE_KEY] else bounds[k] },
+                    // From the phone's own index: the glasses need not be near for the details.
+                    originals = { (it.kept?.handle ?: it.capture?.handle)?.let(model.media.index::originals) },
+                    onPage = { item ->
+                        stagedKey = item.key
+                        // Bring the tile into view under the viewer, so closing has somewhere to land.
+                        if (bounds[item.key] == null && !(item.key == staged?.key && fold < 0.2f)) gridIndex[item.key]?.let { grid.requestScrollToItem(it) }
+                    },
+                    onClose = { openKey = null },
+                    onFavorite = { haptics.toggle(); model.favorite(listOf(it), !it.favorite) },
+                    onShare = { model.shareIntent(listOf(it))?.let(context::startActivity) },
+                    onDelete = { delete(listOf(it)) },
+                    onImport = { importOne(it) },
+                    onEdit = { editKey = it.key },
+                )
+            }
         }
 
-        editKey?.let { key ->
+        if (loaded) editKey?.let { key ->
             val item = items.firstOrNull { it.key == key }
             val kept = item?.kept
             if (item == null || kept == null) {
@@ -418,7 +462,7 @@ fun GalleryScreen(model: GalleryModel = hiltViewModel()) {
             )
         }
 
-        UndoPill(
+        if (editKey == null) UndoPill(
             if (deleted > 0) pluralStringResource(R.plurals.gallery_deleted, deleted, deleted) else null,
             { haptics.toggle(); model.undoDelete() },
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(
@@ -564,11 +608,9 @@ private fun Stage(
                     .clip(RoundedCornerShape(PHOTO_RADIUS))
                     .background(colors.raised)
                     .semantics { described?.let { contentDescription = it } }
-                    .clickable(onClick = if (item.onGlassesOnly && !selecting && canImport) onImport else onOpen),
+                    .clickable(onClick = onOpen),
             ) {
-                Crossfade(item.key to picture, label = "stage") { (_, image) ->
-                    image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-                }
+                picture?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                 if (item.onGlassesOnly) {
                     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = GLASSES_VEIL)))
                     Box(Modifier.align(Alignment.Center)) {

@@ -2,7 +2,6 @@ package com.parallelarc.jarvis.settings
 
 import android.Manifest
 import android.os.Build
-import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.padding
@@ -30,17 +29,13 @@ class AssistantViewModel @Inject constructor(val jarvis: JarvisBridge) : ViewMod
 @Composable
 fun AssistantSettingsScreen(model: AssistantViewModel = hiltViewModel()) {
     val context = LocalContext.current
-    val activity = LocalActivity.current
+    val offerSettings = rememberPermissionSettings()
     var hearing by rememberOnResume { Need.MIC.granted(context) }
-    val askHearing = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        hearing = granted
-        if (!granted && activity?.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) == false) openAppPage(context)
-    }
-    // Android 17 blocks home-network addresses without the local network permission (#184).
     var lanAllowed by rememberOnResume { localNetworkAllowed(context) }
-    val askLan = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        lanAllowed = granted
-        if (!granted && Build.VERSION.SDK_INT >= 37 && activity?.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_LOCAL_NETWORK) == false) openAppPage(context)
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        hearing = Need.MIC.granted(context)
+        lanAllowed = localNetworkAllowed(context)
+        offerSettings(result)
     }
     val config by model.jarvis.config.collectAsStateWithLifecycle()
     val needsLan = !lanAllowed && isLocalAddress(config.serverUrl)
@@ -51,12 +46,12 @@ fun AssistantSettingsScreen(model: AssistantViewModel = hiltViewModel()) {
                 Rows(
                     if (!hearing) row {
                         RowFrame(stringResource(R.string.access_mic), onClick = null) {
-                            ActionPill(stringResource(R.string.allow), { askHearing.launch(Manifest.permission.RECORD_AUDIO) }, modifier = Modifier.padding(start = 12.dp))
+                            ActionPill(stringResource(R.string.allow), { ask.launch(Need.MIC.ask(context)) }, modifier = Modifier.padding(start = 12.dp))
                         }
                     } else null,
                     if (needsLan) row {
                         RowFrame(stringResource(R.string.mcp_local_network), onClick = null) {
-                            ActionPill(stringResource(R.string.allow), { if (Build.VERSION.SDK_INT >= 37) askLan.launch(Manifest.permission.ACCESS_LOCAL_NETWORK) }, modifier = Modifier.padding(start = 12.dp))
+                            ActionPill(stringResource(R.string.allow), { if (Build.VERSION.SDK_INT >= 37) ask.launch(arrayOf(Manifest.permission.ACCESS_LOCAL_NETWORK)) }, modifier = Modifier.padding(start = 12.dp))
                         }
                     } else null,
                 )

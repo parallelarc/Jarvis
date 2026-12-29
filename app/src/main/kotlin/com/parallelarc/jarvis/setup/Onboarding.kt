@@ -1,13 +1,11 @@
 package com.parallelarc.jarvis.setup
 
-import android.Manifest
 import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -89,7 +87,7 @@ import com.parallelarc.jarvis.settings.phoneNeeds
 import com.parallelarc.jarvis.settings.ProgressBar
 import com.parallelarc.jarvis.settings.Spinner
 import com.parallelarc.jarvis.settings.WidePill
-import com.parallelarc.jarvis.settings.openAppPage
+import com.parallelarc.jarvis.settings.rememberPermissionSettings
 import com.parallelarc.jarvis.settings.openListenerPage
 import com.parallelarc.jarvis.stage.LocalStage
 import com.parallelarc.jarvis.stage.SETTLE_EASE
@@ -541,7 +539,7 @@ private fun ProtectedPage(onRestore: () -> Unit, modifier: Modifier) {
 @Composable
 private fun AccessPage(model: OnboardingViewModel, tick: Int, onAnswered: () -> Unit, modifier: Modifier) {
     val context = LocalContext.current
-    val activity = LocalActivity.current
+    val offerSettings = rememberPermissionSettings()
     val given = remember(tick) { model.needs.filter { it.granted(context) }.toSet() }
     // Nearby devices stays first until it is given.
     val next = model.needs.firstOrNull {
@@ -550,13 +548,14 @@ private fun AccessPage(model: OnboardingViewModel, tick: Int, onAnswered: () -> 
     var asking by remember { mutableStateOf<Need?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         val need = asking
-        // Refused for good, Android asks no more: Jarvis's own page is the way left.
-        val refused = need == Need.NEARBY && Need.NEARBY.ask(context).none { result[it] == true }
-        if (refused && activity?.shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_SCAN) == false) openAppPage(context)
+        asking = null
+        if (need != null && result.isNotEmpty()) {
+            model.asked += need
+            if (need == Need.NEARBY && !need.granted(context)) offerSettings(result)
+        }
         onAnswered()
     }
     fun ask(need: Need) {
-        model.asked += need
         asking = need
         val wanted = need.ask(context) + if (need == Need.NEARBY) Need.WIFI.ask(context) else emptyArray()
         if (wanted.isEmpty()) openListenerPage(context) else launcher.launch(wanted)

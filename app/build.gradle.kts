@@ -61,6 +61,7 @@ val neuBundle = rootProject.file(".gradle/neutts")
 val hasNeuTts = neuBundle.isDirectory
 
 android {
+    testOptions.unitTests.isIncludeAndroidResources = true
     namespace = "com.parallelarc.jarvis"
 
     defaultConfig {
@@ -191,4 +192,5 @@ dependencies {
     ksp(libs.hilt.compiler)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
+    testImplementation("org.robolectric:robolectric:4.16.1")
 }

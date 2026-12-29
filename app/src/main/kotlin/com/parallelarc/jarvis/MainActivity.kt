@@ -40,13 +40,13 @@ class MainActivity : ComponentActivity() {
     private val association = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { }
 
     /** Places to open, from a notification: each is taken once. */
-    private val opens = Channel<String>(Channel.CONFLATED)
+    private val opens = Channel<OpenRequest>(Channel.CONFLATED)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val open = if (savedInstanceState == null) intent?.getStringExtra(EXTRA_OPEN) else null
-        open?.let(::take)
+        if (open != null) take(open, intent)
         // The mark opens the app where the system splash leaves it, unless the launch goes straight somewhere else.
         val mark = savedInstanceState == null && open == null
         setContent {
@@ -71,16 +71,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.getStringExtra(EXTRA_OPEN)?.let(::take)
+        intent.getStringExtra(EXTRA_OPEN)?.let { take(it, intent) }
     }
 
     // The update notification comes here, not to the browser: a PendingIntent stays explicit.
-    private fun take(open: String) {
-        if (open == OPEN_UPDATE) updates.newer.value?.let { openLink(this, it.url) } else opens.trySend(open)
+    private fun take(open: String, intent: Intent) {
+        if (open == OPEN_UPDATE) updates.newer.value?.let { openLink(this, it.url) }
+        else opens.trySend(OpenRequest(open, intent.getStringExtra(EXTRA_MEDIA)))
     }
 
     companion object {
         const val OPEN_UPDATE = "update"
+        const val EXTRA_MEDIA = "media"
         const val EXTRA_OPEN = "open"
         const val OPEN_GALLERY = "gallery"
         const val OPEN_LIVE = "live"
@@ -89,3 +91,5 @@ class MainActivity : ComponentActivity() {
         const val OPEN_ACCOUNTS = "accounts"
     }
 }
+
+internal data class OpenRequest(val place: String, val media: String? = null)

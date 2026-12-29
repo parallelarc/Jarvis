@@ -61,12 +61,14 @@ import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -110,6 +112,7 @@ fun Viewer(
     onDelete: (GalleryItem) -> Unit,
     onImport: (GalleryItem) -> Unit,
     onEdit: (GalleryItem) -> Unit,
+    editing: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
@@ -150,11 +153,12 @@ fun Viewer(
             onClose()
         }
     }
-    BackHandler {
+    BackHandler(enabled = !editing) {
         if (reveal.value > 0.5f) scope.launch { reveal.animateTo(0f, SETTLE) } else close()
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val layer = if (editing) Modifier.clearAndSetSemantics { } else Modifier
+    BoxWithConstraints(layer.fillMaxSize()) {
         val screen = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
         val drag = if (closing) leftAt * opening.value else dismiss.value
         val dragFraction = (drag / (screen.height * 0.45f)).coerceIn(0f, 1f)
@@ -194,7 +198,9 @@ fun Viewer(
                 .pointerInput(zoomed, screen) {
                     if (zoomed) return@pointerInput
                     // Down pulls the moment away; up lifts it over its details.
+                    var initialDetails = false
                     detectVerticalDragGestures(
+                        onDragStart = { initialDetails = reveal.targetValue >= 0.5f },
                         onVerticalDrag = { change, dy ->
                             change.consume()
                             // At once, in order: a step that ran late would cancel the settle that follows the finger.
@@ -218,7 +224,7 @@ fun Viewer(
                         onDragCancel = {
                             scope.launch {
                                 launch { dismiss.animateTo(0f, SETTLE) }
-                                reveal.animateTo(if (reveal.value > 0.3f) 1f else 0f, SETTLE)
+                                reveal.animateTo(if (initialDetails) 1f else 0f, SETTLE)
                             }
                         },
                     )
@@ -231,7 +237,7 @@ fun Viewer(
                 previews = previews,
                 screen = screen,
                 clear = clear,
-                active = index == pager.settledPage && opening.value > 0.99f,
+                active = !editing && index == pager.settledPage && opening.value > 0.99f,
                 hero = if (isCurrent) Hero(opening.value, from, drag, dragFraction, reveal.value, room, if (from != null && from == origin(STAGE_KEY)) PHOTO_RADIUS else 0.dp) else null,
                 arriving = arriving(item),
                 canImport = canImport,
@@ -245,13 +251,23 @@ fun Viewer(
 
         val chromeAlpha by animateFloatAsState(if (chrome) 1f else 0f, tween(180), label = "chrome")
         val shown = chromeAlpha * opening.value * (1f - dragFraction * 2f).coerceIn(0f, 1f)
-        if (current != null && shown > 0f) {
-            // Gone once it has faded, so a tap at the top lowers the details.
-            if (reveal.value < 0.5f) TopChrome(current, Modifier.align(Alignment.TopCenter).graphicsLayer { alpha = shown * (1f - reveal.value * 2f).coerceIn(0f, 1f) }) { close() }
+        if (!editing && current != null && shown > 0f && reveal.value < 1f) {
+            // Let the controls fade with the image, but only act on a settled, visible page.
+            val controls = if (chrome && !closing && !pager.isScrollInProgress &&
+                opening.value > 0.99f && dismiss.value == 0f && reveal.value == 0f
+            ) Modifier else Modifier.clearAndSetSemantics { }.pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            }
+            if (reveal.value < 0.5f) TopChrome(
+                current,
+                controls.align(Alignment.TopCenter).graphicsLayer { alpha = shown * (1f - reveal.value * 2f).coerceIn(0f, 1f) },
+            ) { close() }
             BottomChrome(
                 current,
                 playback = playback.takeIf { current.type == CaptureType.VIDEO },
-                modifier = Modifier.align(Alignment.BottomCenter).graphicsLayer { alpha = shown * (1f - reveal.value) },
+                modifier = controls.align(Alignment.BottomCenter).graphicsLayer { alpha = shown * (1f - reveal.value) },
                 onFavorite = { onFavorite(current) },
                 onShare = { onShare(current) },
                 onDelete = { onDelete(current) },

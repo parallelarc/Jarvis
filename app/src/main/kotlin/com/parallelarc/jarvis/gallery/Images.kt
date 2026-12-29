@@ -7,6 +7,7 @@ import android.util.LruCache
 import android.util.Size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -80,7 +81,7 @@ object Images {
     /** A phone copy's keys carry its size, so an edited photo is decoded again. */
     fun thumbKey(item: GalleryItem) = "t:" + (item.phone?.let { "${it.uri}:${it.size}" } ?: item.key)
 
-    fun pictureKey(item: GalleryItem, maxSide: Int) = "p:${item.phone?.uri}:${item.phone?.size}:$maxSide"
+    fun pictureKey(item: GalleryItem, maxSide: Int) = "p:${item.phone?.uri ?: item.key}:${item.phone?.size}:$maxSide"
 
     fun thumbKey(uri: Uri, px: Int) = "t:$uri:${px}px"
 
@@ -93,19 +94,25 @@ object Images {
 @Composable
 fun rememberThumb(item: GalleryItem?, previews: Map<String, File>): State<ImageBitmap?> {
     val context = LocalContext.current
-    val key = item?.phone?.uri ?: item?.capture?.preview?.let { previews[it.id] }
-    return produceState(item?.let { Images.cached(Images.thumbKey(it)) }, item?.key, key, item?.phone?.size) {
-        if (item != null) Images.thumb(context, item, previews)?.let { value = it }
+    val preview = item?.capture?.preview?.let { previews[it.id] }
+    return key(item?.key, item?.phone?.uri, item?.phone?.size, item?.kept?.edit, preview) {
+        produceState(item?.let { Images.cached(Images.thumbKey(it)) }) {
+            if (item != null && value == null) value = Images.thumb(context, item, previews)
+        }
     }
 }
 
-/** The thumbnail at once, then the picture at [maxSide] when it is decoded. */
+/** Each item gets fresh state, even if its full-size image never becomes available. */
 @Composable
 fun rememberPicture(item: GalleryItem?, previews: Map<String, File>, maxSide: Int): State<ImageBitmap?> {
     val context = LocalContext.current
-    return produceState(item?.let { Images.cached(Images.pictureKey(it, maxSide)) ?: Images.cached(Images.thumbKey(it)) }, item?.key, item?.phone?.uri, item?.phone?.size, maxSide) {
-        if (item == null) return@produceState
-        if (value == null) Images.thumb(context, item, previews)?.let { value = it }
-        Images.picture(context, item, maxSide)?.let { value = it }
+    val preview = item?.capture?.preview?.let { previews[it.id] }
+    return key(item?.key, item?.phone?.uri, item?.phone?.size, item?.kept?.edit, preview, maxSide) {
+        val cached = item?.let { Images.cached(Images.pictureKey(it, maxSide)) ?: Images.cached(Images.thumbKey(it)) }
+        produceState(cached) {
+            if (item == null) return@produceState
+            if (value == null) value = Images.thumb(context, item, previews)
+            Images.picture(context, item, maxSide)?.let { value = it }
+        }
     }
 }

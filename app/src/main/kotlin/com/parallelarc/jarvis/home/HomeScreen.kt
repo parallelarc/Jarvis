@@ -3,7 +3,6 @@ package com.parallelarc.jarvis.home
 import android.Manifest
 import android.content.Context
 import android.provider.ContactsContract
-import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -64,7 +63,7 @@ import com.parallelarc.jarvis.pairs.Looks
 import com.parallelarc.jarvis.settings.ActionPill
 import com.parallelarc.jarvis.settings.Need
 import com.parallelarc.jarvis.settings.TextSheet
-import com.parallelarc.jarvis.settings.openAppPage
+import com.parallelarc.jarvis.settings.rememberPermissionSettings
 import com.parallelarc.jarvis.stage.DeviceHaptics
 import com.parallelarc.jarvis.stage.LocalStage
 import com.parallelarc.jarvis.stage.Mood
@@ -194,7 +193,7 @@ fun HomeScreen(
     returning: HomeReturn,
     onSetUp: () -> Unit,
     onRecoverPair: () -> Unit,
-    onMedia: () -> Unit,
+    onMedia: (String?) -> Unit,
     onJarvisSettings: () -> Unit,
     model: HomeViewModel = hiltViewModel(),
 ) {
@@ -226,12 +225,10 @@ fun HomeScreen(
     val entrance = rememberEntrance(firstVisit)
 
     var allowed by remember { mutableStateOf(context.allows(Manifest.permission.BLUETOOTH_CONNECT)) }
-    val activity = LocalActivity.current
+    val offerSettings = rememberPermissionSettings()
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         allowed = context.allows(Manifest.permission.BLUETOOTH_CONNECT)
-        // Refused for good, Android asks no more: Jarvis's own page is the way left.
-        val connect = Manifest.permission.BLUETOOTH_CONNECT
-        if (!allowed && result[connect] == false && activity?.shouldShowRequestPermissionRationale(connect) == false) openAppPage(context)
+        if (!allowed) offerSettings(result)
     }
     LifecycleResumeEffect(Unit) {
         allowed = context.allows(Manifest.permission.BLUETOOTH_CONNECT)
@@ -359,13 +356,13 @@ fun HomeScreen(
                     exit = fadeOut(tween(200)) + shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 220f)),
                 ) {
                     Memories(
-                        memories, onMedia, Modifier.fillMaxWidth().height(previewHeight).padding(vertical = 8.dp).appear(entrance, 1), waitingPage,
-                        waitingCount = fresh.size, leaving = leaving, onLeft = { leaving = false },
+                        memories, { onMedia(it.uri.toString()) }, Modifier.fillMaxWidth().height(previewHeight).padding(vertical = 8.dp).appear(entrance, 1), waitingPage,
+                        leaving = leaving, onLeft = { leaving = false },
                     )
                 }
             }
             item(key = "places") {
-                Places(onMedia, Modifier.appear(entrance, 2))
+                Places({ onMedia(null) }, Modifier.appear(entrance, 2))
             }
         }
     }

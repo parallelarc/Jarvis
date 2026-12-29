@@ -16,6 +16,10 @@
 
 [WakeWordModel](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/WakeWord.kt) 负责录入界面。检查 `validPhrase` 对去除首尾空白后长度的要求。当前需录入 3 份样本，单份不足 `MIN_BYTES` 时重录。这些限制来自手机实现。
 
+麦克风权限请求被取消或拒绝时不启动会话。返回录入首页前先确认是否放弃样本，等待确认时即使第三份样本到齐也不提交。已提交的录入可以离页等待眼镜处理。
+
+取消正在采集的样本时先发停止采集并限时等待流结束，再关闭会话。眼镜返回录入编号时必须与本次提交一致。缺少编号时按短语核对，无法仅靠短语区分同名的两次录入。
+
 录入协议由 [CustomWakeWord.kt](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/CustomWakeWord.kt) 管理。`EV_SESSION_BEGIN (390)` 开启会话，`EV_CAPTURE_CONTROL (394)` 采集样本，`EV_BATCH_ENROLLMENT (386)` 提交短语和样本，`EV_RESULT (368)` 返回结果。结束或取消均需关闭会话（`EV_SESSION_END (391)`）。启动或连接恢复时用 `closeStaleWakeEnrollmentSessions()` 清理残留录入会话，避免它继续占用麦克风。
 
 ## 2. 从触发到可以说话

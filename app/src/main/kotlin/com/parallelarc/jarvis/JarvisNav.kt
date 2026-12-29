@@ -1,6 +1,7 @@
 package com.parallelarc.jarvis
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.animateColorAsState
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -37,12 +39,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -50,12 +58,21 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavBackStack
+import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavKey
 import androidx.navigation3.runtime.entryProvider
+import androidx.navigation3.runtime.rememberDecoratedNavEntries
 import androidx.navigation3.runtime.rememberNavBackStack
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.navigation3.scene.SceneInfo
+import androidx.navigation3.scene.SinglePaneSceneStrategy
+import androidx.navigation3.scene.rememberSceneState
 import androidx.navigation3.ui.NavDisplay
+import androidx.navigationevent.compose.rememberNavigationEventState
 import com.parallelarc.jarvis.connection.GlassesService
 import com.parallelarc.jarvis.core.connection.GlassesTarget
 import com.parallelarc.jarvis.core.design.Jarvis
@@ -67,6 +84,7 @@ import com.parallelarc.jarvis.home.HomeScreen
 import com.parallelarc.jarvis.jarvis.JARVIS_BOTTOM_BAR_HEIGHT
 import com.parallelarc.jarvis.jarvis.JarvisChatScreen
 import com.parallelarc.jarvis.jarvis.JarvisChatViewModel
+import com.parallelarc.jarvis.jarvis.rememberChatHistoryState
 import com.parallelarc.jarvis.log.EventLogScreen
 import com.parallelarc.jarvis.log.RequestLogScreen
 import com.parallelarc.jarvis.login.NativeLoginPage
@@ -213,18 +231,29 @@ data object AccountsKey : NavKey
 
 /** The app's graph: the home, and every screen it opens. */
 @Composable
-fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
+internal fun JarvisNav(opens: Flow<OpenRequest>, markAtLaunch: Boolean) {
     val context = LocalContext.current
     val backStack = rememberNavBackStack(*remember { if (firstRun(context)) arrayOf(HomeKey, OnboardingKey(welcome = true)) else arrayOf(HomeKey) })
     val stage = rememberStageHolder(markAtLaunch)
     val homeReturn = remember { HomeReturn() }
     val haptics = rememberHaptics()
     LaunchedEffect(stage) { if (stage.intro.showing) stage.intro.play { haptics.tick(0.4f) } }
+    val chatHistory = rememberChatHistoryState()
+    val settingsList = rememberLazyListState()
+    var requestedMedia by rememberSaveable { mutableStateOf<String?>(null) }
+    fun showMedia(target: String?) {
+        requestedMedia = target
+        backStack.openOnce(MediaKey)
+    }
+
     // A notification, a launcher shortcut or the tile opens its place over whatever is showing.
     LaunchedEffect(Unit) {
-        opens.collect { place ->
-            val key: NavKey = when (place) {
-                MainActivity.OPEN_GALLERY -> MediaKey
+        opens.collect { request ->
+            val key: NavKey = when (request.place) {
+                MainActivity.OPEN_GALLERY -> {
+                    showMedia(request.media)
+                    return@collect
+                }
                 MainActivity.OPEN_JARVIS_CHAT, MainActivity.OPEN_META_AI -> JarvisChatKey
                 MainActivity.OPEN_ACCOUNTS -> if (BuildConfig.DEBUG) AccountsKey else return@collect
                 else -> return@collect
@@ -240,7 +269,7 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
         }
     }
 
-    val open: (NavKey) -> Unit = { backStack.add(it) }
+    val open: (NavKey) -> Unit = { backStack.openOnce(it) }
     // Keeps the last screen: a second tap on back during the pop fade must not empty the stack.
     val back: () -> Unit = { if (backStack.size > 1) backStack.removeLastOrNull() }
     val selectRootTab: (NavKey) -> Unit = { target ->
@@ -257,68 +286,57 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
     val isRootTab = currentKey == HomeKey || currentKey == JarvisChatKey || currentKey == SettingsKey
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
-    CompositionLocalProvider(LocalStage provides stage, LocalBack provides back) {
+    CompositionLocalProvider(LocalStage provides stage) {
         Box(Modifier.fillMaxSize().background(Jarvis.colors.canvas)) {
-            NavDisplay(
+            JarvisNavDisplay(
                 backStack = backStack,
                 onBack = back,
-                // Screens dissolve into one another: the outgoing one leaves first, the incoming settles in from a hair smaller.
-                transitionSpec = {
-                    (fadeIn(tween(ENTER_MS, delayMillis = OVERLAP_MS, easing = SETTLE_EASE)) + scaleIn(tween(ENTER_MS, delayMillis = OVERLAP_MS, easing = SETTLE_EASE), initialScale = 0.96f))
-                        .togetherWith(fadeOut(tween(LEAVE_MS)) + scaleOut(tween(LEAVE_MS), targetScale = 1.02f))
-                },
-                // Going back, the screen underneath is simply there: only the one being left dissolves, above it.
-                popTransitionSpec = {
-                    (EnterTransition.None togetherWith fadeOut(tween(LEAVE_MS * 2, easing = SETTLE_EASE)) + scaleOut(tween(LEAVE_MS * 2, easing = SETTLE_EASE), targetScale = 0.97f))
-                        .apply { targetContentZIndex = -1f }
-                },
-                predictivePopTransitionSpec = {
-                    (EnterTransition.None togetherWith fadeOut(tween(ENTER_MS)) + scaleOut(tween(ENTER_MS), targetScale = 0.9f))
-                        .apply { targetContentZIndex = -1f }
-                },
                 entryProvider = entryProvider {
                     entry<HomeKey>(metadata = crossFade(SETTINGS_FADE_MS)) {
                         HomeScreen(
                             returning = homeReturn,
-                            onSetUp = { backStack.add(OnboardingKey()) },
-                            onRecoverPair = { backStack.add(BackupKey()) },
-                            onMedia = { backStack.add(MediaKey) },
+                            onSetUp = { open(OnboardingKey()) },
+                            onRecoverPair = { open(BackupKey()) },
+                            onMedia = ::showMedia,
                             onJarvisSettings = { open(AssistantSettingsKey) },
                         )
                     }
                     entry<JarvisChatKey>(metadata = crossFade(SETTINGS_FADE_MS)) {
                         JarvisChatScreen(
                             onSettings = { open(AssistantSettingsKey) },
+                            history = chatHistory,
                             bottomBarClearance = if (imeVisible) 0.dp else JARVIS_BOTTOM_BAR_HEIGHT,
                         )
                     }
                     entry<DeviceKey> { DeviceScreen() }
                     entry<OnboardingKey> { key ->
+                        val leave = LocalBack.current
                         OnboardingScreen(
                             welcome = key.welcome,
                             login = key.login,
-                            onLogin = { backStack.add(LoginKey) },
-                            onRestore = { backStack.add(BackupKey(onboarding = true)) },
-                            onEventLog = { backStack.add(EventLogKey) },
+                            onLogin = { open(LoginKey) },
+                            onRestore = { open(BackupKey(onboarding = true)) },
+                            onEventLog = { open(EventLogKey) },
                             onDone = { target ->
                                 onboarded(context)
                                 finishSetUp(context, backStack, target)
                             },
                             onLeave = {
                                 onboarded(context)
-                                backStack.removeLastOrNull()
-                                if (backStack.isEmpty()) backStack.add(HomeKey)
+                                leave()
                             },
                         )
                     }
-                    entry<LoginKey> { NativeLoginPage(onDone = back) }
+                    entry<LoginKey> { NativeLoginPage(onDone = LocalBack.current) }
                     entry<EventLogKey> { EventLogScreen() }
                     entry<RequestLogKey> {
                         if (BuildConfig.DEBUG) RequestLogScreen() else LaunchedEffect(Unit) { back() }
                     }
-                    entry<MediaKey> { GalleryScreen() }
+                    entry<MediaKey> {
+                        GalleryScreen(requestedMedia, onHandled = { requestedMedia = null })
+                    }
                     entry<SettingsKey>(metadata = crossFade(SETTINGS_FADE_MS)) {
-                        SettingsScreen(open = open)
+                        SettingsScreen(open = open, list = settingsList)
                     }
                     entry<TopicKey> { key ->
                         val topic = Topic.entries.firstOrNull { it.name == key.name }
@@ -381,7 +399,7 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                 JarvisBottomBar(
                     current = currentKey,
                     chatActive = jarvisNavState.active,
-                    onSelect = selectRootTab,
+                    onSelect = { if (isRootTab && !imeVisible) selectRootTab(it) },
                 )
             }
             MarkOverlay(stage)
@@ -491,11 +509,75 @@ private const val ENTER_MS = 420
 private const val LEAVE_MS = 180
 private const val OVERLAP_MS = 90
 
-/** Screens the pair travels to on the one stage only cross-fade, both ways. */
+internal fun NavBackStack<NavKey>.openOnce(key: NavKey) {
+    if (lastOrNull() != key) add(key)
+}
+
+@Composable
+internal fun JarvisNavDisplay(
+    backStack: NavBackStack<NavKey>,
+    onBack: () -> Unit,
+    entryProvider: (NavKey) -> NavEntry<NavKey>,
+) {
+    val current = backStack.last()
+    val latestBack by rememberUpdatedState(onBack)
+    val entries = rememberDecoratedNavEntries(
+        backStack = backStack,
+        entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
+        entryProvider = { key ->
+            val entry = entryProvider(key)
+            NavEntry(navEntry = entry) {
+                val lifecycle = LocalLifecycleOwner.current.lifecycle
+                // A fading page or a late completion (e.g. forgetting glasses) no longer owns Back.
+                val leave = remember(key, lifecycle) {
+                    {
+                        if (backStack.lastOrNull() == key && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                            latestBack()
+                        }
+                    }
+                }
+                CompositionLocalProvider(LocalBack provides leave) {
+                    // Catch hits in the gaps so a tap never reaches a page below the current one.
+                    Box(Modifier.fillMaxSize().pointerInput(key) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (backStack.lastOrNull() != key) event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }) { entry.Content() }
+                }
+            }
+        },
+    )
+    val scenes = rememberSceneState(
+        entries = entries,
+        sceneStrategies = listOf(SinglePaneSceneStrategy()),
+        onBack = onBack,
+    )
+    // Only committed back events change the stack. Keep gesture progress out of NavDisplay
+    // so dragging cannot compose the previous screen or restart its effects.
+    // Register before the screen so its own back handler (e.g. gallery selection) wins.
+    BackHandler(enabled = backStack.size > 1) {
+        if (backStack.lastOrNull() == current) onBack()
+    }
+    NavDisplay(
+        sceneState = scenes,
+        navigationEventState = rememberNavigationEventState(SceneInfo(scenes.currentScene)),
+        transitionSpec = {
+            (fadeIn(tween(ENTER_MS, delayMillis = OVERLAP_MS, easing = SETTLE_EASE)) +
+                scaleIn(tween(ENTER_MS, delayMillis = OVERLAP_MS, easing = SETTLE_EASE), initialScale = 0.96f))
+                .togetherWith(fadeOut(tween(LEAVE_MS)) + scaleOut(tween(LEAVE_MS), targetScale = 1.02f))
+        },
+        popTransitionSpec = {
+            (EnterTransition.None togetherWith fadeOut(tween(LEAVE_MS, easing = SETTLE_EASE)))
+                .apply { targetContentZIndex = -1f }
+        },
+    )
+}
+
 private fun crossFade(ms: Int) =
-    NavDisplay.transitionSpec { fadeIn(tween(ms)) togetherWith fadeOut(tween(ms)) } +
-        NavDisplay.popTransitionSpec { (EnterTransition.None togetherWith fadeOut(tween(ms))).apply { targetContentZIndex = -1f } } +
-        NavDisplay.predictivePopTransitionSpec { (EnterTransition.None togetherWith fadeOut(tween(ms))).apply { targetContentZIndex = -1f } }
+    NavDisplay.transitionSpec { fadeIn(tween(ms)) togetherWith fadeOut(tween(ms)) }
 
 /** The first launch, before any glasses are set up or the setup was ever closed: it opens on the welcome. */
 private fun firstRun(context: Context): Boolean =

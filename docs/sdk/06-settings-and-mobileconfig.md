@@ -14,6 +14,8 @@
 - [Mac 连接页](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/AssistantSettings.kt)只展示当前在线 Mac 连接与折叠的备用连接。[唤醒词页](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/WakeWord.kt)自动完成硬件唤醒与音素引擎准备，不再暴露关闭或手动切换按钮。[手机权限](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/PhoneAccess.kt)和眼镜设置向导共用 4 项基础权限（附近设备、麦克风、通知、附近 Wi-Fi），不再请求通知使用权。向导合并申请附近设备和 Wi-Fi 权限。
 - [Jarvis App 开发者模式](../../app/src/main/kotlin/com/parallelarc/jarvis/outside/DeveloperMode.kt)控制手机端外部调用、实时帧和调试接口。正式版启动或恢复备份时关闭该模式，调试版保留底层开关。眼镜端的 `developer_mode` 由[网页应用登记](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WebApps.kt)单独处理。关闭手机端模式不改写此项，也不移除已登记的应用。可用[镜片检查工具](../../app/src/webProbe/README.md#真机准备)在设置回读完成后核对 `live-status` 的 `dev` 和 `entry`。
 - [诊断与日志](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/AdvancedScreen.kt)提供设备诊断、事件日志和眼镜问题报告。调试版额外提供固件分组、实验开关、请求日志以及带屏设备的虚拟手环调试。
+- [手机权限](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/PhoneAccess.kt)忽略空的授权结果。系统不再提供请求窗口时先询问用户，再打开应用设置。
+- [底部弹窗](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/Kit.kt)在返回手势完成后关闭。备份解锁和 Wi-Fi 保存期间同时限制返回、遮罩点击和下拉，保持处理结果可见。
 
 ## 眼镜配对与恢复
 

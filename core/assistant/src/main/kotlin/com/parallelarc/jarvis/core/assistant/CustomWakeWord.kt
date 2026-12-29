@@ -8,6 +8,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import com.parallelarc.jarvis.core.protocol.ThriftWriter
 import java.io.ByteArrayOutputStream
@@ -41,7 +42,11 @@ private class MediaCodecStreamOpusDecoder : StreamOpusDecoder {
 }
 
 /** What the glasses answered to an enrolment. */
-data class WakeWordResult(val success: Boolean, val error: String, val wakeword: String, val transcript: String, val enrollmentId: String)
+data class WakeWordResult(val success: Boolean, val error: String, val wakeword: String, val transcript: String, val enrollmentId: String) {
+    // Some replies omit the request ID. Only accept those for the current phrase.
+    fun matches(id: String, phrase: String): Boolean = if (enrollmentId.isNotEmpty()) enrollmentId == id
+        else wakeword.equals(phrase, ignoreCase = true) || (!success && wakeword.isEmpty())
+}
 
 /**
  * The glasses' own custom wake word enrolment, as the Meta app runs it when it enrols on the device: the phone opens a
@@ -64,7 +69,11 @@ class CustomWakeWord internal constructor(
     val results: SharedFlow<WakeWordResult> = _results.asSharedFlow()
 
     @Volatile
-    private var answer: CompletableDeferred<WakeWordResult>? = null
+    private var answer: Enrollment? = null
+
+    private class Enrollment(val id: String, val phrase: String) {
+        val result = CompletableDeferred<WakeWordResult>()
+    }
 
     // Set when the glasses' own stream brought next to no audio in this session.
     @Volatile
@@ -186,16 +195,24 @@ class CustomWakeWord internal constructor(
     /** One sample from the glasses' own stream on the assistant's channel (header 6106, data 6100, end 6101). */
     private suspend fun ownTake(ms: Long): ByteArray? {
         val request = UUID.randomUUID().toString()
-        val t = Take(_level, runCatching { opusDecoder() }.getOrElse { note("no Opus decoder: ${it.message}"); return null })
+        val t = Take(_level, runCatching { createStreamDecoder() }.getOrElse { note("no Opus decoder: ${it.message}"); return null })
         take = t
         val started = System.currentTimeMillis()
         var elapsed = 0L
         try {
-            if (!capture(true, request)) return null
-            withTimeoutOrNull(ms) { t.ended.await() }
-            elapsed = System.currentTimeMillis() - started
-            capture(false, request)
-            withTimeoutOrNull(END_MS) { t.ended.await() }
+            // Stop the microphone before the wizard closes its session, even on Back.
+            var startedCapture = false
+            try {
+                startedCapture = capture(true, request)
+                if (!startedCapture) return null
+                withTimeoutOrNull(ms) { t.ended.await() }
+                elapsed = System.currentTimeMillis() - started
+            } finally {
+                if (startedCapture || !currentCoroutineContext().isActive) withContext(NonCancellable) {
+                    runCatching { withTimeoutOrNull(600L) { capture(false, request) } }
+                    withTimeoutOrNull(END_MS) { t.ended.await() }
+                }
+            }
         } finally {
             take = null
             _level.value = 0f
@@ -343,18 +360,17 @@ class CustomWakeWord internal constructor(
     }
 
     /** One recording on its way in: the decoder, and the 16 kHz PCM so far. */
-    private class Take(val level: MutableStateFlow<Float>, val codec: MediaCodec) {
+    private class Take(val level: MutableStateFlow<Float>, val codec: StreamOpusDecoder) {
         val pcm = ByteArrayOutputStream()
         val ended = CompletableDeferred<Unit>()
         var header: String? = null
         var packets = 0
-        private val info = MediaCodec.BufferInfo()
 
         @Synchronized
         fun decode(packet: ByteArray) {
             packets++
             runCatching {
-                for (samples in codec.decode16k(packet, 0, info)) {
+                for (samples in codec.decode16k(packet)) {
                     val bytes = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
                     samples.forEach { bytes.putShort(it) }
                     pcm.write(bytes.array())
@@ -366,19 +382,20 @@ class CustomWakeWord internal constructor(
 
         @Synchronized
         fun close() {
-            runCatching { codec.stop() }
-            runCatching { codec.release() }
+            codec.close()
         }
     }
 
     /** Send the phrase and its recordings (16 kHz 16-bit mono PCM); the glasses' answer, or null after three minutes. */
-    suspend fun enroll(phrase: String, clips: List<ByteArray>): WakeWordResult? {
-        val id = UUID.randomUUID().toString()
-        val waiting = CompletableDeferred<WakeWordResult>()
+    suspend fun enroll(phrase: String, clips: List<ByteArray>, id: String = UUID.randomUUID().toString()): WakeWordResult? {
+        val waiting = Enrollment(id, phrase)
         answer = waiting
-        if (!send(EV_BATCH_ENROLLMENT, ThriftWriter().str(1, phrase).listOfBinaries(2, clips).str(3, id).done())) return null
-        note("sent \"$phrase\" with ${clips.size} recordings (${clips.sumOf { it.size }} bytes)")
-        return withTimeoutOrNull(ENROLL_MS) { waiting.await() }
+        try {
+            if (!send(EV_BATCH_ENROLLMENT, ThriftWriter().str(1, phrase).listOfBinaries(2, clips).str(3, id).done())) return null
+            return withTimeoutOrNull(ENROLL_MS) { waiting.result.await() }
+        } finally {
+            if (answer === waiting) answer = null
+        }
     }
 
     /** Delete the enrolled phrase, as the Meta app does: an empty utterance under a new id. The glasses answer with a result. */
@@ -398,7 +415,7 @@ class CustomWakeWord internal constructor(
             enrollmentId = fields[5].asText(),
         )
         note("${if (result.success) "enrolled \"${result.wakeword}\"" else "refused: ${result.error}"} (heard \"${result.transcript}\")")
-        answer?.complete(result)
+        answer?.let { if (result.matches(it.id, it.phrase)) it.result.complete(result) }
         _results.tryEmit(result)
     }
 

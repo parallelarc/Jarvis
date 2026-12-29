@@ -128,16 +128,14 @@ class PhoneAccessModel @Inject constructor(val notifyChoice: NotifyChoice) : Vie
 @Composable
 fun PhoneAccessScreen(model: PhoneAccessModel = hiltViewModel()) {
     val context = LocalContext.current
-    val activity = LocalActivity.current
+    val offerSettings = rememberPermissionSettings()
     var tick by remember { mutableIntStateOf(0) }
     var asked by remember { mutableStateOf<Need?>(null) }
     val mirrorNotifications by model.notifyChoice.enabled.collectAsStateWithLifecycle()
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        // Refused for good: only Android's own page can grant it now.
         val need = asked
-        if (need != null && !need.granted(context) && need.ask(context).isNotEmpty() && it.values.none { ok -> ok } &&
-            it.keys.all { p -> activity?.shouldShowRequestPermissionRationale(p) == false }
-        ) openAppPage(context)
+        asked = null
+        if (need != null && !need.granted(context)) offerSettings(it)
         tick++
     }
     LifecycleResumeEffect(Unit) {
@@ -169,6 +167,31 @@ fun PhoneAccessScreen(model: PhoneAccessModel = hiltViewModel()) {
                 }.toTypedArray(),
             )
         }
+    }
+}
+
+internal fun needsPermissionSettings(
+    result: Map<String, Boolean>,
+    canAskAgain: (String) -> Boolean,
+): Boolean = result.any { (permission, granted) -> !granted && !canAskAgain(permission) }
+
+/** Cancellation returns an empty result. Only an explicit choice can open another app. */
+@Composable
+internal fun rememberPermissionSettings(): (Map<String, Boolean>) -> Unit {
+    val activity = LocalActivity.current
+    val context = LocalContext.current
+    var show by remember { mutableStateOf(false) }
+    if (show) {
+        ConfirmSheet(
+            stringResource(R.string.permission_open_settings),
+            stringResource(R.string.permission_settings_hint),
+            stringResource(R.string.permission_open_settings),
+            onConfirm = { openAppPage(context) },
+            onDismiss = { show = false },
+        )
+    }
+    return { result ->
+        if (activity != null && needsPermissionSettings(result, activity::shouldShowRequestPermissionRationale)) show = true
     }
 }
 

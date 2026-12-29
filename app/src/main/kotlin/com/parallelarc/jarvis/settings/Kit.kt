@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -23,9 +24,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.progressSemantics
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -57,6 +55,8 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.progressSemantics
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -65,10 +65,13 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -87,6 +90,8 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -147,8 +152,8 @@ import com.parallelarc.jarvis.ui.Haptics
 import com.parallelarc.jarvis.ui.JarvisIcons
 import com.parallelarc.jarvis.ui.asHeading
 import com.parallelarc.jarvis.ui.lineLimit
-import com.parallelarc.jarvis.ui.switchRow
 import com.parallelarc.jarvis.ui.rememberHaptics
+import com.parallelarc.jarvis.ui.switchRow
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.delay
@@ -950,20 +955,58 @@ fun UndoPill(text: String?, onUndo: () -> Unit, modifier: Modifier = Modifier) {
 /** The bottom sheet every settings page uses. It opens whole, so its answers at the foot are in view. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun JarvisSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) =
-    JarvisSheet(onDismiss, rememberModalBottomSheetState(skipPartiallyExpanded = true), content)
+fun JarvisSheet(
+    onDismiss: () -> Unit,
+    dismissible: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    JarvisSheet(onDismiss, rememberJarvisSheetState(dismissible), dismissible, content)
+}
 
-/** The same sheet with its [state] in the caller's hands, to slide it away before it goes. */
 @ExperimentalMaterial3Api
 @Composable
-fun JarvisSheet(onDismiss: () -> Unit, state: SheetState, content: @Composable ColumnScope.() -> Unit) {
+internal fun rememberJarvisSheetState(dismissible: Boolean): SheetState {
+    val allowed by rememberUpdatedState(dismissible)
+    return rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || allowed },
+    )
+}
+
+/** Keep system back separate from dragging the sheet by its handle. */
+@ExperimentalMaterial3Api
+@Composable
+fun JarvisSheet(
+    onDismiss: () -> Unit,
+    state: SheetState,
+    dismissible: Boolean = true,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    val allowed by rememberUpdatedState(dismissible)
+    val close by rememberUpdatedState(onDismiss)
+    // A save can begin while a drag or Back is already settling toward Hidden.
+    LaunchedEffect(state, dismissible) {
+        if (!dismissible && state.targetValue == SheetValue.Hidden && state.hasExpandedState) state.expand()
+    }
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (allowed) close() },
         sheetState = state,
+        sheetGesturesEnabled = dismissible,
+        properties = ModalBottomSheetProperties(
+            shouldDismissOnBackPress = false,
+            shouldDismissOnClickOutside = dismissible,
+        ),
         containerColor = Jarvis.colors.surface,
         shape = RoundedCornerShape(topStart = SHEET_RADIUS, topEnd = SHEET_RADIUS),
         dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(36.dp, 4.dp).clip(RoundedCornerShape(50)).background(Jarvis.colors.control)) },
     ) {
+        BackHandler {
+            if (allowed) scope.launch {
+                state.hide()
+                if (!state.isVisible && allowed) close()
+            }
+        }
         CompositionLocalProvider(LocalOnSheet provides true) {
             Column(Modifier.fillMaxWidth().navigationBarsPadding().imePadding().padding(bottom = 20.dp), content = content)
         }

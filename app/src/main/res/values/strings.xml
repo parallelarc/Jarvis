@@ -3,6 +3,8 @@
     <string name="app_name" translatable="false">Jarvis</string>
     <string name="cancel">Cancel</string>
     <string name="done">Done</string>
+    <string name="permission_open_settings">Open settings</string>
+    <string name="permission_settings_hint">You can allow this permission in the system settings.</string>
     <string name="allow">Allow</string>
     <string name="try_again">Try again</string>
     <string name="close">Close</string>
@@ -57,6 +59,7 @@
     <string name="gallery_on_glasses">On the glasses</string>
     <string name="gallery_import">Import</string>
     <string name="gallery_import_all">Import all</string>
+    <string name="gallery_unavailable">This item is no longer available</string>
     <string name="gallery_empty">No photos or videos yet</string>
     <string name="gallery_empty_favorites">No favourites</string>
     <string name="gallery_favorites">Favourites</string>
@@ -1068,6 +1071,14 @@
     <string name="cf_refused_region">The glasses say it is not offered here.</string>
     <string name="cf_refused_device">These glasses cannot run it.</string>
     <string name="cf_refused_bluetooth">It needs the glasses connected to the phone.</string>
+    <string name="ww_mic_required">Allow microphone access to record a wake word.</string>
+    <string name="ww_discard_title">Discard the recordings?</string>
+    <string name="ww_discard">Discard</string>
+    <string name="ww_keep">Continue recording</string>
+    <string name="ww_leave_title">Leave while the glasses finish?</string>
+    <string name="ww_leave_body">The recordings have already been sent to the glasses. Leaving will not cancel enrollment.</string>
+    <string name="ww_leave">Leave</string>
+    <string name="ww_wait">Keep waiting</string>
     <string name="ww_title">Custom wake word</string>
     <string name="ww_on">On</string>
     <string name="ww_phrase_title">Choose the phrase</string>

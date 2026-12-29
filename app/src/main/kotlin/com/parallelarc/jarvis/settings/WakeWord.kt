@@ -2,6 +2,7 @@ package com.parallelarc.jarvis.settings
 
 import android.Manifest
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -51,17 +53,22 @@ import com.parallelarc.jarvis.stage.StoryPage
 import com.parallelarc.jarvis.ui.JarvisIcons
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 
 /** Where a custom wake word enrolment is. */
 sealed interface WakeStep {
@@ -103,18 +110,26 @@ class WakeWordModel @Inject constructor(
 
     private val clips = mutableListOf<ByteArray>()
     private var session: String? = null
-    private var starting: Job? = null
+    private val _starting = MutableStateFlow(false)
+    val starting = _starting.asStateFlow()
+    private var recording: Job? = null
+    private var closing: Job? = null
+    private var visit = 0
+    private var submittedId: String? = null
+    private var submittedVisit = -1
+    private var submittedPhrase = ""
+    private val deciding = MutableStateFlow(false)
+    val confirmingDiscard = deciding.asStateFlow()
 
     init {
-        // A success that comes after the wait gave up still counts, here and on the screen.
+        // An answer arriving after a timeout belongs only to that submission.
         viewModelScope.launch {
-            assistant.wakeWord.results.collect { r ->
-                if (!r.success) return@collect
-                val name = r.wakeword.ifEmpty { _phrase.value }
-                // The Meta AI row's own model has no phrase of its own.
-                if (name.isBlank()) return@collect
+            assistant.wakeWord.results.collect { result ->
+                val id = submittedId ?: return@collect
+                if (!result.success || !result.matches(id, submittedPhrase)) return@collect
+                val name = result.wakeword.ifEmpty { submittedPhrase }
                 keep(name)
-                if (_step.value is WakeStep.Failed || _step.value is WakeStep.Enrolling) _step.value = WakeStep.Enrolled(name)
+                if (submittedVisit == visit && _step.value is WakeStep.Failed) _step.value = WakeStep.Enrolled(name)
             }
         }
     }
@@ -140,22 +155,33 @@ class WakeWordModel @Inject constructor(
     }
 
     fun enter() {
-        clips.clear()
-        _step.value = WakeStep.Phrase
-        // A session left open (the app killed, a reinstall) keeps the glasses from waking on "Hey Meta".
-        (prefs.getStringSet(OPEN, null).orEmpty() - setOfNotNull(session)).forEach(::close)
+        if (_step.value == WakeStep.Enrolling) return
+        retry()
+        // A session left open by process death can prevent hardware wake.
+        if (closing?.isActive != true) prefs.getStringSet(OPEN, null).orEmpty().forEach { close(it) }
     }
 
-    /** Leaving mid-enrolment closes the session, so the glasses wake on the phrase again. */
     fun leave() {
-        val open = session ?: return
-        session = null
-        close(open)
+        visit++
+        val active = recording
+        recording = null
+        active?.cancel()
+        deciding.value = false
+        clips.clear()
+        endSession(active)
     }
 
-    // Not on viewModelScope: leaving clears the model, and the close must still go out. One that did not stays listed.
-    private fun close(id: String) {
-        lasting.launch {
+    private fun endSession(after: Job? = null) {
+        val id = session ?: return
+        session = null
+        close(id, after)
+    }
+
+    private fun close(id: String, after: Job? = null) {
+        val previous = closing
+        closing = lasting.launch {
+            previous?.join()
+            after?.join()
             if (assistant.wakeWord.end(id)) mark(id, open = false)
         }
     }
@@ -170,30 +196,46 @@ class WakeWordModel @Inject constructor(
     override fun onCleared() = leave()
 
     fun setPhrase(text: String) {
-        _phrase.value = text.trim()
+        if (!_starting.value && _step.value == WakeStep.Phrase) _phrase.value = text.trim()
     }
 
     fun begin() {
         val text = _phrase.value
-        if (!validPhrase(text) || starting?.isActive == true) return
+        if (_step.value != WakeStep.Phrase || !validPhrase(text) || _starting.value) return
         enableHardwareWakeEngine()
-        clips.clear()
-        leave()
-        starting = viewModelScope.launch {
-            session = assistant.wakeWord.begin(text)?.also(::opened) ?: run {
-                _step.value = WakeStep.Failed(null, R.string.ww_no_link)
-                return@launch
+        val origin = visit
+        _starting.value = true
+        viewModelScope.launch {
+            try {
+                closing?.join()
+                if (origin != visit) return@launch
+                val id = withContext(NonCancellable) { assistant.wakeWord.begin(text) }?.also(::opened)
+                if (!isActive || origin != visit) {
+                    if (id != null) close(id)
+                    return@launch
+                }
+                session = id
+                _step.value = if (id == null) WakeStep.Failed(null, R.string.ww_no_link) else WakeStep.Take(0)
+            } finally {
+                _starting.value = false
             }
-            _step.value = WakeStep.Take(0)
         }
+    }
+
+    fun confirmDiscard(show: Boolean) {
+        deciding.value = show
     }
 
     fun record() {
         val take = _step.value as? WakeStep.Take ?: return
-        if (take.recording) return
+        if (take.recording || session == null) return
+        val origin = visit
         _step.value = take.copy(recording = true, missed = false)
-        viewModelScope.launch {
+        recording = viewModelScope.launch {
             val clip = assistant.wakeWord.record()
+            // The last sample must not submit while the user is choosing whether to discard.
+            deciding.first { !it }
+            if (!isActive || visit != origin) return@launch
             if (clip == null || clip.size < MIN_BYTES) {
                 _step.value = take.copy(recording = false, missed = true)
                 return@launch
@@ -206,8 +248,18 @@ class WakeWordModel @Inject constructor(
     private suspend fun enroll() {
         _step.value = WakeStep.Enrolling
         val text = _phrase.value
-        val result = assistant.wakeWord.enroll(text, clips.toList())
-        leave()
+        recording = null
+        val id = UUID.randomUUID().toString()
+        submittedId = id
+        submittedVisit = visit
+        submittedPhrase = text
+        val samples = clips.toList()
+        clips.clear()
+        val result = try {
+            assistant.wakeWord.enroll(text, samples, id)
+        } finally {
+            endSession()
+        }
         if (result?.success == true) {
             val name = result.wakeword.ifEmpty { text }
             keep(name)
@@ -224,7 +276,6 @@ class WakeWordModel @Inject constructor(
 
     fun retry() {
         leave()
-        clips.clear()
         _step.value = WakeStep.Phrase
     }
 
@@ -272,11 +323,38 @@ fun WakeWordScreen(model: WakeWordModel = hiltViewModel()) = SettingsHost() {
         }
     }
 
-    StoryPage(
-        stringResource(R.string.ww_title), step,
-        key = { it::class to (it as? WakeStep.Take)?.index },
-    ) { shown ->
-        WakeStepContent(shown, phrase, model) { editing = true }
+    val back = LocalBack.current
+    val discarding by model.confirmingDiscard.collectAsStateWithLifecycle()
+    var leaving by remember(step) { mutableStateOf(false) }
+    val goBack: () -> Unit = {
+        when (val current = model.step.value) {
+            is WakeStep.Take -> if (current.recording || current.index > 0) model.confirmDiscard(true) else model.retry()
+            WakeStep.Enrolling -> leaving = true
+            else -> back()
+        }
+    }
+    BackHandler(onBack = goBack)
+    CompositionLocalProvider(LocalBack provides goBack) {
+        StoryPage(
+            stringResource(R.string.ww_title), step,
+            key = { it::class to (it as? WakeStep.Take)?.index },
+        ) { shown ->
+            WakeStepContent(shown, phrase, model) { editing = true }
+        }
+    }
+    if (discarding) {
+        // ConfirmSheet dismisses before invoking onConfirm. Resolve this decision atomically.
+        JarvisSheet(onDismiss = { model.confirmDiscard(false) }) {
+            SheetBody { SheetTitle(stringResource(R.string.ww_discard_title), null) }
+            SheetAnswers(stringResource(R.string.ww_discard), model::retry, stringResource(R.string.ww_keep), { model.confirmDiscard(false) })
+        }
+    }
+    if (leaving) {
+        ConfirmSheet(
+            stringResource(R.string.ww_leave_title), stringResource(R.string.ww_leave_body),
+            stringResource(R.string.ww_leave), onConfirm = back, onDismiss = { leaving = false },
+            dismiss = stringResource(R.string.ww_wait),
+        )
     }
     if (editing) {
         TextSheet(
@@ -294,6 +372,7 @@ private fun WakeStepContent(step: WakeStep, phrase: String, model: WakeWordModel
     when (step) {
         WakeStep.Phrase -> {
             val phase by model.phase.collectAsStateWithLifecycle()
+            val starting by model.starting.collectAsStateWithLifecycle()
             val state by model.settings.state.collectAsStateWithLifecycle()
             val linked = phase == AssistantPhase.LISTENING || phase == AssistantPhase.THINKING || phase == AssistantPhase.SPEAKING
             val currentVoice = state.stored[VOICE_KEY] ?: model.settings.value(VOICE_KEY)
@@ -304,7 +383,7 @@ private fun WakeStepContent(step: WakeStep, phrase: String, model: WakeWordModel
             }
             StoryWords(stringResource(R.string.ww_phrase_title), null)
             Box(Modifier.padding(top = 20.dp)) {
-                ChoicePill(phrase.ifEmpty { stringResource(R.string.ww_phrase) }, edit)
+                ChoicePill(phrase.ifEmpty { stringResource(R.string.ww_phrase) }) { if (!starting) edit() }
             }
             Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Hey Jarvis", "Hi Jarvis", "Okay Jarvis").forEach { preset ->
@@ -312,6 +391,7 @@ private fun WakeStepContent(step: WakeStep, phrase: String, model: WakeWordModel
                         text = preset,
                         onClick = { model.setPhrase(preset) },
                         quiet = !phrase.equals(preset, ignoreCase = true),
+                        enabled = !starting,
                     )
                 }
             }
@@ -323,10 +403,28 @@ private fun WakeStepContent(step: WakeStep, phrase: String, model: WakeWordModel
             )
             // The headset fallback records with the phone's microphone permission: ask before the first take (#175).
             val context = LocalContext.current
-            val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { model.begin() }
-            val begin = { if (Need.MIC.granted(context)) model.begin() else askMic.launch(Manifest.permission.RECORD_AUDIO) }
+            val offerSettings = rememberPermissionSettings()
+            var denied by remember { mutableStateOf(false) }
+            val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+                if (result[Manifest.permission.RECORD_AUDIO] == true && Need.MIC.granted(context)) {
+                    denied = false
+                    model.begin()
+                } else if (result.isNotEmpty()) {
+                    denied = true
+                    offerSettings(result)
+                }
+            }
+            val begin = {
+                if (Need.MIC.granted(context)) model.begin() else askMic.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            }
+            if (denied && !Need.MIC.granted(context)) {
+                Text(stringResource(R.string.ww_mic_required), style = Jarvis.type.label, color = Jarvis.colors.textSecondary)
+            }
             Row(Modifier.padding(top = 28.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                WidePill(stringResource(R.string.ww_continue), begin, Modifier.weight(1f), enabled = linked && WakeWordModel.validPhrase(phrase))
+                WidePill(
+                    stringResource(R.string.ww_continue), begin, Modifier.weight(1f),
+                    enabled = !starting && linked && WakeWordModel.validPhrase(phrase), busy = starting,
+                )
             }
             when (phase) {
                 AssistantPhase.OFF -> R.string.ww_no_link

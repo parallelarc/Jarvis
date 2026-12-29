@@ -6,6 +6,8 @@
 <resources>
     <string name="cancel">取消</string>
     <string name="done">完成</string>
+    <string name="permission_open_settings">前往设置</string>
+    <string name="permission_settings_hint">可在系统设置中允许这项权限。</string>
     <string name="allow">允许</string>
     <string name="try_again">重试</string>
     <string name="close">关闭</string>
@@ -58,6 +60,7 @@
     <string name="gallery_on_glasses">在眼镜上</string>
     <string name="gallery_import">导入</string>
     <string name="gallery_import_all">全部导入</string>
+    <string name="gallery_unavailable">这项媒体已不可用</string>
     <string name="gallery_empty">还没有照片或视频</string>
     <string name="gallery_empty_favorites">还没有收藏的内容。</string>
     <string name="gallery_favorites">收藏</string>
@@ -1019,6 +1022,14 @@
     <string name="cf_refused_region">眼镜提示此功能在此地区不提供。</string>
     <string name="cf_refused_device">这副眼镜无法运行该功能。</string>
     <string name="cf_refused_bluetooth">需要先将眼镜连接到手机。</string>
+    <string name="ww_mic_required">录入唤醒词需要麦克风权限。</string>
+    <string name="ww_discard_title">放弃这次录制的唤醒词？</string>
+    <string name="ww_discard">放弃录制</string>
+    <string name="ww_keep">继续录制</string>
+    <string name="ww_leave_title">要离开录入页面吗？</string>
+    <string name="ww_leave_body">录音已交给眼镜，离开后眼镜仍会继续处理。</string>
+    <string name="ww_leave">离开</string>
+    <string name="ww_wait">继续等待</string>
     <string name="ww_title">自定义唤醒词</string>
     <string name="ww_on">开启</string>
     <string name="ww_phrase_title">选择唤醒语</string>

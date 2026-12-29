@@ -72,7 +72,9 @@ fun JarvisHomeCard(
     val detail = when {
         !st.connected -> st.connectionHint(cfg)
         !glassesReady -> "Mac 已连接 · 请连接眼镜"
-        st.active -> "Mac 已连接 · 按返回可打断"
+        st.phase == JarvisPhase.SPEAKING -> "轻点眼镜全屏页可停止播报"
+        st.phase == JarvisPhase.THINKING -> "在眼镜全屏页按返回可退出等待"
+        st.active -> "在眼镜全屏页按返回可取消收音"
         st.playbackError != null -> "播报中断，可前往「对话」查看回答"
         st.lastError == "选项未送达，请重新提问" || st.lastError == "眼镜收音中断" -> st.lastError
         st.lastError.startsWith("CODEX_ERROR:") -> "请在 Mac 上查看 Jarvis 状态"
