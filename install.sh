@@ -29,19 +29,32 @@ install_jarvis() {
         echo "安装目录已被占用，未修改。请检查 ~/Library/Application Support/JarvisServer/source。" >&2
         return 1
       fi
-      echo "继续使用已下载的 Jarvis 代码。"
+      if [[ -f "$root/server/jarvis/maintenance.py" ]]; then
+        export JARVIS_REUSE_SOURCE=1
+      else
+        echo '  ·  检测到旧版。升级请先运行以下命令，再重新安装。'
+        echo '     git -C "$HOME/Library/Application Support/JarvisServer/source" pull --ff-only --no-tags'
+      fi
     else
       mkdir -p "$(dirname "$root")"
       local git_auth=(git)
       if command -v gh >/dev/null && gh auth status --hostname github.com >/dev/null 2>&1; then
         git_auth+=(-c credential.helper= -c 'credential.helper=!gh auth git-credential')
       fi
-      echo "正在下载私有仓库 Jarvis…"
+      local transient=no
+      if [[ -t 1 && "${TERM:-dumb}" != dumb && -z "${NO_COLOR+x}" ]]; then
+        transient=yes
+        printf '  \033[1;36m›\033[0m  正在获取 Jarvis…'
+      else
+        echo "  ›  正在获取 Jarvis…"
+      fi
       GIT_TERMINAL_PROMPT=0 "${git_auth[@]}" clone --quiet --no-tags --single-branch \
-        --depth 1 --branch "$branch" "$repo" "$root" </dev/null || {
+        --depth 1 --branch "$branch" "$repo" "$root" </dev/null >/dev/null 2>&1 || {
+        if [[ "$transient" == yes ]]; then printf '\r\033[2K'; fi
         echo "下载失败，请用有仓库权限的账号执行 gh auth login 后重试。" >&2
         return 1
       }
+      if [[ "$transient" == yes ]]; then printf '\r\033[2K'; fi
     fi
   fi
   if [[ ! -x "$root/server/jarvis/jarvis.sh" ]]; then
@@ -49,6 +62,7 @@ install_jarvis() {
     return 1
   fi
   if [[ "$start_now" == yes ]]; then
+    export JARVIS_SETUP_TITLE="安装与启动"
     "$root/server/jarvis/jarvis.sh" "$@" </dev/null
     # In a piped install stdin carries the script. Read first-run choices only from a terminal.
     if [[ ! -t 0 && -t 1 && -r /dev/tty ]]; then

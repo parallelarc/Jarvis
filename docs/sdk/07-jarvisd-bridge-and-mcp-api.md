@@ -141,7 +141,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ### 3.4 重传与留存
 
-**主机交接**　收到新机的上线申请后，旧机检查桥接待办及 Codex 主对话。空闲时停止收件并关闭监听，断开现有 WebSocket。失去上线资格后拒绝 HTTP 和本机工具调用，在 `turn/start` 与 `turn/steer` 前再次核对登记。登记和续期均不传递 Codex 对话标识或摘要。换机后仍需更新手机地址和凭据。
+**主机交接**　收到新机的上线申请后，旧机检查桥接待办及 Codex 主对话。空闲时停止收件并关闭监听，断开现有 WebSocket。失去上线资格后拒绝 HTTP 和本机工具调用，在 `turn/start` 与 `turn/steer` 前再次核对登记。登记和续期均不传递 Codex 对话标识或摘要。换机后仍需更新手机地址和凭据。加入方[卸载并清理数据](../../server/jarvis/README.md#更新与卸载)时通过 `leave` 释放自己的登记。固定主机仍有其他成员时保留登记中心。
 
 **断线补交**　[手机待发队列](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceOutbox.kt)在发送前保存已编码的文件请求。WebSocket 不可用时尝试 HTTP，重连后按原标识重发。HTTP 补交时若眼镜桥接与手机合成能力未就绪，关闭本轮播报与投屏。Mac 确认接收后删除对应待发项。已摘下、停止或被新一轮取代的输入按 `deferred` 补交。
 
@@ -159,7 +159,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 [注册脚本](../../server/jarvis/register_mcp.py)从[眼镜工具包](../../server/jarvis/device_mcp/glasses/__init__.py)生成唯一的 [`jarvis_glasses` 入口](../../server/jarvis/mcp_glasses.py)及加载标识。逐项定义见 [MCP 工具契约](../MCP.md)。设备内部的手机、手环和设置接口不单独导出。
 
-1. 通过 `config/read` 检查已有配置。注册使用服务当前虚拟环境的解释器。自定义端口和令牌文件位置随配置传入，不写入令牌值。配置一致时跳过重复写入和重载。只有 `jarvis_phone` 的 `args` 恰好指向本仓库旧手机脚本且仍启用时，才在 `config/batchWrite` 中把其 `enabled` 改为 `false`。同名但参数不同的配置保留。仅为 `jarvis_glasses` 配置 `tool_timeout_sec = 480`，覆盖定时录像与原件传送的等待时间。核对新装、升级、实际加载范围及其他服务不受影响。
+1. 通过 `config/read` 检查已有配置。注册使用服务当前虚拟环境的解释器。自定义端口和令牌文件位置随配置传入，不写入令牌值。配置一致时跳过重复写入和重载。只有 `jarvis_phone` 的 `args` 恰好指向本仓库旧手机脚本且仍启用时，才在 `config/batchWrite` 中把其 `enabled` 改为 `false`。同名但参数不同的配置保留。仅为 `jarvis_glasses` 配置 `tool_timeout_sec = 480`，覆盖定时录像与原件传送的等待时间。[卸载](../../server/jarvis/maintenance.py)按脚本路径与注册标记识别本机工具，核对无关配置不变后移除对应注册。核对新装、升级、实际加载范围及其他服务不受影响。
 2. [注册器](../../server/jarvis/device_mcp/registry.py)把显式的 `read` 和 `direct` 映射为 `approve`，其他工具默认为 `prompt`。检查 Codex 实际请求、应答和执行结果。设备调用配置不能代替用户授权。
 3. `glasses_status` 以 `lastReported` 返回 Mac 最近收到的状态。连接可用时通过 `glasses.control` 的 `runtime_status` 获取[手机运行状态](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/RuntimeStatus.kt)与当前交互。检查采样时间、实际播放路由、设备能力及 `runtimeError`，切勿把可用蓝牙设备当作正在播放的设备。
 

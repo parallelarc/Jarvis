@@ -29,7 +29,7 @@ def _server_cfg(py: str, script: Path, service: DeviceService) -> dict:
     env = {"JARVIS_MCP_REV": _revision(script)}
     if os.environ.get("JARVIS_PORT", "18768") != "18768":
         env["JARVIS_PORT"] = os.environ["JARVIS_PORT"]
-    if "JARVIS_SECRETS_DIR" in os.environ:
+    if "JARVIS_SECRETS_DIR" in os.environ or TOKEN_FILE != HERE.parents[1] / "secrets/jarvis.token":
         env["JARVIS_TOKEN_FILE"] = str(TOKEN_FILE)
     return {
         "command": py,

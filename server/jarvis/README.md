@@ -1,6 +1,6 @@
 # Jarvis 的 Mac 服务
 
-> **本文维护规则（Agent）**　运行依赖、启动方式或服务行为变化时，对照[安装入口](jarvis.sh)、[服务管理](manage.py)、[主机登记](hosts.py)、[迁移工具](migration.py)和[服务入口](jarvisd.py)更新步骤及验证边界。只记录可复用的操作，不记录特定机器的配置或运行结果。（[项目总纲](../../AGENTS.md)）
+> **本文维护规则（Agent）**　运行依赖、启动方式或服务行为变化时，对照[安装入口](jarvis.sh)、[服务管理](manage.py)、[更新与卸载](maintenance.py)、[终端界面](terminal.py)、[主机登记](hosts.py)、[迁移工具](migration.py)和[服务入口](jarvisd.py)更新步骤及验证边界。只记录可复用的操作，不记录特定机器的配置或运行结果。（[项目总纲](../../AGENTS.md)）
 
 ## 运行条件
 
@@ -41,14 +41,14 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 ## 主机登记与手动上线
 
-执行 `jarvis start`，首次在终端选择一次。以后沿用本机身份，已经上线时再次执行会显示连接地址，不重启服务。
+执行 `jarvis start`，首次在终端选择一次。用 ↑ ↓ 或数字选择，回车确认，按 q 取消。窄窗口、无颜色模式或不支持光标控制的终端使用数字提示。设置 `NO_COLOR=1` 可关闭颜色。以后沿用本机身份，已经上线时再次执行会显示连接地址，不重启服务。
 
 | 首次选择 | 何时使用 | 操作 |
 | --- | --- | --- |
 | 1 设为固定主机 | 首次部署，推荐在 Mac mini 上选 | 建立唯一登记中心并以 `main` 登记本机。只用这台 Mac 时无需 SSH。 |
 | 2 加入已有的固定主机 | 已有登记中心，想让另一台 Mac 也可以接管 | 填写固定主机的 SSH 别名和本机唯一别名。SSH 须已验证主机密钥，能免交互登录同一用户并执行 `~/.local/bin/jarvis`。 |
 
-多个登记中心之间没有互斥。回车取消选择。没有交互终端时不会自动新建登记中心。脚本可先用 `jarvis hosts init main` 或 `jarvis hosts join mini laptop` 单独登记，再执行 `jarvis start`。其中 `mini` 是 SSH 别名，`laptop` 是本机别名。不要用设备序列号命名。
+多个登记中心之间没有互斥。未选择角色时直接回车会取消登记。没有交互终端时不会自动新建登记中心。脚本可先用 `jarvis hosts init main` 或 `jarvis hosts join mini laptop` 单独登记，再执行 `jarvis start`。其中 `mini` 是 SSH 别名，`laptop` 是本机别名。不要用设备序列号命名。
 
 **从旧版升级。** 已有登记中心时，在桥接空闲后执行 `jarvis stop`，先更新登记机，再更新其余主机。登记中心沿用已有身份，后续写入时清除旧的共享会话摘要。尚未支持主机登记的旧服务无法参与交接，切换前须在空闲时执行 `jarvis disable` 停止旧版并移除已有登录项。未注册命令时在仓库根目录用 `server/jarvis/jarvis.sh disable`。不要在每台 Mac 各建一份登记中心，不同中心之间没有互斥。
 
@@ -64,7 +64,13 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 ## 操作及影响
 
-日常只需 `jarvis start` 上线、`jarvis stop` 下线、`jarvis status` 查看状态。直接执行 `jarvis` 也能查看状态。
+| 常用命令 | 用途 |
+| --- | --- |
+| `jarvis start` | 手动上线，首次使用时引导登记 |
+| `jarvis stop` | 下线并保留本机数据 |
+| `jarvis status` 或 `jarvis` | 查看服务和设备状态 |
+| `jarvis update` | [检查并更新](#更新与卸载)，保持当前运行状态 |
+| `jarvis uninstall` | [卸载](#更新与卸载)，选择是否保留本机数据 |
 
 <details>
 <summary>维护与排查命令（jarvis help --all）</summary>
@@ -89,9 +95,26 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 **仅手动启动。** 临时任务配置位于 `~/Library/Application Support/JarvisServer/session.plist`，由启动命令显式加载和运行。不会在登录、开机、进程异常退出或重连时自动启动。重启 Mac 后需登录、解锁并执行 `jarvis start`。主机需保持通电、唤醒且网络可用。手机在网络切换后仍按[连接就绪规则](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#连接就绪与熄屏)重连。
 
-**连接参数。** 默认端口为 `18768`。使用自定义 `JARVIS_PORT`、`JARVIS_APP_SUPPORT`、`JARVIS_SECRETS_DIR`、`JARVIS_MODELS_HOME` 或 `JARVIS_CODEX_SOCK` 时，在每次管理操作中使用相同环境，目录和套接字用绝对路径。安装时会把这些非秘密参数传给后台进程。服务使用本机令牌文件，默认位于仓库的 `secrets/jarvis.token`。请勿把令牌值写进命令行、登录项或备份。
+**连接参数。** 默认端口为 `18768`。使用自定义 `JARVIS_PORT`、`JARVIS_APP_SUPPORT`、`JARVIS_SECRETS_DIR`、`JARVIS_MODELS_HOME` 或 `JARVIS_CODEX_SOCK` 时，在每次管理操作中使用相同环境，目录和套接字用绝对路径。安装时会把这些非秘密参数传给后台进程。管道新安装的令牌位于 `~/Library/Application Support/JarvisServer/secrets/jarvis.token`。本地仓库安装使用仓库内的 `secrets/jarvis.token`。已有安装继续沿用原文件。请勿把令牌值写进命令行、登录项或备份。
 
 连接 USB 调试手机时，管理命令会尝试维护本端口的反向转发。用 `JARVIS_SKIP_USB_REVERSE=1 jarvis restart` 可跳过本次转发操作。已有转发需另行核对。服务启动后支持[镜片联网验证](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#镜片联网验证)，实际站点响应、手机回执和眼镜联网结果应分别检查。
+
+## 更新与卸载
+
+**更新**　执行 `jarvis update`。管道安装会跟随安装分支，默认是 `main`。开发仓库只在 `main` 上更新。需要能访问私有仓库。更新会核对仓库来源、工作区和提交历史，在临时目录检查新版代码和依赖，再快进到已检查的提交。遇到本地改动、分叉或依赖校验失败时保留原代码。没有 Git 记录的安装包需用新版安装包更新。
+
+更新不会发起接管或重启。已在线时，在空闲后运行 `jarvis restart` 加载新版。离线时下次 `jarvis start` 生效。多机部署请先更新固定主机。若管道安装的旧命令尚不支持 `update`，在有仓库访问权限的终端一次性运行 `git -C "$HOME/Library/Application Support/JarvisServer/source" pull --ff-only --no-tags`，再用 `jarvis install` 检查依赖。
+
+**卸载**　执行 `jarvis uninstall`，选择后回车。按 q 取消。桥接有任务、待确认操作或无法确认运行状态时会停止卸载。卸载会停止本机桥接，移除对应的工具注册、命令、安装器追加的 PATH 配置及专用 Python 环境。管道安装的干净源码副本会一并移除。用户开发仓库、含本地内容的副本、Codex 登录和对话始终保留。
+
+| 选择 | 结果 |
+| --- | --- |
+| 1 保留数据（默认） | 保留主机登记、令牌、主对话绑定、语音偏好、日志及媒体归档。同一安装方式重装后可继续使用。 |
+| 2 删除本机数据 | 输入 `DELETE` 后删除上述默认位置的 Jarvis 数据。重装后需重新登记主机、绑定新对话并按需更新手机凭据。 |
+
+手动安装的模型、备份、自定义资料目录和无法确认归属的文件保留。卸载不会重启 Codex，已打开的客户端可能需要刷新工具列表。无交互终端时须显式使用 `jarvis uninstall --keep-data`。仅在确认永久清理默认数据时使用 `jarvis uninstall --purge --yes`。
+
+**多台 Mac**　固定主机下线后仍负责登记。另一台 Mac 在线时禁止卸载固定主机。保留数据卸载后，其他 Mac 需等固定主机重装才可上线。要永久清理整组，先在各加入方删除本机数据以退出登记，再清理固定主机。退出时需要能通过 SSH 连接已更新的固定主机。
 
 ## 迁移到另一台 Mac
 
