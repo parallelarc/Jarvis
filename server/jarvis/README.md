@@ -87,7 +87,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 | `hosts` | 查看本机登记记录和已有 SSH 组的成员。独立安装的其他 Mac 由 Tailscale 发现。 |
 | `start`、`promote` | 手动申请接管并显示手机连接地址。 |
 | `status` | 查看本机角色、服务响应和主对话绑定，显示手机和眼镜最近的连接状态。 |
-| `doctor` | 另查 Python 依赖、Codex 登录和本机主对话可读性、MCP 配置、Tailscale 和可选转写模型。核心检查失败时返回非零。不会开启麦克风或进行试播。 |
+| `doctor` | 另查 Python 依赖、Codex 登录和本机主对话可读性、MCP 配置和可选转写模型。使用与自动接管相同的命令核对 [Tailscale 状态](../../docs/sdk/08-pitfalls-and-troubleshooting.md)。核心检查失败时返回非零。不会开启麦克风或进行试播。 |
 | `addresses` | 在本机显示候选地址。请勿公开设备地址或令牌。 |
 | `restart` | 空闲时重新加载代码，手机会短暂断开。无法确认旧服务空闲时保留现状。 |
 | `stop`、`demote` | 停止本机桥接并交还上线资格，保留主机身份。 |

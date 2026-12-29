@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import subprocess
 import tempfile
 from threading import Event
@@ -29,6 +28,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
+import tailscale_cli
 from hosts import HostError, Session
 from runtime_paths import APP_SUPPORT, REPO_ROOT, TOKEN_FILE
 from codex_hub import RETRY_ACTIVITY, VOICE_DIRECT_NOTE, VOICE_TURN_LABEL, CodexHub, resolve_jarvis_version
@@ -148,18 +148,13 @@ def detect_mac_endpoints(port: int = PORT, *, ttl_sec: float = 30.0) -> dict[str
                 lan_ip = out
                 break
     ts_ip = ""
-    for bin_path in (
-        "/Applications/Tailscale.app/Contents/MacOS/tailscale",
-        "/usr/local/bin/tailscale",
-        "/opt/homebrew/bin/tailscale",
-    ):
-        if Path(bin_path).is_file():
-            with contextlib.suppress(Exception):
-                out = subprocess.check_output([bin_path, "ip", "-4"], text=True, stderr=subprocess.DEVNULL, timeout=0.35).strip()
-                first_line = out.splitlines()[0].strip() if out else ""
-                if first_line and is_tailscale_ip(first_line):
-                    ts_ip = first_line
-                    break
+    for bin_path in tailscale_cli.candidates():
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+            out = tailscale_cli.output(bin_path, "ip", "-4", timeout=0.35).strip()
+            first_line = out.splitlines()[0].strip() if out else ""
+            if first_line and is_tailscale_ip(first_line):
+                ts_ip = first_line
+                break
     result = {
         "port": port,
         "macLanIp": lan_ip or "127.0.0.1",
@@ -208,17 +203,6 @@ def is_tailscale_ip(host: str) -> bool:
     return addr in _TAILSCALE_IPV6_NET
 
 
-def _find_tailscale_cli() -> str:
-    for candidate in (
-        "/Applications/Tailscale.app/Contents/MacOS/tailscale",
-        "/usr/local/bin/tailscale",
-        "/opt/homebrew/bin/tailscale",
-    ):
-        if Path(candidate).is_file():
-            return candidate
-    return shutil.which("tailscale") or ""
-
-
 def _parse_tailscale_status_ips(raw_json: str) -> frozenset[str] | None:
     """Extract normalized Self + Peer Tailscale IPs from `tailscale status --json` output."""
     try:
@@ -257,18 +241,10 @@ def _verified_tailnet_ips(*, ttl_sec: float = 60.0) -> frozenset[str]:
         return _TAILNET_PEER_CACHE[1]
 
     peer_ips: frozenset[str] | None = None
-    cli = _find_tailscale_cli()
+    cli = tailscale_cli.find()
     if cli:
-        sub_env = dict(os.environ)
-        sub_env.setdefault("HOME", str(Path.home()))
-        with contextlib.suppress(Exception):
-            out = subprocess.check_output(
-                [cli, "status", "--json"],
-                text=True,
-                stderr=subprocess.DEVNULL,
-                timeout=0.35,
-                env=sub_env,
-            )
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+            out = tailscale_cli.output(cli, "status", "--json", timeout=0.35)
             parsed = _parse_tailscale_status_ips(out)
             if parsed:
                 peer_ips = parsed

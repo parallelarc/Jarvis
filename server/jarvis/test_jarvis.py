@@ -3292,7 +3292,7 @@ class JarvisHubTests(unittest.TestCase):
 
         # A local tunnel is insufficient when peer verification fails. Token-based access still works.
         auto_state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
-        with patch("jarvisd._TAILNET_PEER_CACHE", None), patch("jarvisd._find_tailscale_cli", return_value=""), patch(
+        with patch("jarvisd._TAILNET_PEER_CACHE", None), patch("tailscale_cli.find", return_value=""), patch(
             "jarvisd.detect_mac_endpoints", return_value={"macTailscaleIp": "100.108.131.12"}
         ):
             self.assertFalse(auto_state.check_request_auth(client_host="100.106.230.36"))

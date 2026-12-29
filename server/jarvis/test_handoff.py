@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import json
+import os
+import subprocess
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -20,6 +22,26 @@ class NetworkTests(unittest.TestCase):
     def parse(self):
         return handoff.parse_status(json.dumps(self.status).encode())
 
+    def test_background_job_forces_cli_only_in_the_subprocess(self):
+        def command(args, *, env, **kwargs):
+            self.assertEqual(args, ["test", "status", "--json"])
+            return json.dumps(self.status) if env.get("TAILSCALE_BE_CLI") == "1" else "GUI"
+
+        with patch.dict(os.environ, {"HOME": "/sample"}, clear=True), \
+                patch("tailscale_cli.find", return_value="test"), patch("subprocess.check_output", side_effect=command):
+            self.assertEqual(handoff.network(), self.parse())
+            self.assertNotIn("TAILSCALE_BE_CLI", os.environ)
+
+    def test_unusable_output_and_timeout_do_not_bypass_handoff_or_log_details(self):
+        with patch("tailscale_cli.find", return_value="test"), patch("subprocess.check_output") as command:
+            command.return_value = "unexpected-private-output"
+            with self.assertRaisesRegex(HostError, "状态格式异常") as error:
+                handoff.network()
+            self.assertNotIn("unexpected-private-output", str(error.exception))
+            command.side_effect = subprocess.TimeoutExpired("test", 2)
+            with self.assertRaisesRegex(HostError, "超时"):
+                handoff.network()
+
     def test_only_the_owners_online_personal_macs_are_eligible(self):
         self.assertEqual(self.parse().peers, {"100.64.0.2"})
         for fields in (dict(UserID=8), dict(Online=False), dict(Tags=["tag:server"]),
@@ -34,7 +56,7 @@ class NetworkTests(unittest.TestCase):
             self.status["Self"] = dict(self.me, **changes)
             with self.assertRaises(HostError):
                 self.parse()
-        with patch("jarvisd._find_tailscale_cli", return_value="test"), \
+        with patch("tailscale_cli.find", return_value="test"), \
                 patch("subprocess.check_output", side_effect=OSError), self.assertRaises(HostError):
             handoff.network()
 
