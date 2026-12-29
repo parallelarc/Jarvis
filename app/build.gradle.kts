@@ -57,12 +57,15 @@ val gitHeadEpochSec = gitOutput("log", "-1", "--format=%ct").toLongOrNull()
 val resolvedVersionName = stripLeadingTagV(envVersionName ?: gitDescribeRaw.ifEmpty { "dev" })
 val resolvedVersionCode = envVersionCode ?: deriveVersionCode(resolvedVersionName, gitHeadEpochSec)
 val resolvedIsTagged = envVersionName != null || gitExactTagRaw.isNotEmpty()
+val neuBundle = rootProject.file(".gradle/neutts")
+val hasNeuTts = neuBundle.isDirectory
 
 android {
     namespace = "com.parallelarc.jarvis"
 
     defaultConfig {
         applicationId = "com.macedonga.visor.lab"
+        buildConfigField("boolean", "HAS_NEUTTS", hasNeuTts.toString())
         // Preserve the installed application identity and derive version metadata automatically from Git tags.
         versionCode = resolvedVersionCode
         versionName = resolvedVersionName
@@ -101,6 +104,20 @@ android {
             // Phones only; the emulator runs debug builds.
             ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
         }
+    }
+
+    // Only include the verified local bundle produced by app/prepare-neutts.sh.
+    if (hasNeuTts) {
+        check(neuBundle.resolve("assets/neutts/manifest.json").isFile() &&
+            neuBundle.resolve("lib/arm64-v8a/libjarvis_neutts.so").isFile()) { "Incomplete NeuTTS bundle" }
+        check(neuBundle.resolve("assets/neutts").listFiles()?.filter { it.extension == "mtv" }?.singleOrNull()?.name == "mei.mtv") {
+            "Rebuild the Mei voice bundle with app/prepare-neutts.sh"
+        }
+        sourceSets.getByName("main") {
+            assets.srcDir(neuBundle.resolve("assets"))
+            jniLibs.srcDir(neuBundle.resolve("lib"))
+        }
+        androidResources.noCompress += "gguf"
     }
 
     // Shell-only experiments are absent from every standard APK.

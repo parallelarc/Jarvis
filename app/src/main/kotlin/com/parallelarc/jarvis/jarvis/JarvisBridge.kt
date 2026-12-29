@@ -174,7 +174,6 @@ data class JarvisState(
         macTailscaleUrl = "",
     )
 
-    val voiceLabel: String get() = "小爱语音引擎"
     val playbackError: String? get() = lastError.takeIf { it.startsWith("语音播报") || it.startsWith("语音播放") }
     val active: Boolean get() = phase != JarvisPhase.IDLE
     val hasMultiPageHud: Boolean get() = hudShowingDeck && hudPageCount > 1
@@ -318,7 +317,33 @@ class JarvisBridge @Inject constructor(
     @Volatile private var localHudPageOffsets: List<Int> = listOf(0)
 
     private val thinkingHud = ThinkingHud()
-    private val phoneTts = XiaoAiTts(context)
+    private val xiaoAi = XiaoAiTts(context)
+    internal val neuAvailable = BuildConfig.HAS_NEUTTS && android.os.Process.is64Bit() &&
+        "arm64-v8a" in android.os.Build.SUPPORTED_ABIS
+    private val _speechVoice = MutableStateFlow(restoreSpeechVoice())
+    internal val speechVoice = _speechVoice.asStateFlow()
+
+    private fun restoreSpeechVoice(): SpeechVoice {
+        val saved = prefs.getString("speech_voice", null)
+        val voice = SpeechVoice.saved(saved, neuAvailable)
+        if (saved == "wei" || saved == "hao") prefs.edit().putString("speech_voice", voice.id).apply()
+        return voice
+    }
+
+    internal fun selectVoice(voice: SpeechVoice) {
+        if (_state.value.active || voice == _speechVoice.value) return
+        if (!neuAvailable && voice != SpeechVoice.XIAO_AI) return
+        prefs.edit().putString("speech_voice", voice.id).apply()
+        _speechVoice.value = voice
+        _state.update { if (it.playbackError != null) it.copy(lastError = "") else it }
+        prepareVoice()
+        scope.launch { pushDeviceState() }
+    }
+
+    private fun prepareVoice() {
+        if (_speechVoice.value == SpeechVoice.XIAO_AI) xiaoAi.prepare(scope)
+        else if (neuAvailable) NeuTts.prepare(context, scope)
+    }
 
     // The phone segments glasses input locally. Only the finished file crosses the tunnel.
     @Volatile private var activeTurnAutoEndpoint: Boolean = true
@@ -967,7 +992,7 @@ class JarvisBridge @Inject constructor(
         }
         if (!watchingDevice) {
             watchingDevice = true
-            phoneTts.prepare(scope)
+            prepareVoice()
             assistant.setBridgeActive(true)
             assistant.wakeWord.onSessionStateChanged = { sid, isOpen ->
                 recordWakeSessionOpenState(sid, isOpen)
@@ -1409,7 +1434,7 @@ class JarvisBridge @Inject constructor(
             // utterances as compressed files instead of streaming live microphone PCM.
             // Compatibility token for text-only downlink on existing Mac bridges.
             .put("ttsEngine", "phone_edge")
-            .put("ttsBackend", "xiaomi")
+            .put("ttsBackend", _speechVoice.value.backend)
             .put("voiceQuestions", true)
             .put("assetTransfer", true)
             .put("conversationEnd", true)
@@ -1517,7 +1542,7 @@ class JarvisBridge @Inject constructor(
                 }
                 lensImage.dismiss()
                 if (msg.optString("mode") == "phone") {
-                    // The Mac sends text clauses. XiaoAi synthesizes them locally.
+                    // The Mac sends text clauses. The selected voice synthesizes them on the phone.
                     startPhoneSpeech(turnId, msg)
                 } else {
                     startLocalSpeaker(ws, turnId)
@@ -2839,7 +2864,7 @@ class JarvisBridge @Inject constructor(
         ensureStarted()
         if (!hasGlasses() || _state.value.active || phoneSpeech != null) return
         val turnId = "preview-${System.currentTimeMillis()}"
-        val clauses = listOf("一、二、三、四、五。", "现在是第二句，播报结束。")
+        val clauses = listOf("你好，我是贾维斯。", "今天下午三点半，我们一起去散步吧。")
         stopLocalSpeaker()
         _state.update { cur ->
             cur.copy(
@@ -2950,7 +2975,7 @@ class JarvisBridge @Inject constructor(
     }
 
     /**
-     * One phone-rendered speech turn: jarvisd streams text and [XiaoAiTts] prepares the next clause while the current
+     * One phone-rendered speech turn: jarvisd streams text and the chosen voice prepares the next clause while the current
      * one plays over the glasses' A2DP link. The local lens document flips pages in
      * step with `AudioTrack.playbackHeadPosition`. Zero audio bytes cross the tunnel.
      */
@@ -2960,6 +2985,12 @@ class JarvisBridge @Inject constructor(
         private val notifyServerDone: Boolean,
     ) {
         private val cancelled = AtomicBoolean(false)
+        // Each turn keeps exactly one renderer. Never replay a partially spoken sentence in another voice.
+        private val voice = _speechVoice.value
+        private val render = voice.renderer(
+            xiaoAi = xiaoAi::synthesize,
+            neu = { text, emit -> NeuTts.synthesize(context, text, emit) },
+        )
         private val cleaner = StreamingSpeechCleaner()
         private val offsets = SpeechOffsets()
         private val timing = voiceTiming?.takeIf { notifyServerDone && it.turnId == turnId }
@@ -2996,7 +3027,7 @@ class JarvisBridge @Inject constructor(
                 maxConcurrentSynthesis = 1,
                 synthesize = { text, emit ->
                     // The queue has a single producer. Never skip a failed sentence and read on.
-                    if (lastClauseError == null) phoneTts.synthesize(text, emit)
+                    if (lastClauseError == null && !trackBroken) render(text, emit)
                 },
                 onPcm = { pcm -> write(pcm) },
                 onClauseError = { clause, err ->
@@ -3181,7 +3212,7 @@ class JarvisBridge @Inject constructor(
                 if (hadSpeakableClause && writtenBytes == 0L) {
                     val errSummary = when {
                         trackBroken -> "语音播放设备初始化失败，请检查蓝牙或媒体音量"
-                        else -> "语音播报失败，请检查小爱语音引擎和离线中文音色"
+                        else -> "语音播报未完成（${voice.title}）"
                     }
                     runCatching { Log.w("JarvisTts", "turn=$turnId finished with 0 PCM bytes: $errSummary") }
                     _state.update { it.copy(lastError = errSummary) }

@@ -36,6 +36,7 @@ import com.parallelarc.jarvis.core.media.ConfigBusy
 import com.parallelarc.jarvis.outside.ROBUSTA
 import com.parallelarc.jarvis.settings.ActionPill
 import com.parallelarc.jarvis.settings.JarvisSheet
+import com.parallelarc.jarvis.settings.PillsRow
 import com.parallelarc.jarvis.settings.RowFrame
 import com.parallelarc.jarvis.settings.Rows
 import com.parallelarc.jarvis.settings.SectionLabel
@@ -202,6 +203,7 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
     var editingToken by remember { mutableStateOf(false) }
     val addressTitle = if (cfg.autoDiscover) "备用服务地址" else "手动服务地址"
     val tokenTitle = if (cfg.autoDiscover) "备用地址令牌" else "访问令牌"
+    val voice by bridge.speechVoice.collectAsStateWithLifecycle()
     val previewAvailable by bridge.voicePreviewAvailable.collectAsStateWithLifecycle(initialValue = false)
     var armingRobusta by remember { mutableStateOf(false) }
     var robustaNote by remember { mutableStateOf<String?>(null) }
@@ -318,15 +320,26 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
                     sub = "显示收音状态和回答。长回答随播报自动翻页，也可在手机上手动翻页",
                 )
             },
+            if (bridge.neuAvailable || voice != SpeechVoice.XIAO_AI) row {
+                PillsRow(
+                    title = "播报音色",
+                    options = SpeechVoice.entries.filter { bridge.neuAvailable || it == SpeechVoice.XIAO_AI }
+                        .map { it to it.title },
+                    selected = voice,
+                    onPick = bridge::selectVoice,
+                    locked = st.active,
+                    sub = if (!bridge.neuAvailable && voice != SpeechVoice.XIAO_AI) "此安装包不支持所选音色" else voice.detail,
+                )
+            } else null,
             {
                 ValueRow(
-                    title = st.voiceLabel,
+                    title = "眼镜试听",
                     value = when {
                         !previewAvailable -> "请先佩戴眼镜"
                         st.active -> "使用中"
                         else -> "试听"
                     },
-                    sub = "通过眼镜试听中文播报。小爱可能联网合成",
+                    sub = if (bridge.neuAvailable) null else voice.detail,
                     problem = st.playbackError,
                     onClick = if (previewAvailable && !st.active) bridge::previewVoice else null,
                 )
