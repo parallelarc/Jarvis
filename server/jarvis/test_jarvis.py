@@ -86,11 +86,16 @@ class FakeCodexHub:
         self.master_thread_id = "thread-jarvis-master-01"
         self.master_name = "Jarvis · 眼镜主控"
         self.master_cwd = "/Users/rjv/Projects"
+        self.reasoning_effort = "medium"
         self.active_turn_id: str | None = None
         self.asked: list[str] = []
         self.asked_images: list[list[str]] = []
         self.steered_images: list[tuple[str, list[str]]] = []
         self.recorded_turns: list[dict] = []
+
+    def set_reasoning_effort(self, effort: str) -> str:
+        self.reasoning_effort = effort
+        return effort
 
     async def read_master_history(self, limit: int = 80) -> dict:
         from pathlib import Path
@@ -2750,8 +2755,10 @@ class JarvisHubTests(unittest.TestCase):
             self.assertEqual(asyncio.run(ask(conn, local_audio_path=str(audio), local_image_paths=[str(image)])), "好的。")
             self.assertEqual([p for m, p in conn.calls if m == "thread/resume"],
                              [{"threadId": "thread-jarvis-master-01", "excludeTurns": True}])
+            turn_start = [params for method, params in conn.calls if method == "turn/start"][0]
+            self.assertEqual(turn_start["effort"], "medium")
             self.assertEqual(
-                [params for method, params in conn.calls if method == "turn/start"][0]["input"],
+                turn_start["input"],
                 [
                     {"type": "text", "text": VOICE_DIRECT_NOTE},
                     {"type": "localImage", "path": str(image)},
@@ -2770,10 +2777,13 @@ class JarvisHubTests(unittest.TestCase):
             asyncio.run(ask(legacy))
             self.assertEqual([m for m, _ in legacy.calls], ["thread/resume", "thread/resume", "turn/start"])
             self.assertNotIn("excludeTurns", legacy.calls[1][1])
+            self.assertEqual(legacy.calls[2][1]["effort"], "medium")
 
             plain = RecordingConn()
             asyncio.run(ask(plain))
-            self.assertEqual([i["type"] for i in [params for method, params in plain.calls if method == "turn/start"][0]["input"]], ["text"])
+            plain_start = [params for method, params in plain.calls if method == "turn/start"][0]
+            self.assertEqual(plain_start["effort"], "medium")
+            self.assertEqual([i["type"] for i in plain_start["input"]], ["text"])
 
         thread = {
             "turns": [
@@ -3540,6 +3550,89 @@ class JarvisHubTests(unittest.TestCase):
                 asyncio.run(hub.ensure_master_thread())
             hub.conn.call.assert_awaited_once_with("thread/read", {"threadId": "bound", "includeTurns": False})
             self.assertEqual(hub.master_thread_id, "bound")
+
+    def test_reasoning_effort_config_syncs_over_ws_and_http_and_persists(self) -> None:
+        import asyncio
+        import tempfile
+        from unittest.mock import AsyncMock
+        from codex_hub import CodexHub
+
+        with tempfile.TemporaryDirectory() as td:
+            state_file = Path(td) / "master_thread.json"
+            hub = CodexHub(state_file=state_file)
+            hub.conn = AsyncMock()
+            hub.conn.call.side_effect = [{"thread": {"id": "master-effort-1"}}, {}]
+            self.assertEqual(hub.reasoning_effort, "medium")
+            self.assertEqual(hub.set_reasoning_effort("HIGH"), "high")
+            self.assertEqual(hub.set_reasoning_effort("invalid"), "medium")
+            self.assertEqual(hub.set_reasoning_effort("xhigh"), "xhigh")
+            asyncio.run(hub.ensure_master_thread())
+            self.assertEqual(
+                hub.conn.call.await_args_list[0].args[1]["config"],
+                {"model_reasoning_effort": "xhigh"},
+            )
+            reloaded = CodexHub(state_file=state_file)
+            self.assertEqual(reloaded.reasoning_effort, "xhigh")
+            reloaded.set_reasoning_effort("low")
+            self.assertEqual(CodexHub(state_file=state_file).reasoning_effort, "low")
+
+        codex = FakeCodexHub()
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=codex)
+        app = create_app(state)
+        headers = {"Authorization": f"Bearer {TEST_TOKEN}"}
+        with TestClient(app) as client:
+            self.assertEqual(client.get("/api/v1/reasoning").status_code, 401)
+            self.assertEqual(client.post("/api/v1/reasoning", json={"effort": "low"}).status_code, 401)
+            r0 = client.get("/api/v1/reasoning", headers=headers)
+            self.assertEqual(r0.status_code, 200)
+            self.assertEqual(r0.json()["effort"], "medium")
+            self.assertEqual(r0.json()["supportedEfforts"], ["low", "medium", "high", "xhigh"])
+
+            bad = client.post("/api/v1/reasoning", json={"effort": "ultra"}, headers=headers)
+            self.assertEqual(bad.status_code, 400)
+            self.assertEqual(codex.reasoning_effort, "medium")
+
+            r1 = client.post("/api/v1/reasoning", json={"effort": "high"}, headers=headers)
+            self.assertEqual(r1.status_code, 200)
+            self.assertEqual(r1.json()["effort"], "high")
+            self.assertEqual(state.snapshot()["reasoningEffort"], "high")
+
+            with client.websocket_connect(BRIDGE_URL) as ws:
+                welcome = ws.receive_json()
+                self.assertEqual(welcome["type"], "bridge.welcome")
+                self.assertEqual(welcome["state"]["reasoningEffort"], "high")
+
+                # Older app without reasoningEffort must not overwrite the Mac's setting.
+                ws.send_json(PHONE_DEVICE_STATE)
+                ws.send_json({"type": "ping"})
+                self.assertEqual(ws.receive_json()["type"], "pong")
+                self.assertEqual(codex.reasoning_effort, "high")
+
+                # Newer app device.state syncs offline-selected effort immediately on connect.
+                ws.send_json({**PHONE_DEVICE_STATE, "reasoningEffort": "low"})
+                ws.send_json({"type": "ping"})
+                self.assertEqual(ws.receive_json()["type"], "pong")
+                self.assertEqual(codex.reasoning_effort, "low")
+
+                # Live change over WS pushes state.sync without reconnecting.
+                ws.send_json({"type": "reasoning.set", "effort": "xhigh"})
+                synced = ws.receive_json()
+                self.assertEqual(synced["type"], "state.sync")
+                self.assertEqual(synced["state"]["reasoningEffort"], "xhigh")
+                self.assertEqual(synced["state"]["masterThread"]["reasoningEffort"], "xhigh")
+                self.assertFalse(synced["reasoningChanged"])
+
+                # An HTTP edit reaches the connected phone, and a battery update cannot undo it.
+                posted = client.post("/api/v1/reasoning", json={"effort": "medium"}, headers=headers)
+                self.assertEqual(posted.status_code, 200)
+                update = ws.receive_json()
+                self.assertTrue(update["reasoningChanged"])
+                self.assertEqual(update["state"]["reasoningEffort"], "medium")
+                ws.send_json({**PHONE_DEVICE_STATE, "battery": 75})
+                ws.send_json({"type": "ping"})
+                self.assertEqual(ws.receive_json()["type"], "pong")
+                self.assertEqual(codex.reasoning_effort, "medium")
+        state.tts_executor.shutdown(wait=False)
 
 
 if __name__ == "__main__":
