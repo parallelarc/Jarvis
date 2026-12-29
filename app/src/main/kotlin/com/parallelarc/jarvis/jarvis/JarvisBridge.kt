@@ -1085,7 +1085,14 @@ class JarvisBridge @Inject constructor(
     @Synchronized
     fun retryConnection() {
         if (connectedRoute != null) return
-        if (loopJob?.isActive == true) networkHints?.notifyChange() else restartConnection()
+        if (loopJob?.isActive != true) {
+            restartConnection()
+            return
+        }
+        if (_config.value.autoDiscover) {
+            _state.update { it.copy(discoveryHint = "正在重新查找 Mac…", lastError = "") }
+        }
+        networkHints?.notifyChange()
     }
 
     /** Never send a test for the current Mac to a saved fallback. */

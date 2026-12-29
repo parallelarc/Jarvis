@@ -25,7 +25,7 @@
 
 发现请求和自动连接均绑定该 VPN，不跟随重定向，不带手动令牌。请求头 `X-Jarvis-Discovery: 1` 让 Mac 在健康响应中额外返回 `phoneDiscovery`，按连接来源核对当前[本人 Android 节点](../../server/jarvis/handoff.py)，在 WebSocket 握手时再次核对。仅在服务在线且身份为 `jarvisd` 时尝试连接，收到 `bridge.welcome` 并核对 `state.endpoints.tailscaleUrl` 与目标一致后才发送设备状态。旧服务缺少 `phoneDiscovery` 时沿用其 Tailscale 对端认证。Android 路由本身无法证明设备所有者，自动发现面向可信私人网络。共享网络建议关闭自动跟随、指定可信地址。
 
-**核对连接。** [手机连接页](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)的「当前 Mac 地址」来自收到 `bridge.welcome` 的 WebSocket 所用的服务地址，断线后清空。自动连接、备用连接和手动连接分别标明。点「测试连接」只用这条连接的网络和认证请求 `/api/v1/status`，切换主机后丢弃旧结果。离线时可唤醒重试循环。「我的」可搜索 IP、Mac 或 Tailscale 找到该页。
+**核对连接。** [手机连接页](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)的「当前 Mac 地址」来自收到 `bridge.welcome` 的 WebSocket 所用的服务地址，断线后清空。自动连接、备用连接和手动连接分别标明。点「测试连接」只用这条连接的网络和认证请求 `/api/v1/status`，切换主机后丢弃旧结果。当所有候选都超时或没有路由时，先检查手机网络和 Tailscale。网络恢复后自动重试，也可点「重新查找」。「我的」可搜索 IP、Mac 或 Tailscale 找到该页。
 
 **备用连接。** 没有发现在线服务时，跳过本轮已核对的设备，避免用旧令牌重试已拒绝的地址。[手动选址](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/BridgeLink.kt)先试配置地址，再依次考虑这台 Mac 上报的同网段 Wi-Fi 地址、Tailscale 地址和 USB 回环，去重后逐个尝试。追加局域网地址和回环要求已配置令牌。自动跟随开启时，手动地址和凭据收在「备用连接」内。编辑这两项不会打断已建立的自动连接。自动连接不覆盖手动配置，HTTP 请求仅走当前自动连接。已完成的待发录音按原 Mac 上报的 Tailscale 地址归属，缺少时沿用手动地址。切到其他 Mac 时留在手机，切回后再补交。
 

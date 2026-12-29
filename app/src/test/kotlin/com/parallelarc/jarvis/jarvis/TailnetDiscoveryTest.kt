@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.jarvis
 
+import java.net.SocketTimeoutException
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -80,7 +81,9 @@ class TailnetDiscoveryTest {
         assertFalse(defaults.configured)
         val peers = listOf(first, second)
         var online = ""
-        suspend fun find() = discoverBridge(peers, client) { it.base == online }
+        suspend fun find() = discoverBridge(peers, client) {
+            if (it.base == online) BridgeHealthResult.READY else BridgeHealthResult.UNAVAILABLE
+        }
         assertNull(find().route)
         for (ip in listOf(first, second, first)) {
             online = base(ip)
@@ -88,8 +91,25 @@ class TailnetDiscoveryTest {
             assertEquals(online, result.route?.base)
             assertTrue(result.route!!.discovered)
         }
-        assertTrue(discoverBridge(peers, client) { true }.ambiguous)
+        assertTrue(discoverBridge(peers, client) { BridgeHealthResult.READY }.ambiguous)
         assertTrue(discoverBridge(List(33) { "100.64.5.$it" }, client) { error("no calls") }.ambiguous)
+    }
+
+    @Test fun tailnetTimeoutGivesNetworkGuidanceAndStillAllowsAutomaticRecovery() = runBlocking {
+        val peers = listOf(first, second)
+        val transport = client.newBuilder().addInterceptor { throw SocketTimeoutException() }.build()
+        val down = discoverBridge(peers, transport)
+        assertNull(down.route)
+        assertTrue(down.hint.contains("Tailscale"))
+        assertFalse(down.hint.contains("jarvis start"))
+        assertTrue(down.candidates { listOf(BridgeRoute(base(first), client)) }.isEmpty())
+
+        val offline = discoverBridge(peers, client) { BridgeHealthResult.UNAVAILABLE }
+        assertTrue(offline.hint.contains("jarvis start"))
+        val recovered = discoverBridge(peers, client) {
+            if (it.base == base(second)) BridgeHealthResult.READY else BridgeHealthResult.UNREACHABLE
+        }
+        assertEquals(base(second), recovered.route?.base)
     }
 
     @Test fun rejectOtherServicesOfflineOrDeniedPhonesAndAcceptLegacyPersonalMac() {
@@ -116,9 +136,9 @@ class TailnetDiscoveryTest {
         val rejected = discoverBridge(listOf(first), transport)
         assertEquals(listOf(usb), rejected.candidates { listOf(stale, usb) })
         assertEquals(listOf(stale, usb), DiscoveryResult().candidates { listOf(stale, usb) })
-        val live = discoverBridge(listOf(second), client) { true }
+        val live = discoverBridge(listOf(second), client) { BridgeHealthResult.READY }
         assertEquals(base(second), live.candidates { error("do not read manual credentials") }.single().base)
-        val split = discoverBridge(listOf(first, second), client) { true }
+        val split = discoverBridge(listOf(first, second), client) { BridgeHealthResult.READY }
         assertTrue(split.candidates { error("do not choose a host") }.isEmpty())
     }
 
