@@ -38,7 +38,7 @@
 | 方法与路径 | 用途与行为说明 |
 | --- | --- |
 | `GET /api/v1/health` | 存活探测，返回 `{"ok": true, "service": "jarvisd", "version": "<git-derived>", "phase": ...}` |
-| `GET /api/v1/status` | 全局快照包含当前阶段（`idle\|starting\|recording\|thinking\|speaking`）、转写或占位文字、多页 HUD 页码状态（`hud.pageIndex / pageCount`）、音色配置、手机与眼镜硬件遥测（含端侧能力 `device.ttsEngine / audioInput`）及绑定的 Codex 主控会话。`pendingWork` 标记仍有上传、补交、工具请求或后台工作，单看 `idle` 不足以判断可以交接。 |
+| `GET /api/v1/status` | 全局快照包含当前阶段（`idle\|starting\|recording\|thinking\|speaking`）、转写或占位文字、多页 HUD 页码状态（`hud.pageIndex / pageCount`）、音色配置、当前 Codex 思考强度（`reasoningEffort`）、手机与眼镜硬件遥测（含端侧能力 `device.ttsEngine / audioInput`）及绑定的 Codex 主控会话。`pendingWork` 标记仍有上传、补交、工具请求或后台工作，单看 `idle` 不足以判断可以交接。 |
 | `POST /api/v1/talk/toggle` | 空闲时请求收音，准备或收音中请求停止并提交，思考或播报中请求打断并重开。支持 `source`，默认 `glasses`。另有[手表原型](../../prototypes/watchOS/JarvisWatchApp.swift)使用此接口 |
 | `POST /api/v1/talk/start\|stop\|cancel\|interrupt` | 语音会话控制接口。对上报 `audioInput = "codex_direct"` 的手机，`start` 把 `handsFree / autoEndpoint / noSpeechTimeoutSec` 交给手机端断句，`stop` / `cancel` 只下发 `mic.stop` / `mic.cancel`，由手机完成编码上传或丢弃 |
 | `POST /api/v1/chat/audio` | 补交一段眼镜语音，字段与 `mic.audio` 相同（不含 `type`）。重复文件返回 `duplicate: true`。无效标识、不支持的音频、超限或同标识内容冲突时返回错误。 |
@@ -46,6 +46,7 @@
 | `POST /api/v1/hud/page` | 镜片多页 HUD 翻页控制（`{"action": "next"\|"prev"\|"first"\|"last"\|"goto"\|"close", "page": 0}`）。手机负责分页时，Mac 发送游标，由手机显示本地页。见[手动阅读](05-display-hud-and-virtual-band.md#手动阅读) |
 | `GET /api/v1/history` | 读取主对话历史、关联图片和已交付的视频元数据。可回听的轮次带 `audioName`，能还原原标识时带 `bridgeTurnId`。成功转写后更新问题文字。 |
 | `GET /api/v1/photos/{name}` | 读取按需传回的历史图片或已有的兼容缓存。 |
+| `GET \| POST /api/v1/reasoning` | 查询或设置主对话的 Codex 思考强度（`low\|medium\|high\|xhigh`，默认 `medium`），修改后立即生效并同步 `state.sync`。无效值返回 400。 |
 | `GET \| POST /api/v1/voice` | 查询或设置 Mac 兼容路径的音色与合成模式。手机端固定本地离线音色，忽略这些设置。支持 `preview: true` 试听 |
 | `GET /api/v1/master-thread` | 查询主对话，不支持在手机端重新绑定。 |
 
@@ -85,12 +86,12 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 | Android → Mac | 用途 |
 | --- | --- |
-| `device.state` | 连接、电量、充电盒、音量、镜腿开合 `hinge`、佩戴状态 `mount`、虚拟手环、自定义唤醒词、固件和 `ttsEngine`、`ttsBackend`、`audioInput`、`voiceQuestions`、`conversationEnd`、`assetTransfer`、`fullDuplexBargeIn`、`continuousFollowUp` 等能力。连接和佩戴要分别判断。 |
+| `device.state` | 连接、电量、充电盒、音量、镜腿开合 `hinge`、佩戴状态 `mount`、虚拟手环、自定义唤醒词、固件、`reasoningEffort` 和 `ttsEngine`、`ttsBackend`、`audioInput`、`voiceQuestions`、`conversationEnd`、`assetTransfer`、`fullDuplexBargeIn`、`continuousFollowUp` 等能力。连接和佩戴要分别判断。 |
 | `wake.detected`、`mic.started`、`mic.rollover`、`mic.stopped`、`mic.error` | 唤醒和麦克风生命周期。见[唤醒手册](03-voice-wake-and-audio.md)。 |
 | `mic.local_start`、`mic.audio`、`mic.cancelled` | 手机启动一轮收音、提交文件或放弃。 |
 | `hud.local_page`、`tts.done`、`presentation.stop` | 手机以 `turnId`、`pageIndex`、`pageCount` 同步页码。定稿或首次手动翻页可带 `pages` 字符串数组，供 Mac 按手机实际分页导航。旧端仅发页码时保留原文稿。另两项分别报告播放流程结束、按 `turnId` 停止本轮呈现。停止呈现不取消主对话任务。 |
 | `barge.start`、`barge.pcm`、`barge.abort` | 旧桥的插话候选语音流。 |
-| `hud.page`、`button.toggle`、`button.start`、`button.stop`、`button.cancel`、`voice.set` | 翻页、兼容收音控制和音色设置。 |
+| `hud.page`、`button.toggle`、`button.start`、`button.stop`、`button.cancel`、`voice.set`、`reasoning.set` | 翻页、兼容收音控制、音色设置与 Codex 思考强度即时切换（不中断 WebSocket 连接）。 |
 | 旧版自动推图事件 | 服务端忽略，不保存、不附到对话。见[按需取图](04-camera-and-media-pipeline.md#按需取图)。 |
 | `camera.chunk` | 由 `camera.asset` 请求触发，带 `requestId`、`captureId`、字节偏移 `offset` 和 Base64 编码的 `data`。 |
 | `camera.result`、`rpc.result` | 设备调用的异步响应，需匹配请求。 |
@@ -192,7 +193,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ### 长任务期间的输入
 
-[会话适配](../../server/jarvis/codex_hub.py)在语音轮次启动前建立事件队列。`thread/resume` 设置 `excludeTurns=true`，只恢复订阅，不回传整段历史。遇到不支持该参数的旧服务，在提交用户输入前兼容原请求。历史页仍用 `thread/read` 显式读取轮次。新到的前台语音进入原队列，通过 `turn/steer` 携带当前 `threadId`、`expectedTurnId` 和 `localAudio`。回执匹配后，后续输出才转给新录音。原轮次已结束、连接断开或回执不符时不自动改为新命令。延迟补交不接管当前输出。询问回话另按问题标识匹配。
+[会话适配](../../server/jarvis/codex_hub.py)在语音轮次启动前建立事件队列。主对话的思考强度默认为 `medium`，支持通过 Jarvis App 的「我的 → 思考强度」、WebSocket `reasoning.set` / `device.state.reasoningEffort` 或 `POST /api/v1/reasoning` 在 `low` / `medium` / `high` / `xhigh` 间切换。手机连接时在首次设备状态中带上本地选择，后续电量等状态更新不重复写入。通过 HTTP 修改时，Mac 在 `state.sync` 中标记 `reasoningChanged`，已连接手机同步保存且不回发。主对话创建后，Mac 将强度保存在本机绑定文件中。新建主对话时在 `thread/start` 传入 `config.model_reasoning_effort`，每次 `turn/start` 传入当前 `effort`，下一轮提问立即生效且不受电脑端其他会话默认设置影响。`thread/resume` 设置 `excludeTurns=true`，只恢复订阅，不回传整段历史。遇到不支持该参数的旧服务，在提交用户输入前兼容原请求。历史页仍用 `thread/read` 显式读取轮次。新到的前台语音进入原队列，通过 `turn/steer` 携带当前 `threadId`、`expectedTurnId` 和 `localAudio`。回执匹配后，后续输出才转给新录音。原轮次已结束、连接断开或回执不符时不自动改为新命令。延迟补交不接管当前输出。询问回话另按问题标识匹配。
 
 按[场景 11](../SPEC.md#操作与确认)用模拟主对话分别验证两种情况。
 
