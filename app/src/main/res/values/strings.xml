@@ -1070,6 +1070,14 @@
     <string name="cf_refused_region">The glasses say it is not offered here.</string>
     <string name="cf_refused_device">These glasses cannot run it.</string>
     <string name="cf_refused_bluetooth">It needs the glasses connected to the phone.</string>
+    <string name="ww_mic_required">Allow microphone access to record a wake word.</string>
+    <string name="ww_discard_title">Discard the recordings?</string>
+    <string name="ww_discard">Discard</string>
+    <string name="ww_keep">Continue recording</string>
+    <string name="ww_leave_title">Leave while the glasses finish?</string>
+    <string name="ww_leave_body">The recordings have already been sent to the glasses. Leaving will not cancel enrollment.</string>
+    <string name="ww_leave">Leave</string>
+    <string name="ww_wait">Keep waiting</string>
     <string name="ww_title">Custom wake word</string>
     <string name="ww_on">On</string>
     <string name="ww_phrase_title">Choose the phrase</string>

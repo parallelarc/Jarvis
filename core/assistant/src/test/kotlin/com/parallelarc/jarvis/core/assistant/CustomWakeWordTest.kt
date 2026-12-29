@@ -3,12 +3,15 @@ package com.parallelarc.jarvis.core.assistant
 import com.parallelarc.jarvis.core.protocol.Thrift
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,6 +22,52 @@ class CustomWakeWordTest {
             listOf(ShortArray(320) { 1_500 })
 
         override fun close() = Unit
+    }
+
+    @Test fun cancellingASampleStopsCaptureBeforeClosingTheSession() = runBlocking {
+        val actions = mutableListOf<String>()
+        val started = CompletableDeferred<Unit>()
+        lateinit var wake: CustomWakeWord
+        wake = CustomWakeWord(
+            send = { event, body ->
+                when (event) {
+                    394 -> if (Thrift.loads(body)[1] == true) {
+                        actions += "start"
+                        started.complete(Unit)
+                    } else {
+                        actions += "stop"
+                        wake.onStream(CustomWakeWord.MT_STREAMER_END, byteArrayOf())
+                    }
+                    391 -> actions += "close"
+                }
+                true
+            },
+            headset = { _, _, _ -> null },
+            createStreamDecoder = { FakeStreamOpusDecoder() },
+        )
+        val sample = launch { wake.record() }
+        withTimeout(2_000) { started.await() }
+        wake.onStream(CustomWakeWord.MT_STREAMER_DATA, byteArrayOf(1, 2, 3))
+        assertTrue(wake.level.value > 0)
+        sample.cancelAndJoin()
+        wake.end("fixture")
+        assertEquals(listOf("start", "stop", "close"), actions)
+        assertEquals(0f, wake.level.value)
+    }
+
+    @Test fun lateAnswerCannotCompleteANewerEnrollment() = runBlocking {
+        val wake = CustomWakeWord(send = { _, _ -> true }, headset = { _, _, _ -> null })
+        val first = launch { wake.enroll("hello", emptyList(), "first") }
+        yield()
+        first.cancelAndJoin()
+        val second = async { wake.enroll("hello", emptyList(), "second") }
+        yield()
+        wake.onResult(mapOf(1 to true, 3 to "hello", 5 to "first"))
+        wake.onResult(mapOf(1 to true, 3 to "other"))
+        yield()
+        assertFalse(second.isCompleted)
+        wake.onResult(mapOf(1 to true, 3 to "hello", 5 to "second"))
+        assertEquals("second", withTimeout(2_000) { second.await() }?.enrollmentId)
     }
 
     @Test

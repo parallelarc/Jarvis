@@ -1021,6 +1021,14 @@
     <string name="cf_refused_region">眼镜提示此功能在此地区不提供。</string>
     <string name="cf_refused_device">这副眼镜无法运行该功能。</string>
     <string name="cf_refused_bluetooth">需要先将眼镜连接到手机。</string>
+    <string name="ww_mic_required">录入唤醒词需要麦克风权限。</string>
+    <string name="ww_discard_title">放弃这次录制的唤醒词？</string>
+    <string name="ww_discard">放弃录制</string>
+    <string name="ww_keep">继续录制</string>
+    <string name="ww_leave_title">要离开录入页面吗？</string>
+    <string name="ww_leave_body">录音已交给眼镜，离开后眼镜仍会继续处理。</string>
+    <string name="ww_leave">离开</string>
+    <string name="ww_wait">继续等待</string>
     <string name="ww_title">自定义唤醒词</string>
     <string name="ww_on">开启</string>
     <string name="ww_phrase_title">选择唤醒语</string>
