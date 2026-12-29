@@ -18,16 +18,18 @@ import tempfile
 import time
 
 import hosts
+import maintenance
+import register_cli
+import terminal as ui
 from hosts import HostError
 from migration import MigrationError, backup, restore, verify
-from runtime_paths import APP_SUPPORT, LEGACY_PREFS, MASTER_STATE_FILE, MODELS_HOME, REPO_ROOT, TOKEN_FILE, read_binding
+from runtime_paths import RUNTIME, APP_SUPPORT, LEGACY_PREFS, MASTER_STATE_FILE, MODELS_HOME, REPO_ROOT, TOKEN_FILE, read_binding
 
 HERE = Path(__file__).resolve().parent
 HOME = Path.home()
 LABEL = "com.parallelarc.jarvisd"
 DOMAIN = f"gui/{os.getuid()}"
 AGENT = HOME / "Library/LaunchAgents" / f"{LABEL}.plist"
-RUNTIME = HOME / "Library/Application Support/JarvisServer"
 LOGS = HOME / "Library/Logs/Jarvis"
 try:
     PORT = int(os.getenv("JARVIS_PORT", "18768"))
@@ -335,23 +337,30 @@ def show_phone_address(state: dict) -> None:
         except ValueError:
             continue
         if not ip.is_loopback and not ip.is_unspecified:
-            print(f"手机「Mac 服务地址」（{label}）  http://{ip}:{PORT}")
+            print("\n  " + ui.paint("手机连接", "1") + f"  ·  {label}")
+            print("  " + ui.paint(f"http://{ip}:{PORT}", "1;36"))
+            ui.note("在手机「Jarvis 语音助手」中填写 Mac 服务地址。")
             return
-    print("未找到手机可用的地址。连接 Tailscale 或局域网后，执行 jarvis addresses 查看。")
+    ui.note("连接 Tailscale 或局域网后，用 jarvis addresses 查看地址。")
 
 
 def start(action: str) -> None:
-    check_environment()
-    thread = binding()
-    running = loaded()
+    if not os.getenv("JARVIS_SETUP_TITLE"):
+        ui.title("启动" if action == "start" else "重启")
+    with ui.progress("检查本机环境和 Codex 连接"):
+        check_environment()
+        thread = binding()
+        running = loaded()
+        if not running or action != "start":
+            asyncio.run(inspect_codex(thread, require_idle=True))
     if running and action == "start":
         state = ready()
         if not (RUNTIME / "session.json").exists():
             raise Problem("旧版桥接正在运行，请先在空闲时停止并完成主机登记。")
-        print("本机桥接已在运行。")
+        ui.done("本机已上线")
         show_phone_address(state)
         return
-    asyncio.run(inspect_codex(thread, require_idle=True))
+    ui.done("Codex 已连接")
     if not running and action == "start":
         hosts.enroll_on_start()
     hosts.request("list")
@@ -367,30 +376,38 @@ def start(action: str) -> None:
     write_agent(path, plistlib.dumps(agent_config()))
     session = hosts.prepare_start()
     try:
-        launchctl("bootstrap", DOMAIN, str(path))
-        launchctl("kickstart", f"{DOMAIN}/{LABEL}")
+        with ui.progress("启动桥接"):
+            launchctl("bootstrap", DOMAIN, str(path))
+            launchctl("kickstart", f"{DOMAIN}/{LABEL}")
     except Exception:
         session.release()
         raise
-    state = wait_ready()
-    usb_reverse(True)
-    print("Jarvis 已上线。")
+    with ui.progress("等待桥接就绪"):
+        state = wait_ready()
+        usb_reverse(True)
+    ui.done("Jarvis 已上线")
     show_phone_address(state)
 
 
 def status() -> None:
-    print("发现旧登录项，请用 jarvis disable 清理。" if installed() else "启动方式：手动")
+    ui.title("运行状态")
+    if installed():
+        ui.note("发现旧登录项，请用 jarvis disable 清理。")
     if (hosts.ROOT / "host.json").exists():
         hosts.show()
     else:
-        print("本机未登记。")
+        ui.note("首次执行 jarvis start 时登记本机。")
     if not loaded():
         raise Problem("桥接未启动，请执行 jarvis start。")
     state = ready()
     device = state["device"]
-    print("桥接正常，主对话已绑定，当前状态", state["phase"])
-    print("手机", "已连接" if device.get("phoneConnected") else "未连接",
-          "  眼镜", "已连接" if device.get("glassesConnected") else "未连接")
+    ui.done("桥接在线  ·  已绑定本机主对话")
+    phase = {"idle": "空闲", "listening": "正在听", "thinking": "思考中", "speaking": "朗读中"}
+    ui.note("状态  " + phase.get(state["phase"], "处理中"))
+    phone = "已连接" if device.get("phoneConnected") else "未连接"
+    glasses = "已连接" if device.get("glassesConnected") else "未连接"
+    ui.note(f"手机 {phone}    眼镜 {glasses}")
+    show_phone_address(state)
 
 
 def addresses() -> None:
@@ -458,6 +475,8 @@ def transfer(action: str, folder: Path) -> None:
 
 @contextlib.contextmanager
 def exclusive():
+    if RUNTIME.is_symlink() or (RUNTIME / "management.lock").is_symlink():
+        raise Problem("管理目录或锁文件是链接，请先核对 JarvisServer 目录。")
     RUNTIME.mkdir(parents=True, mode=0o700, exist_ok=True)
     with (RUNTIME / "management.lock").open("a") as lock:
         try:
@@ -465,6 +484,38 @@ def exclusive():
         except BlockingIOError:
             raise Problem("已有管理操作进行中，请稍后再试。") from None
         yield
+
+
+def stop_for_uninstall() -> None:
+    legacy = installed()
+    if loaded():
+        state = ready()
+        if state.get("phase") != "idle" or state.get("pendingWork") or state.get("awaitingVoiceAnswer"):
+            raise Problem("桥接仍有任务，未卸载。请空闲后重试。")
+        asyncio.run(inspect_codex(binding(), require_idle=True))
+    stop(restarting=True)
+    if legacy:
+        AGENT.unlink()
+
+
+def maintenance_command(action: str) -> int:
+    parser = argparse.ArgumentParser(prog=f"jarvis {action}", allow_abbrev=False)
+    if action == "uninstall":
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument("--keep-data", action="store_true", help="保留数据并卸载")
+        mode.add_argument("--purge", action="store_true", help="删除默认目录中的 Jarvis 数据")
+        parser.add_argument("--yes", action="store_true", help="与 --purge 一起使用，跳过删除确认")
+    args = parser.parse_args(sys.argv[2:])
+    if action == "uninstall":
+        if args.yes and not args.purge:
+            parser.error("--yes 仅适用于 --purge")
+        purge = maintenance.choose_uninstall(keep=args.keep_data, purge=args.purge, yes=args.yes)
+    with exclusive():
+        if action == "update":
+            maintenance.update(loaded())
+        else:
+            maintenance.uninstall(purge, stop_for_uninstall)
+    return 0
 
 
 def main() -> int:
@@ -476,6 +527,8 @@ def main() -> int:
     if sys.argv[1:] == ["_serve"] and os.getenv("JARVIS_MANUAL_START") == "1":
         serve()
         return 0
+    if len(sys.argv) > 1 and sys.argv[1] in ("update", "uninstall"):
+        return maintenance_command(sys.argv[1])
     if sys.argv[1:2] == ["hosts"]:
         parser = argparse.ArgumentParser(prog="jarvis hosts", description="查看登记主机，初始化登记中心或通过 SSH 加入。")
         sub = parser.add_subparsers(dest="operation")
@@ -491,12 +544,22 @@ def main() -> int:
                 hosts.enroll(options.name, getattr(options, "ssh_alias", ""))
         hosts.show()
         return 0
-    help_text = """常用命令
-  jarvis start    手动上线，首次引导登记，显示手机连接地址
-  jarvis stop     下线并保留本机数据
-  jarvis status   查看运行状态和设备连接（也可直接输入 jarvis）"""
-    if sys.argv[1:] == ["help", "--all"]:
-        print(help_text)
+    if sys.argv[1:] in (["help"], ["--help"], ["-h"], ["help", "--all"]):
+        ui.title("命令")
+        for cmd, detail in (("start", "上线并显示手机连接地址"),
+                            ("stop", "下线，保留本机数据"),
+                            ("status", "查看服务与设备状态"),
+                            ("update", "检查并更新版本"),
+                            ("uninstall", "卸载并选择是否保留数据")):
+            if ui.width() >= 44:
+                print("  " + ui.paint(f"jarvis {cmd}".ljust(19), "1;36") + detail)
+            else:
+                print("  " + ui.paint(f"jarvis {cmd}", "1;36"))
+                ui.note(detail)
+        if "--all" not in sys.argv:
+            print()
+            ui.note("更多命令  jarvis help --all")
+            return 0
         print("""
 维护与排查
   restart       空闲时重启        doctor        检查环境和连接
@@ -509,7 +572,7 @@ def main() -> int:
   register      仅注册命令        test / tools  测试服务或检查工具
   promote / demote  兼容旧脚本，分别等同 start / stop""")
         return 0
-    parser = argparse.ArgumentParser(prog="jarvis", usage="jarvis [命令]", description=help_text,
+    parser = argparse.ArgumentParser(prog="jarvis", usage="jarvis [命令]",
                                      formatter_class=argparse.RawDescriptionHelpFormatter,
                                      epilog="查看全部命令请用 jarvis help --all。")
     parser.add_argument("action", nargs="?", metavar="命令", help=argparse.SUPPRESS, default="status", choices=(
@@ -521,7 +584,7 @@ def main() -> int:
     if (op in {"backup", "verify", "restore"}) != (args.path is not None):
         parser.error("backup、verify 和 restore 需要指定目录。")
     if op == "help":
-        parser.print_help()
+        parser.error("请使用 jarvis help 或 jarvis help --all。")
     elif op == "status":
         status()
     elif op == "doctor":
@@ -546,7 +609,7 @@ def main() -> int:
                 stop()
                 if remove:
                     AGENT.unlink()
-                print("桥接已停止。")
+                ui.done("Jarvis 已下线")
     return 0
 
 
@@ -554,9 +617,11 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         sys.exit(main())
-    except (Problem, MigrationError, HostError) as exc:
-        print(exc, file=sys.stderr)
+    except (Problem, MigrationError, HostError, maintenance.MaintenanceError, register_cli.Conflict) as exc:
+        ui.error(str(exc))
+    except KeyboardInterrupt:
+        ui.error("操作已中断。")
     except Exception as exc:
         # Never print API payloads, private file names or a traceback in launchd logs.
-        print(f"操作未完成（{type(exc).__name__}），请检查环境和数据格式。", file=sys.stderr)
+        ui.error(f"操作未完成（{type(exc).__name__}），请检查环境和数据格式。")
     sys.exit(1)

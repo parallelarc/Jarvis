@@ -16,6 +16,8 @@ import sys
 import tempfile
 import time
 
+import terminal as ui
+
 ROOT = Path.home() / "Library/Application Support/JarvisServer"
 LEASE = 30
 POLL = 4
@@ -101,13 +103,17 @@ def _transaction(db, msg, now):
     if now >= state["until"]:
         state.update(owner="", session="")
     session = msg.get("session")
-    if op not in ("init", "join", "list") and not _valid(DIGEST, session):
+    if op not in ("init", "join", "list", "leave") and not _valid(DIGEST, session):
         raise HostError("上线请求无效。")
     # Bind requests to both the installation and the individual manual start.
     ticket = digest(identity + session) if session else ""
     current = state["owner"] == name and ticket == state["session"]
     result = {}
-    if op in ("claim", "wait"):
+    if op == "leave":
+        if state["owner"] == name or state["pending"]:
+            raise HostError("主机仍在线或正在交接，请稍后重试。")
+        del members[name]
+    elif op in ("claim", "wait"):
         if op == "claim" and msg.get("generation") != state["generation"]:
             raise HostError("主机状态已变化，请重新查看 jarvis hosts。")
         if op == "wait" and state["pending"] != ticket:
@@ -170,13 +176,25 @@ def dispatch(root: Path, msg: dict) -> dict:
         raise HostError("登记中心不可用，未获得上线许可。") from None
 
 
+@contextlib.contextmanager
+def registry_lock(*, removing=False):
+    """Keep remote joins and lease renewals out of the uninstall window."""
+    with (ROOT / "registry.lock").open("a") as f:
+        try:
+            fcntl.flock(f, (fcntl.LOCK_EX if removing else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise HostError("登记中心有其他操作，请稍后重试。") from None
+        yield
+
+
 def registry_rpc():
     """Private SSH stdin protocol. The remote command cannot initialize a registry."""
     try:
         msg = json.loads(sys.stdin.buffer.readline(8192))
         if msg["op"] == "init":
             raise HostError("请在登记机本地初始化。")
-        result = dispatch(ROOT, msg)
+        with registry_lock():
+            result = dispatch(ROOT, msg)
     except HostError as exc:
         result = {"error": str(exc)}
     except Exception:
@@ -242,23 +260,23 @@ def enroll_on_start() -> None:
             return
     elif (ROOT / "registry.sqlite3").exists():
         raise HostError("发现已有登记中心但缺少本机身份，请先检查 JarvisServer 目录。")
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
+    if not ui.interactive():
         raise HostError("首次启动请在交互终端执行 jarvis start，或用 jarvis hosts --help 查看手动登记方法。")
-    print("首次使用 Jarvis，请选择这台 Mac 的用途。")
-    print("  1  设为固定主机（仅第一台 Mac 选择）")
-    print("  2  加入已有的固定主机")
+    print("\n  " + ui.paint("首次设置 · 这台 Mac 的角色", "1"))
     try:
-        choice = input("输入 1 或 2，回车取消 > ").strip()
+        choice = ui.menu("固定主机  ·  首次部署或只用一台 Mac",
+                         "加入已有主机  ·  已有固定 Mac")
         if choice == "1":
             enroll("main")
         elif choice == "2":
-            via = input("固定主机的 SSH 别名 > ").strip()
+            via = ui.ask("固定主机的 SSH 别名")
             if not via:
                 raise HostError("缺少 SSH 别名，未上线。")
-            name = input("本机别名（默认 laptop）> ").strip() or "laptop"
+            name = ui.ask("本机别名（默认 laptop）") or "laptop"
             enroll(name, via)
         else:
             raise HostError("未选择主机用途，已取消启动。")
+        ui.done("主机登记完成")
     except (KeyboardInterrupt, EOFError):
         raise HostError("已取消启动。") from None
 
@@ -278,9 +296,10 @@ def show() -> None:
     state = request("list")
     name = identity()["name"]
     for member in state["hosts"]:
-        print(member, "主机" if state["owner"] == member else "备用", "（本机）" if member == name else "")
+        role = "在线" if state["owner"] == member else "备用"
+        ui.note(f"{member}  ·  {role}" + ("（本机）" if member == name else ""))
     if not state["owner"]:
-        print("当前无主机。")
+        ui.note("当前没有主机在线。")
 
 
 def claim() -> str:
@@ -290,7 +309,7 @@ def claim() -> str:
     try:
         result = request("claim", **fields)
         if result["waiting"]:
-            print("正在等待旧主机空闲并退出…", flush=True)
+            ui.step("等待旧主机空闲并退出…")
         deadline = time.monotonic() + LEASE + 12
         while result["waiting"]:
             if time.monotonic() >= deadline:

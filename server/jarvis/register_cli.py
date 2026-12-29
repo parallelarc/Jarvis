@@ -8,12 +8,49 @@ import shutil
 import sys
 import tempfile
 
+import terminal as ui
+
 
 class Conflict(Exception):
     pass
 
 
 PATH_LINE = 'case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) export PATH="$PATH:$HOME/.local/bin" ;; esac'
+PATH_BLOCK = f"\n# Jarvis CLI\n{PATH_LINE}\n"
+
+
+def launcher_bytes(script: Path) -> bytes:
+    return f'#!/bin/sh\n# Jarvis CLI\nexec {shlex.quote(str(script))} "$@"\n'.encode()
+
+
+def check_entry(entry: Path, script: Path) -> None:
+    if not os.path.lexists(entry):
+        return
+    content = launcher_bytes(script)
+    if (entry.is_symlink() or not entry.is_file() or entry.stat().st_size != len(content)
+            or entry.read_bytes() != content or not os.access(entry, os.X_OK)):
+        raise Conflict("~/.local/bin/jarvis 已被占用或指向另一份代码，未覆盖。")
+
+
+def unregister(home: Path, script: Path) -> None:
+    entry = home / ".local/bin/jarvis"
+    check_entry(entry, script)
+    if not entry.exists():
+        return
+    profiles = {home / n for n in (".bash_profile", ".bash_login", ".profile", ".zshrc")}
+    profiles.add(shell_profile(home))
+    for profile in profiles:
+        if not profile or profile.is_symlink() or not profile.is_file():
+            continue
+        raw = profile.read_bytes()
+        if PATH_BLOCK.encode() in raw:
+            with tempfile.TemporaryDirectory(dir=profile.parent) as tmp:
+                new = Path(tmp) / "profile"
+                new.write_bytes(raw.replace(PATH_BLOCK.encode(), b"", 1))
+                shutil.copystat(profile, new)
+                if profile.read_bytes() == raw:
+                    new.replace(profile)
+    entry.unlink()
 
 
 def shell_profile(home: Path) -> Path | None:
@@ -38,8 +75,8 @@ def configure_path(home: Path, entry: Path) -> None:
         try:
             if not profile.exists() or PATH_LINE.encode() not in profile.read_bytes().splitlines():
                 with profile.open("a", encoding="utf-8") as out:
-                    out.write(f"\n# Jarvis CLI\n{PATH_LINE}\n")
-            print(f"已检查 {profile.name}，新开终端即可使用 jarvis。")
+                    out.write(PATH_BLOCK)
+            ui.note("新开终端后，输入 jarvis 即可查看状态。")
             return
         except OSError:
             print("未能写入终端配置，请把下面一行加入 PATH 配置。")
@@ -56,7 +93,7 @@ def register(home: Path, script: Path) -> None:
     if not script.is_file() or not os.access(script, os.X_OK):
         raise Conflict("找不到可执行的 Jarvis 管理脚本。")
     # An absolute launcher preserves the caller's working directory and forwards each argument.
-    content = f'#!/bin/sh\n# Jarvis CLI\nexec {shlex.quote(str(script))} "$@"\n'.encode()
+    content = launcher_bytes(script)
     entry.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=entry.parent) as tmp:
         launcher = Path(tmp) / "jarvis"
@@ -65,10 +102,8 @@ def register(home: Path, script: Path) -> None:
         try:
             os.link(launcher, entry)
         except FileExistsError:
-            if (entry.is_symlink() or not entry.is_file() or entry.stat().st_size != len(content)
-                    or entry.read_bytes() != content or not os.access(entry, os.X_OK)):
-                raise Conflict("~/.local/bin/jarvis 已被占用或指向另一份代码，未覆盖。") from None
-    print("已注册当前用户命令 ~/.local/bin/jarvis。")
+            check_entry(entry, script)
+    ui.done("已注册 jarvis 命令")
     configure_path(home, entry)
 
 
@@ -76,6 +111,7 @@ if __name__ == "__main__":
     try:
         register(Path.home(), Path(__file__).resolve().with_name("jarvis.sh"))
     except Conflict as exc:
-        sys.exit(str(exc))
+        ui.error(str(exc))
+        sys.exit(1)
     except OSError:
         sys.exit("无法写入 Jarvis 命令，请检查 ~/.local/bin 的权限。")
