@@ -42,16 +42,9 @@
     <string name="greeting_morning_named">Chào buổi sáng, %s</string>
     <string name="greeting_afternoon_named">Chào buổi chiều, %s</string>
     <string name="greeting_evening_named">Chào buổi tối, %s</string>
-    <string name="fact_free">Dung lượng trống</string>
-    <string name="fact_volume">Âm lượng</string>
     <string name="fact_temperature">Nhiệt độ</string>
-    <string name="fact_last_capture">Lần chụp gần nhất</string>
     <string name="shutter_take_photo">Chụp ảnh</string>
     <string name="shutter_record_video">Quay video</string>
-    <string name="ago_now">vừa xong</string>
-    <string name="ago_minutes">%d phút trước</string>
-    <string name="ago_hours">%d giờ trước</string>
-    <string name="ago_days">%d ngày trước</string>
     <string name="pill_importing">Đang nhập %d%%</string>
     <string name="mood_importing">Đang nhập</string>
     <string name="mood_asleep">Đang ngủ</string>

@@ -27,8 +27,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -56,7 +54,6 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.core.connection.GlassesLink
@@ -83,8 +80,6 @@ import com.parallelarc.jarvis.stage.LocalStage
 import com.parallelarc.jarvis.stage.Mood
 import com.parallelarc.jarvis.stage.SETTLE_EASE
 import com.parallelarc.jarvis.ui.JarvisIcons
-import com.parallelarc.jarvis.ui.sizeWords
-import com.parallelarc.jarvis.ui.temperatureWords
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -220,18 +215,6 @@ fun rememberNow(): Long {
         }
     }
     return now
-}
-
-/** How long ago, in one short unit: "just now", "35 min ago", "2 h ago", "3 d ago". */
-@Composable
-private fun shortAgo(at: Long): String {
-    val minutes = ((rememberNow() - at) / 60_000).coerceAtLeast(0)
-    return when {
-        minutes < 1 -> stringResource(R.string.ago_now)
-        minutes < 60 -> stringResource(R.string.ago_minutes, minutes)
-        minutes < 24 * 60 -> stringResource(R.string.ago_hours, minutes / 60)
-        else -> stringResource(R.string.ago_days, minutes / (24 * 60))
-    }
 }
 
 /** An icon and a percentage that counts to its value rather than jumping. */
@@ -434,44 +417,6 @@ fun Memories(
     }
 }
 
-/** Four numbers: free space, volume, temperature and time since the last capture, dimmed while not connected. */
-@Composable
-fun Facts(facts: GlassesFacts, live: Boolean, lastCapture: Long?, modifier: Modifier) {
-    val context = LocalContext.current
-    val dash = "\u2014"
-    Column(modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Fact(stringResource(R.string.fact_free), facts.freeMb?.let { sizeWords(context, it * 1_048_576L) } ?: dash, dim = !live, Modifier.weight(1f))
-            Fact(stringResource(R.string.fact_volume), facts.volume?.let { "$it%" } ?: dash, dim = !live, Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Fact(stringResource(R.string.fact_last_capture), lastCapture?.let { shortAgo(it) } ?: dash, dim = !live, Modifier.weight(1f))
-            Fact(stringResource(R.string.fact_temperature), facts.temperatureC?.let { temperatureWords(it) } ?: dash, dim = !live, Modifier.weight(1f))
-        }
-    }
-}
-
-@Composable
-private fun Fact(label: String, value: String, dim: Boolean, modifier: Modifier) {
-    Column(
-        modifier
-            .clip(RoundedCornerShape(CARD_RADIUS))
-            .background(Jarvis.colors.raised)
-            .padding(18.dp),
-    ) {
-        Text(label, style = Jarvis.type.label, color = Jarvis.colors.textSecondary)
-        Spacer(Modifier.height(10.dp))
-        // A large font shrinks the number to fit rather than cutting it short.
-        BasicText(
-            value,
-            // Away, only the number dims: enough to read as old, still 4.5:1 on the card.
-            style = Jarvis.type.readoutSmall.copy(color = Jarvis.colors.textPrimary.copy(alpha = if (dim) 0.6f else 1f)),
-            maxLines = 1,
-            autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = Jarvis.type.readoutSmall.fontSize, stepSize = 1.sp),
-        )
-    }
-}
-
 @Composable
 fun Places(
     onMedia: () -> Unit,
@@ -556,7 +501,7 @@ fun moodWords(mood: Mood): Int = when (mood) {
 private const val FIRST_MS = 350f
 private const val STEP_MS = 80f
 private const val RISE_MS = 620f
-private const val ENTRANCE_MS = 2200f
+private const val ENTRANCE_MS = FIRST_MS + 3 * STEP_MS + RISE_MS
 private const val THUMB_PX = 320
 private const val SHOT_PX = 720
 private const val MOMENT_WAIT_MS = 3_000L

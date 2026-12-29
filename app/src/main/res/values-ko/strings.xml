@@ -42,16 +42,9 @@
     <string name="greeting_morning_named">좋은 아침입니다, %s님</string>
     <string name="greeting_afternoon_named">좋은 오후입니다, %s님</string>
     <string name="greeting_evening_named">좋은 저녁입니다, %s님</string>
-    <string name="fact_free">남은 공간</string>
-    <string name="fact_volume">볼륨</string>
     <string name="fact_temperature">온도</string>
-    <string name="fact_last_capture">마지막 촬영</string>
     <string name="shutter_take_photo">사진 촬영</string>
     <string name="shutter_record_video">동영상 녹화</string>
-    <string name="ago_now">방금 전</string>
-    <string name="ago_minutes">%d분 전</string>
-    <string name="ago_hours">%d시간 전</string>
-    <string name="ago_days">%d일 전</string>
     <string name="pill_importing">가져오는 중 %d%%</string>
     <string name="mood_importing">가져오는 중</string>
     <string name="mood_asleep">절전 모드</string>

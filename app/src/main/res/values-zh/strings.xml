@@ -46,16 +46,9 @@
     <string name="greeting_morning_named">早上好，%s</string>
     <string name="greeting_afternoon_named">下午好，%s</string>
     <string name="greeting_evening_named">晚上好，%s</string>
-    <string name="fact_free">剩余空间</string>
-    <string name="fact_volume">音量</string>
     <string name="fact_temperature">温度</string>
-    <string name="fact_last_capture">上次拍摄</string>
     <string name="shutter_take_photo">拍照</string>
     <string name="shutter_record_video">录制视频</string>
-    <string name="ago_now">刚刚</string>
-    <string name="ago_minutes">%d 分钟前</string>
-    <string name="ago_hours">%d 小时前</string>
-    <string name="ago_days">%d 天前</string>
     <string name="pill_importing">正在导入 %d%%</string>
     <string name="mood_importing">导入中</string>
     <string name="mood_asleep">已休眠</string>

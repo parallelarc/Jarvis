@@ -44,16 +44,9 @@
     <string name="greeting_morning_named">Buongiorno, %s</string>
     <string name="greeting_afternoon_named">Buon pomeriggio, %s</string>
     <string name="greeting_evening_named">Buonasera, %s</string>
-    <string name="fact_free">Spazio libero</string>
-    <string name="fact_volume">Volume</string>
     <string name="fact_temperature">Temperatura</string>
-    <string name="fact_last_capture">Ultimo scatto</string>
     <string name="shutter_take_photo">Scatta foto</string>
     <string name="shutter_record_video">Registra video</string>
-    <string name="ago_now">adesso</string>
-    <string name="ago_minutes">%d min fa</string>
-    <string name="ago_hours">%d h fa</string>
-    <string name="ago_days">%d g fa</string>
     <string name="pill_importing">Importazione %d%%</string>
     <string name="mood_importing">Importazione</string>
     <string name="mood_asleep">A riposo</string>

@@ -65,16 +65,13 @@ fun restingMood(posture: LastPosture, nearby: Boolean): Mood = when {
     else -> Mood.FAR
 }
 
-/** What the glasses report besides their battery, live or as last read. */
-data class GlassesFacts(val freeMb: Long? = null, val volume: Int? = null, val temperatureC: Double? = null)
-
 /** The case's charge in percent, from its level on the glasses' own scale when no percent came; known with the case away too. */
 fun CaseBattery.levelPercent(): Int? = when {
     !known || scale <= 0 -> null
     else -> percent ?: (level * 100L / scale).toInt()
 }
 
-/** One pair as last heard from: batteries, how it sat, the home's numbers, and the name it gave itself. */
+/** One pair as last heard from: batteries, how it sat, device readings, and the name it gave itself. */
 data class PairSeen(
     val glasses: Int? = null,
     val case: Int? = null,
@@ -94,7 +91,6 @@ data class PairSeen(
 ) {
     val battery: LastBattery? get() = glasses?.let { LastBattery(it, case, at) }
     val posture: LastPosture get() = LastPosture(folded, inCase)
-    val facts: GlassesFacts get() = GlassesFacts(freeMb, volume, temperatureC)
 }
 
 /** How each pair was when last heard from, kept across launches; one per process, written by the service, read by every screen. */
