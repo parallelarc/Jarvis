@@ -349,16 +349,7 @@ class CodexHub:
                 self._save_state()
             return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
 
-        # Search if an unarchived "Jarvis · 眼镜主控" already exists before creating a new one.
-        listed = await self.conn.call("thread/list", {"limit": 25, "archived": False, "sortKey": "updated_at", "sortDirection": "desc"})
-        for item in listed.get("data", []):
-            if item.get("name") == MASTER_TITLE and not item.get("ephemeral"):
-                self.master_thread_id = item["id"]
-                self.master_name = MASTER_TITLE
-                self.master_cwd = item.get("cwd") or self.master_cwd
-                self._save_state()
-                return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
-
+        # A shared title cannot identify this Mac's conversation. Only reuse a saved local binding.
         started = await self.conn.call(
             "thread/start",
             {

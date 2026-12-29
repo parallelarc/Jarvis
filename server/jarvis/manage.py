@@ -63,12 +63,9 @@ def binding() -> str | None:
     try:
         return read_binding(MASTER_STATE_FILE)["thread_id"]
     except FileNotFoundError:
-        for folder in ("audio_cache", "photos", "assets"):
-            if (APP_SUPPORT / folder).is_dir() and any((APP_SUPPORT / folder).iterdir()):
-                raise Problem("发现历史资料但缺少主对话绑定。请先恢复原绑定，未创建新对话。")
         return None
     except (OSError, ValueError):
-        raise Problem("无法读取主对话绑定，请检查本机数据或恢复备份。") from None
+        raise Problem("无法读取本机主对话绑定，请检查本机数据。") from None
 
 
 async def inspect_codex(thread: str | None, *, startup=False, check_mcp=False, require_idle=False) -> None:
@@ -90,11 +87,11 @@ async def inspect_codex(thread: str | None, *, startup=False, check_mcp=False, r
                 result = await conn.call("thread/read", {"threadId": thread, "includeTurns": False}, timeout=10)
                 found = result.get("thread") or result
             except Exception:
-                raise Problem("本机 Codex 无法读取原主对话，请检查账号及会话可用性。未创建替代对话。") from None
+                raise Problem("Codex 无法读取本机主对话，请检查账号及会话可用性。未创建替代对话。") from None
             if found.get("id") != thread or found.get("archived"):
-                raise Problem("原主对话不匹配或已归档，未切换对话。")
+                raise Problem("本机主对话不匹配或已归档，未切换对话。")
             if found.get("cwd") and not Path(found["cwd"]).is_dir():
-                raise Problem("原主对话的工作目录在本机不可用，请先恢复该目录。")
+                raise Problem("本机主对话的工作目录不可用，请先恢复该目录。")
             if require_idle and (found.get("status") or {}).get("type") not in ("idle", "notLoaded"):
                 raise Problem("无法确认 Codex 主对话空闲，请检查执行任务和待确认操作。")
         if check_mcp:
@@ -107,22 +104,6 @@ async def inspect_codex(thread: str | None, *, startup=False, check_mcp=False, r
                     raise Problem("眼镜 MCP 尚未注册或配置过期，请执行 jarvis restart。")
     finally:
         await conn.close()
-
-
-def require_thread(thread: str) -> None:
-    asyncio.run(inspect_codex(thread))
-
-
-def preflight(source: Path) -> None:
-    check_environment()
-    if loaded() or (APP_SUPPORT.exists() and any(APP_SUPPORT.iterdir())):
-        raise Problem("目标机已经有服务或数据，请先核对。不会覆盖已有主对话。")
-    try:
-        thread = read_binding(source)["thread_id"]
-    except (OSError, ValueError):
-        raise Problem("请提供原机可读的 master_thread.json 文件。") from None
-    require_thread(thread)
-    print("本机 Codex 可读取原主对话，数据目录可用于恢复。未写入绑定。")
 
 
 def installed() -> bool:
@@ -194,7 +175,7 @@ async def monitor(session, state, server) -> None:
         try:
             if not session.valid():
                 break
-            pending = await asyncio.to_thread(session.renew, state.codex.master_thread_id)
+            pending = await asyncio.to_thread(session.renew)
             if not pending:
                 continue
             if not state.busy():
@@ -226,13 +207,13 @@ async def run_bridge(session) -> None:
     from codex_hub import CodexHub
     from register_mcp import setup_codex_integration
     thread = binding()
-    await asyncio.to_thread(session.renew, thread)
+    await asyncio.to_thread(session.renew)
     await inspect_codex(thread, startup=True, require_idle=True)
-    await asyncio.to_thread(session.renew, thread)
+    await asyncio.to_thread(session.renew)
     token = jarvisd.load_or_create_token()
     result = await asyncio.wait_for(setup_codex_integration(session), timeout=60)
     thread = result["master_thread"]["thread_id"]
-    await asyncio.to_thread(session.renew, thread)
+    await asyncio.to_thread(session.renew)
     state = jarvisd.JarvisHubState(token=token, codex=CodexHub(), session=session)
     if state.codex.master_thread_id != thread:
         raise Problem("主对话绑定发生变化，未启动桥接。")
@@ -293,7 +274,7 @@ def ready() -> dict:
     state = health()
     current = (state.get("masterThread") or {}).get("threadId")
     if not current or current != binding():
-        raise Problem("桥接尚未绑定本机的原主对话。")
+        raise Problem("桥接与本机主对话绑定不一致。")
     return state
 
 
@@ -368,7 +349,7 @@ def start(action: str) -> None:
     LOGS.mkdir(parents=True, mode=0o700, exist_ok=True)
     path = RUNTIME / "session.plist"
     write_agent(path, plistlib.dumps(agent_config()))
-    session = hosts.prepare_start(thread)
+    session = hosts.prepare_start()
     try:
         launchctl("bootstrap", DOMAIN, str(path))
         launchctl("kickstart", f"{DOMAIN}/{LABEL}")
@@ -421,9 +402,9 @@ def doctor() -> bool:
         asyncio.run(inspect_codex(thread, check_mcp=True))
         print("Codex 可连接，眼镜 MCP 配置匹配")
         if thread:
-            print("原主对话可读取")
+            print("本机主对话可读取")
         else:
-            raise Problem("尚无主对话绑定。如需迁移，请在启动前恢复备份。")
+            raise Problem("尚无本机主对话，请执行 jarvis start 手动上线。")
     except (Problem, HostError) as exc:
         print(exc)
         ok = False
@@ -453,7 +434,7 @@ def transfer(action: str, folder: Path) -> None:
             count = backup(APP_SUPPORT, folder, LEGACY_PREFS)
         else:
             check_environment()
-            count = restore(folder, APP_SUPPORT, require_thread)
+            count = restore(folder, APP_SUPPORT)
     print(f"{action} 完成，已校验 {count} 个文件。")
 
 
@@ -489,19 +470,19 @@ def main() -> int:
             with exclusive():
                 if options.operation == "join" and not options.ssh_alias:
                     raise Problem("请提供固定 Mac 的 SSH 别名。")
-                hosts.enroll(options.name, getattr(options, "ssh_alias", ""), binding())
+                hosts.enroll(options.name, getattr(options, "ssh_alias", ""))
         hosts.show()
         return 0
     parser = argparse.ArgumentParser(prog="jarvis", description="管理本机 Jarvis 桥接服务",
                                      epilog="jarvis install 只准备环境。jarvis hosts 查看登记，start 手动接管，stop 下线。promote / demote 分别等同 start / stop。")
     parser.add_argument("action", nargs="?", default="status", choices=(
         "hosts", "promote", "demote", "start", "stop", "restart", "disable", "status", "doctor",
-        "addresses", "tools", "logs", "preflight", "backup", "verify", "restore", "help"))
+        "addresses", "tools", "logs", "backup", "verify", "restore", "help"))
     parser.add_argument("path", nargs="?", type=Path)
     args = parser.parse_args()
     op = {"promote": "start", "demote": "stop"}.get(args.action, args.action)
-    if (op in {"preflight", "backup", "verify", "restore"}) != (args.path is not None):
-        parser.error("preflight 需要指定绑定文件，backup、verify 和 restore 需要指定目录。")
+    if (op in {"backup", "verify", "restore"}) != (args.path is not None):
+        parser.error("backup、verify 和 restore 需要指定目录。")
     if op == "help":
         parser.print_help()
     elif op == "status":
@@ -512,8 +493,6 @@ def main() -> int:
         addresses()
     elif op == "tools":
         asyncio.run(list_tools())
-    elif op == "preflight":
-        preflight(args.path)
     elif op == "logs":
         base = LOGS if LOGS.is_dir() else HOME / "Library/Caches/jarvis-build/p1"
         os.execlp("tail", "tail", "-n", "50", "-f", str(base / "jarvisd.log"), str(base / "jarvisd-error.log"))

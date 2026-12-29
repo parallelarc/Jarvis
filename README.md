@@ -25,7 +25,7 @@ Jarvis 提问时可以直接回答。开启连续追问后，带选项的问题�
 
 ## 安装与首次使用
 
-1. 新电脑按 [Mac 服务手册](server/jarvis/README.md#新电脑一行安装) 从私有仓库安装。已有代码时运行 `./install.sh`，自动准备环境并注册 `jarvis`。按[主机登记说明](server/jarvis/README.md#主机登记与手动上线)登记，执行 `jarvis start` 手动上线。用 `jarvis doctor` 和 `jarvis addresses` 检查连接。**换机时先[预检原主对话](server/jarvis/README.md#迁移到另一台-mac)，恢复后再启动。**
+1. 新电脑按 [Mac 服务手册](server/jarvis/README.md#新电脑一行安装) 从私有仓库安装。已有代码时运行 `./install.sh`，自动准备环境并注册 `jarvis`。按[主机登记说明](server/jarvis/README.md#主机登记与手动上线)登记，执行 `jarvis start` 手动上线。用 `jarvis doctor` 和 `jarvis addresses` 检查连接。[换机](server/jarvis/README.md#迁移到另一台-mac)时每台 Mac 使用自己的 Codex 主对话。需要保留语音偏好或媒体时，在新机首次启动前恢复备份。
 2. 按 [开发指南](CONTRIBUTING.md) 构建 Android 客户端。已有设备配对时，使用原应用身份与签名覆盖安装。
 3. 在手机「我的 → Jarvis 语音助手」填写服务地址和所需凭据。先确认手机连上 Mac，再检查眼镜连接与唤醒设置。
 4. 戴上眼镜问一个只读问题，核对眼镜播报、镜片内容和手机历史是否对应同一轮。换网后继续询问，检查是否仍在同一主对话中。

@@ -1,7 +1,9 @@
 """Deployment tests use synthetic files and local fakes, never a real agent, account or device."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -133,17 +135,18 @@ class MigrationTests(unittest.TestCase):
     def snapshot(self):
         return backup(self.src, self.folder, self.prefs)
 
-    def test_private_round_trip_keeps_exact_binding_and_media_but_no_credentials(self):
+    def test_private_round_trip_keeps_media_and_prefs_without_binding_or_credentials(self):
         for name in ("jarvis.token", "xiaoai/server.json", ".codex/auth.json"):
             path = self.src / name
             path.parent.mkdir(exist_ok=True)
             path.write_bytes(b"excluded")
-        self.assertEqual(self.snapshot(), 9)
-        self.assertEqual(len(verify(self.folder)["files"]), 9)
-        check = Mock()
-        self.assertEqual(restore(self.folder, self.dest, check), 9)
-        check.assert_called_once_with("original")
-        self.assertEqual(CodexHub(state_file=self.dest / self.master.name).master_thread_id, "original")
+        original = self.master.read_bytes()
+        self.assertEqual(self.snapshot(), 8)
+        self.assertNotIn(self.master.name, verify(self.folder)["files"])
+        self.assertFalse((self.folder / "data" / self.master.name).exists())
+        self.assertEqual(restore(self.folder, self.dest), 8)
+        self.assertEqual(self.master.read_bytes(), original)
+        self.assertFalse((self.dest / self.master.name).exists())
         self.assertEqual((self.dest / "voice_prefs.json").read_bytes(), self.prefs.read_bytes())
         for folder in (self.folder, self.dest):
             for path in [folder, *folder.rglob("*")]:
@@ -158,31 +161,40 @@ class MigrationTests(unittest.TestCase):
         self.snapshot()
         self.assertEqual(json.loads((self.folder / "data/voice_prefs.json").read_text())["ttsMode"], "local")
 
-    def test_changed_missing_and_unlisted_files_rejected_before_codex(self):
+    def test_changed_missing_and_unlisted_files_rejected_before_restore(self):
         self.snapshot()
         file = self.folder / "data/assets/sample.mp4"
         original = file.read_bytes()
-        check = Mock()
         file.write_bytes(b"x" * len(original))
         with self.assertRaises(MigrationError):
-            restore(self.folder, self.dest, check)
+            restore(self.folder, self.dest)
         file.unlink()
         with self.assertRaises(MigrationError):
-            restore(self.folder, self.dest, check)
+            restore(self.folder, self.dest)
         file.write_bytes(original)
         (self.folder / "data/assets/extra.mp4").write_bytes(original)
         with self.assertRaises(MigrationError):
-            restore(self.folder, self.dest, check)
-        check.assert_not_called()
+            restore(self.folder, self.dest)
         self.assertFalse(self.dest.exists())
 
-    def test_unavailable_original_never_commits_staged_data(self):
+    def test_legacy_snapshot_checks_integrity_but_skips_binding(self):
         self.snapshot()
-        check = Mock(side_effect=manage.Problem("unavailable"))
-        with self.assertRaises(manage.Problem):
-            restore(self.folder, self.dest, check)
+        legacy = self.folder / "data" / self.master.name
+        content = self.master.read_bytes()
+        legacy.write_bytes(content)
+        manifest = self.folder / "manifest.json"
+        data = json.loads(manifest.read_text())
+        data["files"][legacy.name] = {"size": len(content), "sha256": hashlib.sha256(content).hexdigest()}
+        manifest.write_text(json.dumps(data))
+        legacy.write_bytes(b"changed")
+        with self.assertRaises(MigrationError):
+            restore(self.folder, self.dest)
         self.assertFalse(self.dest.exists())
-        self.assertEqual(set(self.base.iterdir()), {self.src, self.folder, self.prefs})
+        legacy.write_bytes(content)
+        self.assertEqual(restore(self.folder, self.dest), 8)
+        self.assertFalse((self.dest / self.master.name).exists())
+        self.assertEqual((self.dest / "voice_prefs.json").read_bytes(), self.prefs.read_bytes())
+        self.assertEqual(legacy.read_bytes(), content)
 
     def test_does_not_overwrite_or_merge(self):
         self.snapshot()
@@ -190,7 +202,7 @@ class MigrationTests(unittest.TestCase):
         prior = self.dest / "master_thread.json"
         prior.write_bytes(b"existing")
         with self.assertRaises(MigrationError):
-            restore(self.folder, self.dest, Mock())
+            restore(self.folder, self.dest)
         with self.assertRaises(MigrationError):
             self.snapshot()
         self.assertEqual(prior.read_bytes(), b"existing")
@@ -206,10 +218,10 @@ class MigrationTests(unittest.TestCase):
         dest_link = self.base / "link"
         dest_link.symlink_to(self.dest)
         with self.assertRaises(MigrationError):
-            restore(self.folder, dest_link, Mock())
+            restore(self.folder, dest_link)
         (self.folder / "data/photos/sneaky.jpg").symlink_to(self.prefs)
         with self.assertRaises(MigrationError):
-            restore(self.folder, self.dest, Mock())
+            restore(self.folder, self.dest)
         self.assertFalse(self.dest.exists())
 
     def test_failed_copy_leaves_no_partial_backup(self):
@@ -223,14 +235,28 @@ class MigrationTests(unittest.TestCase):
             self.master.write_text(bad)
             with self.assertRaises(ValueError):
                 CodexHub(state_file=self.master)
-            with self.assertRaises(ValueError):
-                self.snapshot()
-
-    def test_orphaned_media_is_not_a_first_install(self):
-        self.master.unlink()
-        with patch.object(manage, "MASTER_STATE_FILE", self.master), patch.object(manage, "APP_SUPPORT", self.src):
-            with self.assertRaisesRegex(manage.Problem, "历史资料"):
+            with patch.object(manage, "MASTER_STATE_FILE", self.master), self.assertRaises(manage.Problem):
                 manage.binding()
+        self.assertEqual(self.snapshot(), 8)
+
+    def test_media_only_restore_creates_local_conversation_once_and_reuses_it(self):
+        self.master.unlink()
+        self.snapshot()
+        restore(self.folder, self.dest)
+        local = self.dest / self.master.name
+        with patch.object(manage, "MASTER_STATE_FILE", local), patch.object(manage, "APP_SUPPORT", self.dest):
+            self.assertIsNone(manage.binding())
+            hub = CodexHub(state_file=local)
+            hub.conn = AsyncMock()
+            hub.conn.call.side_effect = [{"thread": {"id": "mini"}}, {}]
+            asyncio.run(hub.ensure_master_thread())
+            self.assertEqual([c.args[0] for c in hub.conn.call.await_args_list], ["thread/start", "thread/name/set"])
+            self.assertEqual(manage.binding(), "mini")
+            restarted = CodexHub(state_file=local)
+            restarted.conn = AsyncMock()
+            restarted.conn.call.return_value = {"thread": {"id": "mini"}}
+            asyncio.run(restarted.ensure_master_thread())
+            restarted.conn.call.assert_awaited_once_with("thread/read", {"threadId": "mini", "includeTurns": False})
 
     def test_environment_check_does_not_rotate_a_damaged_token(self):
         token = self.base / "broken"
@@ -248,17 +274,20 @@ class MigrationTests(unittest.TestCase):
                     manage.transfer(op, self.folder)
         self.assertFalse(self.folder.exists())
 
-    def test_preflight_checks_only_binding_without_restoring_or_registering(self):
-        with patch.object(manage, "APP_SUPPORT", self.dest), patch.object(manage, "loaded", return_value=False), \
-                patch.object(manage, "check_environment"), patch.object(manage, "require_thread") as check, \
-                contextlib.redirect_stdout(io.StringIO()):
-            manage.preflight(self.master)
-            check.assert_called_once_with("original")
-            self.assertFalse(self.dest.exists())
-            self.dest.mkdir()
-            (self.dest / "existing").touch()
-            with self.assertRaises(manage.Problem):
-                manage.preflight(self.master)
+    def test_restore_does_not_require_codex(self):
+        self.snapshot()
+        with patch.multiple(manage, APP_SUPPORT=self.dest, loaded=Mock(return_value=False),
+                            check_environment=Mock(), inspect_codex=AsyncMock()), contextlib.redirect_stdout(io.StringIO()):
+            manage.transfer("restore", self.folder)
+            manage.inspect_codex.assert_not_called()
+        self.assertFalse((self.dest / self.master.name).exists())
+        self.assertTrue((self.dest / "photos/sample.jpg").is_file())
+
+    def test_removed_preflight_is_not_a_cli_action(self):
+        with patch.object(sys, "argv", ["jarvis", "preflight", str(self.master)]), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as exc:
+                manage.main()
+            self.assertEqual(exc.exception.code, 2)
 
 
 class DeploymentTests(unittest.TestCase):
@@ -309,12 +338,12 @@ class DeploymentTests(unittest.TestCase):
             conn.call.side_effect = [{"account": {"type": "test"}}, {"thread": thread}]
             with patch("codex_hub.CodexDaemonConnection", return_value=conn):
                 with self.assertRaises(manage.Problem):
-                    manage.require_thread("original")
+                    asyncio.run(manage.inspect_codex("original"))
             self.assertEqual([c.args[0] for c in conn.call.await_args_list], ["account/read", "thread/read"])
             self.assertFalse(conn.call.await_args_list[1].args[1]["includeTurns"])
             conn.close.assert_awaited_once()
 
-    def test_failed_codex_preflight_preserves_existing_service(self):
+    def test_failed_local_codex_check_preserves_existing_service(self):
         with patch.object(manage, "check_environment"), patch.object(manage, "binding", return_value="bound"), \
                 patch.object(manage, "installed", return_value=True), patch.object(manage, "loaded", return_value=True), \
                 patch("codex_hub.CodexDaemonConnection") as constructor, patch.object(manage, "stop") as stop:

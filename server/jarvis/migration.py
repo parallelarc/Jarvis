@@ -1,4 +1,4 @@
-"""Offline Jarvis data transfer. Never copy Codex credentials, its database or the bridge token."""
+"""Offline transfer of Jarvis media and voice preferences. Codex bindings stay local."""
 from __future__ import annotations
 
 import hashlib
@@ -8,9 +8,8 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
-from typing import Callable
 
-from runtime_paths import REPO_ROOT, read_binding
+from runtime_paths import REPO_ROOT
 
 
 class MigrationError(Exception):
@@ -23,7 +22,7 @@ MEDIA = {
     "photos": re.compile(r"[^/]+\.(?:jpg|jpeg|png)", re.I),
     "assets": re.compile(r"[^/]+\.(?:heic|mp4)", re.I),
 }
-BINDING = "master_thread.json"
+LEGACY_BINDING = "master_thread.json"
 PREFS = "voice_prefs.json"
 
 
@@ -45,9 +44,14 @@ def _paths(source: Path, dest: Path) -> tuple[Path, Path]:
 def _files(root: Path, *, snapshot: bool, legacy_prefs: Path | None = None) -> dict[str, Path]:
     if root.is_symlink() or not root.is_dir():
         raise MigrationError("缺少可读取的数据目录。")
-    if snapshot and any(p.name not in {*MEDIA, BINDING, PREFS, ".DS_Store"} for p in root.iterdir()):
-        raise MigrationError("备份包含未知内容。")
-    files = {BINDING: root / BINDING}
+    files: dict[str, Path] = {}
+    if snapshot:
+        for path in root.iterdir():
+            if path.name == LEGACY_BINDING:
+                # Check the original manifest of older backups without importing the binding.
+                files[path.name] = path
+            elif path.name not in {*MEDIA, PREFS, ".DS_Store"}:
+                raise MigrationError("备份包含未知内容。")
     prefs = root / PREFS
     if not prefs.is_symlink() and not prefs.exists() and legacy_prefs:
         prefs = legacy_prefs
@@ -66,8 +70,7 @@ def _files(root: Path, *, snapshot: bool, legacy_prefs: Path | None = None) -> d
                 raise MigrationError("存在未完成或未知格式的媒体文件，请先检查归档。")
             files[f"{folder}/{path.name}"] = path
     if any(p.is_symlink() or not p.is_file() for p in files.values()):
-        raise MigrationError("缺少主对话绑定，或数据包含链接及非常规文件。")
-    read_binding(files[BINDING])
+        raise MigrationError("数据包含链接或非常规文件。")
     if PREFS in files:
         prefs_data = json.loads(files[PREFS].read_text(encoding="utf-8"))
         if not isinstance(prefs_data, dict) or prefs_data.keys() - {"voiceId", "ttsMode", "updatedAt"}:
@@ -124,10 +127,12 @@ def backup(source: Path, dest: Path, legacy_prefs: Path) -> int:
     return len(files)
 
 
-def restore(source: Path, dest: Path, check_thread: Callable[[str], None]) -> int:
+def restore(source: Path, dest: Path) -> int:
     source, dest = _paths(source, dest)
     inventory = verify(source)
     files = _files(source / "data", snapshot=True)
+    files.pop(LEGACY_BINDING, None)
+    inventory["files"].pop(LEGACY_BINDING, None)
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         stage = Path(tmp) / "restore"
@@ -135,7 +140,5 @@ def restore(source: Path, dest: Path, check_thread: Callable[[str], None]) -> in
         _copy(files, stage)
         if _inventory(_files(stage, snapshot=True)) != inventory:
             raise MigrationError("复制后校验失败，未启用迁移数据。")
-        # Check the exact staged binding, not the target's previous or default thread.
-        check_thread(read_binding(stage / BINDING)["thread_id"])
         stage.rename(dest)
     return len(files)

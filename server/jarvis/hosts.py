@@ -31,10 +31,6 @@ def digest(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
-def fingerprint(thread: str | None) -> str:
-    return digest(thread) if thread else ""
-
-
 def _valid(pattern, value):
     return isinstance(value, str) and bool(pattern.fullmatch(value))
 
@@ -84,10 +80,11 @@ def _transaction(db, msg, now):
         db.execute("CREATE TABLE IF NOT EXISTS registry (state TEXT NOT NULL)")
         if not db.execute("SELECT 1 FROM registry").fetchone():
             state = dict(id=secrets.token_hex(32), members={}, owner="", session="", until=0,
-                         pending="", deadline=0, thread="", generation=0)
+                         pending="", deadline=0, generation=0)
             db.execute("INSERT INTO registry VALUES (?)", (json.dumps(state),))
             db.execute("CREATE TABLE turns (turn TEXT PRIMARY KEY, content TEXT NOT NULL)")
     state = json.loads(db.execute("SELECT state FROM registry").fetchone()[0])
+    state.pop("thread", None)  # Discard the legacy shared Codex binding digest on upgrade.
     if op not in ("init", "join") and msg.get("registry") != state["id"]:
         raise HostError("登记中心与本机绑定不一致，拒绝操作。")
     members = state["members"]
@@ -96,9 +93,6 @@ def _transaction(db, msg, now):
             raise HostError("名称已被其他主机使用，请换一个名称。")
         if identity in members.values() and members.get(name) != identity:
             raise HostError("本机已经登记，请沿用原名称。")
-        thread = msg.get("thread")
-        if thread and not state["owner"] and not state["thread"] and _valid(DIGEST, thread):
-            state["thread"] = thread
         members[name] = identity
     if members.get(name) != identity:
         raise HostError("本机身份不匹配，请核对主机登记。")
@@ -114,11 +108,6 @@ def _transaction(db, msg, now):
     current = state["owner"] == name and ticket == state["session"]
     result = {}
     if op in ("claim", "wait"):
-        thread = msg.get("thread", "")
-        if (thread != "" and not _valid(DIGEST, thread)) or (state["thread"] and thread != state["thread"]):
-            raise HostError("原主对话不匹配，请先预检并恢复原绑定。未切换主机。")
-        if state["owner"] and not state["thread"]:
-            raise HostError("旧主机正在初始化，请稍后重试。")
         if op == "claim" and msg.get("generation") != state["generation"]:
             raise HostError("主机状态已变化，请重新查看 jarvis hosts。")
         if op == "wait" and state["pending"] != ticket:
@@ -131,7 +120,7 @@ def _transaction(db, msg, now):
             result["waiting"] = True
         else:
             state.update(owner=name, session=ticket, until=now + LEASE, pending="",
-                         generation=state["generation"] + 1, thread=thread)
+                         generation=state["generation"] + 1)
             result["waiting"] = False
     elif op == "cancel":
         if state["pending"] == ticket:
@@ -149,13 +138,6 @@ def _transaction(db, msg, now):
         elif op == "check":
             return {"registry": state["id"], "pending": state["pending"]}
         elif op == "tick":
-            thread = msg.get("thread", state["thread"])
-            if state["thread"] and thread != state["thread"]:
-                raise HostError("绑定与登记中心不一致。")
-            if thread:
-                if not _valid(DIGEST, thread):
-                    raise HostError("绑定与登记中心不一致。")
-                state["thread"] = thread
             state["until"] = now + LEASE
             result["pending"] = state["pending"]
         elif op == "turn":
@@ -229,7 +211,7 @@ def identity() -> dict:
     return _read(path)
 
 
-def enroll(name: str, via: str = "", thread: str | None = None) -> None:
+def enroll(name: str, via: str = "") -> None:
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = ROOT / "host.json"
     if path.exists() or path.is_symlink():
@@ -248,8 +230,7 @@ def enroll(name: str, via: str = "", thread: str | None = None) -> None:
             raise HostError("请使用简短的主机名称和 SSH 别名，以字母或数字开头。")
         local = dict(name=name, via=via, key=secrets.token_hex(32))
         _write(path, local)
-    result = _send(via, dict(op="join" if via else "init", name=name, key=local["key"],
-                             thread=fingerprint(thread)))
+    result = _send(via, dict(op="join" if via else "init", name=name, key=local["key"]))
     _write(path, dict(local, registry=result["registry"]))
 
 
@@ -273,10 +254,10 @@ def show() -> None:
         print("当前无主机。")
 
 
-def claim(thread: str | None) -> str:
+def claim() -> str:
     session = secrets.token_hex(32)
     state = request("list")
-    fields = dict(session=session, thread=fingerprint(thread), generation=state["generation"])
+    fields = dict(session=session, generation=state["generation"])
     try:
         result = request("claim", **fields)
         if result["waiting"]:
@@ -303,10 +284,10 @@ class Session:
     def call(self, op, **fields):
         return request(op, session=self.session, **fields)
 
-    def renew(self, thread: str | None) -> str:
+    def renew(self) -> str:
         # Count SSH round-trip time against the grant. Wall time also advances in Mac sleep.
         mono, wall = time.monotonic(), time.time()
-        result = self.call("tick", thread=fingerprint(thread))
+        result = self.call("tick")
         self.deadline, self.wall_deadline = mono + LEASE - 3, wall + LEASE - 3
         return result["pending"]
 
@@ -333,9 +314,9 @@ class Session:
                                         content=hashlib.sha256(audio).hexdigest()))["receipt"]
 
 
-def prepare_start(thread: str | None) -> Session:
+def prepare_start() -> Session:
     with service_lock():
-        session = Session(claim(thread))
+        session = Session(claim())
         try:
             _write(ROOT / "session.json", {"session": session.session, "pending": True})
         except BaseException:
