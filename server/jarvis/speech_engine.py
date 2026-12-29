@@ -18,6 +18,7 @@ from typing import Any, Callable
 import numpy as np
 import sherpa_onnx as sherpa
 
+from runtime_paths import MODELS_HOME, VOICE_PREFS_PATH
 from neural_voice import (
     DEFAULT_VOICE_ID,
     NeuralVoice,
@@ -28,8 +29,6 @@ from neural_voice import (
     resolve_voice_spec,
 )
 
-MODELS_HOME = Path(os.getenv("JARVIS_MODELS_HOME", Path.home() / "Library/Caches/jarvis-build/p1/models"))
-VOICE_PREFS_PATH = MODELS_HOME.parent / "voice_prefs.json"
 ZIPFORMER_DIR = MODELS_HOME / "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20"
 SENSEVOICE_DIR = MODELS_HOME / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09"
 MELO_DIR = MODELS_HOME / "vits-melo-tts-zh_en"

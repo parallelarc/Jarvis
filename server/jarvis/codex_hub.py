@@ -15,6 +15,7 @@ from typing import Any, Awaitable, Callable
 from websockets.asyncio.client import unix_connect
 
 from media_history import history_segments
+from runtime_paths import MASTER_STATE_FILE, REPO_ROOT, read_binding
 from voice_questions import AskWearer, Question, VoiceQuestions
 
 _VISUAL_NOTE_PREFIX = (
@@ -51,9 +52,6 @@ def strip_system_context_notes(raw_text: str) -> tuple[str, bool]:
 
 DEFAULT_DAEMON_SOCK = Path.home() / ".codex/app-server-control/app-server-control.sock"
 MANAGED_CODEX_BIN = Path.home() / ".codex/packages/app-server-daemon/current/bin/codex"
-APP_SUPPORT = Path(os.getenv("JARVIS_APP_SUPPORT", Path.home() / "Library/Application Support/Jarvis"))
-MASTER_STATE_FILE = APP_SUPPORT / "master_thread.json"
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def resolve_jarvis_version() -> str:
@@ -307,15 +305,15 @@ class CodexHub:
         self._load_saved_state()
 
     def _load_saved_state(self) -> None:
-        if self.state_file.is_file():
-            with contextlib.suppress(Exception):
-                data = json.loads(self.state_file.read_text())
-                if isinstance(data.get("thread_id"), str) and data["thread_id"]:
-                    self.master_thread_id = data["thread_id"]
-                if isinstance(data.get("name"), str) and data["name"]:
-                    self.master_name = data["name"]
-                if isinstance(data.get("cwd"), str) and data["cwd"]:
-                    self.master_cwd = data["cwd"]
+        try:
+            data = read_binding(self.state_file)
+        except FileNotFoundError:
+            return
+        self.master_thread_id = data["thread_id"]
+        if isinstance(data.get("name"), str) and data["name"]:
+            self.master_name = data["name"]
+        if isinstance(data.get("cwd"), str) and data["cwd"]:
+            self.master_cwd = data["cwd"]
 
     def _save_state(self) -> None:
         self.state_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -339,7 +337,7 @@ class CodexHub:
             # A transient read failure must never select or create a different conversation.
             res = await self.conn.call("thread/read", {"threadId": self.master_thread_id, "includeTurns": False})
             thread = res.get("thread") or res
-            if not thread or thread.get("archived"):
+            if not thread or thread.get("id") != self.master_thread_id or thread.get("archived"):
                 raise RuntimeError("Jarvis 主对话不可用，请在电脑上检查会话状态")
             name = thread.get("name") or MASTER_TITLE
             cwd = thread.get("cwd") or self.master_cwd

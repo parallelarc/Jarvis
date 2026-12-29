@@ -4,15 +4,16 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 from pathlib import Path
 import sys
 
 from codex_hub import CodexHub
+from runtime_paths import TOKEN_FILE
 from device_mcp.glasses import service as glasses
 from device_mcp.registry import DeviceService
 
 HERE = Path(__file__).resolve().parent
-PYTHON_BIN = Path.home() / "Library/Caches/jarvis-build/p1/venv/bin/python"
 SERVICES = {glasses: HERE / "mcp_glasses.py"}
 
 
@@ -26,10 +27,15 @@ def _revision(script: Path) -> str:
 
 
 def _server_cfg(py: str, script: Path, service: DeviceService) -> dict:
+    env = {"JARVIS_MCP_REV": _revision(script)}
+    if os.environ.get("JARVIS_PORT", "18768") != "18768":
+        env["JARVIS_PORT"] = os.environ["JARVIS_PORT"]
+    if "JARVIS_SECRETS_DIR" in os.environ:
+        env["JARVIS_TOKEN_FILE"] = str(TOKEN_FILE)
     return {
         "command": py,
         "args": [str(script)],
-        "env": {"JARVIS_MCP_REV": _revision(script)},
+        "env": env,
         "enabled": True,
         # Allow the longest timed capture (120s) and its transfer (335s) to return a receipt.
         "tool_timeout_sec": 480,
@@ -37,8 +43,20 @@ def _server_cfg(py: str, script: Path, service: DeviceService) -> dict:
     }
 
 
+def registration_matches(actual: dict, expected: dict) -> bool:
+    if any(actual.get(k) != expected[k] for k in ("command", "args", "env", "tool_timeout_sec")):
+        return False
+    # config/read omits enabled=true on individual tools.
+    tools = actual.get("tools") or {}
+    return (actual.get("enabled") is not False and tools.keys() == expected["tools"].keys()
+            and all(tools[k].get("enabled") is not False
+                    and tools[k].get("approval_mode") == v["approval_mode"]
+                    for k, v in expected["tools"].items()))
+
+
 async def setup_codex_integration() -> dict:
-    py = str(PYTHON_BIN if PYTHON_BIN.is_file() else Path(sys.executable))
+    # Keep the virtualenv path. Resolving its symlink would select the base interpreter.
+    py = sys.executable
     edits = [
         {"keyPath": f"mcp_servers.{service.name}", "mergeStrategy": "replace",
          "value": _server_cfg(py, script, service)}
@@ -50,12 +68,15 @@ async def setup_codex_integration() -> dict:
         # An upgrade must not leave our obsolete stdio process enabled, nor own someone else's config.
         current = await hub.conn.call("config/read", {"includeLayers": False})
         servers = (current.get("config") or {}).get("mcp_servers") or {}
+        edits = [edit for edit in edits if not registration_matches(
+            servers.get(edit["keyPath"].split(".")[-1]) or {}, edit["value"])]
         legacy = servers.get("jarvis_phone") or {}
         if legacy.get("args") == [str(HERE / "mcp_phone.py")] and legacy.get("enabled") is not False:
             edits.append({"keyPath": "mcp_servers.jarvis_phone.enabled",
                           "mergeStrategy": "replace", "value": False})
-        await hub.conn.call("config/batchWrite", {"edits": edits, "reloadUserConfig": True})
-        await hub.conn.call("config/mcpServer/reload", {})
+        if edits:
+            await hub.conn.call("config/batchWrite", {"edits": edits, "reloadUserConfig": True})
+            await hub.conn.call("config/mcpServer/reload", {})
         master = await hub.ensure_master_thread()
     finally:
         await hub.conn.close()

@@ -1,0 +1,360 @@
+"""Deployment tests use synthetic files and local fakes, never a real agent, account or device."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+from codex_hub import CodexHub
+import manage
+import register_cli
+from migration import MigrationError, backup, restore, verify
+import register_mcp
+
+
+class CliInstallTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / "test home"
+        self.home.mkdir()
+        self.script = self.home / "Jarvis 'checkout' $tmp" / "jarvis.sh"
+        self.script.parent.mkdir()
+        self.script.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\n')
+        self.script.chmod(0o755)
+        self.entry = self.home / ".local/bin/jarvis"
+        self.env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "SHELL": "/bin/zsh"}
+        self.stack = contextlib.ExitStack()
+        self.addCleanup(self.stack.close)
+        self.stack.enter_context(patch.dict(os.environ, self.env, clear=True))
+        self.stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+
+    def test_register_handles_quoted_paths_preserves_cwd_and_forwards_arguments(self):
+        register_cli.register(self.home, self.script)
+        args = ["backup", "a b", "$TERM", "--prepare", ""]
+        output = subprocess.check_output([self.entry, *args], cwd=self.home, text=True)
+        self.assertEqual(output.splitlines(), [str(self.home.resolve()), *args])
+
+    def test_registration_is_idempotent_and_new_zsh_finds_command(self):
+        profile = self.home / ".zshrc"
+        profile.write_text("# keep existing settings")
+        register_cli.register(self.home, self.script)
+        register_cli.register(self.home, self.script)
+        self.assertTrue(profile.read_text().startswith("# keep existing settings\n"))
+        self.assertEqual(profile.read_text().count(register_cli.PATH_LINE), 1)
+        if Path("/bin/zsh").exists():
+            child = dict(self.env, ZDOTDIR=str(self.home))
+            ready = subprocess.check_output(["/bin/zsh", "-ic", "command -v jarvis"], env=child, text=True)
+            self.assertEqual(ready.strip(), str(self.entry))
+
+    def test_existing_path_needs_no_profile_change(self):
+        os.environ["PATH"] = str(self.entry.parent) + ":/usr/bin:/bin"
+        register_cli.register(self.home, self.script)
+        register_cli.register(self.home, self.script)
+        self.assertFalse((self.home / ".zshrc").exists())
+
+    def test_foreign_entry_and_dangling_link_are_not_overwritten(self):
+        self.entry.parent.mkdir(parents=True)
+        self.entry.write_bytes(b"other")
+        with self.assertRaises(register_cli.Conflict):
+            register_cli.register(self.home, self.script)
+        self.assertEqual(self.entry.read_bytes(), b"other")
+        self.entry.unlink()
+        self.entry.symlink_to("missing")
+        with self.assertRaises(register_cli.Conflict):
+            register_cli.register(self.home, self.script)
+        self.assertEqual(os.readlink(self.entry), "missing")
+        self.assertFalse((self.home / ".zshrc").exists())
+
+    def test_command_elsewhere_on_path_and_another_checkout_are_protected(self):
+        other = self.home / "jarvis"
+        other.write_text("#!/bin/sh\n")
+        other.chmod(0o755)
+        with patch.dict(os.environ, {"PATH": str(self.home)}), self.assertRaises(register_cli.Conflict):
+            register_cli.register(self.home, self.script)
+        self.assertFalse(self.entry.exists())
+        register_cli.register(self.home, self.script)
+        before = self.entry.read_bytes()
+        with self.assertRaises(register_cli.Conflict):
+            register_cli.register(self.home, other)
+        self.assertEqual(self.entry.read_bytes(), before)
+
+    def test_linked_profile_is_left_alone(self):
+        profile = self.home / ".zshrc"
+        profile.symlink_to(self.script)
+        before = self.script.read_bytes()
+        register_cli.register(self.home, self.script)
+        self.assertEqual(self.script.read_bytes(), before)
+        self.assertTrue(self.entry.is_file())
+
+    def test_cli_only_registers_without_preparing_env_or_running_launchctl(self):
+        repo = Path(__file__).resolve().parents[2]
+        subprocess.run([repo / "install.sh", "--cli-only"], cwd=self.home, env=self.env,
+                       capture_output=True, check=True)
+        self.assertTrue(os.access(self.entry, os.X_OK))
+        self.assertFalse((self.home / "Library").exists())
+
+    def test_invalid_option_does_not_install_anything(self):
+        repo = Path(__file__).resolve().parents[2]
+        result = subprocess.run([repo / "install.sh", "--start", "--unknown"], cwd=self.home,
+                                env=self.env, capture_output=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse(self.entry.exists())
+
+
+class MigrationTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.src = self.base / "source"
+        self.folder = self.base / "transfer"
+        self.dest = self.base / "target"
+        self.prefs = self.base / "old-prefs.json"
+        self.prefs.write_text(json.dumps({"ttsMode": "auto"}))
+        self.src.mkdir()
+        self.master = self.src / "master_thread.json"
+        self.master.write_text(json.dumps({"thread_id": "original", "cwd": "/sample"}))
+        for name in ("audio_cache/utt_id_1234.wav", "audio_cache/utt_id_1234.context.txt",
+                     "audio_cache/utt_id_1234.answer.txt", "audio_cache/utt_id_1234.transcript.txt",
+                     "assets/sample.mp4", "assets/sample.heic", "photos/sample.jpg"):
+            path = self.src / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(name.encode())
+
+    def snapshot(self):
+        return backup(self.src, self.folder, self.prefs)
+
+    def test_private_round_trip_keeps_exact_binding_and_media_but_no_credentials(self):
+        for name in ("jarvis.token", "xiaoai/server.json", ".codex/auth.json"):
+            path = self.src / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"excluded")
+        self.assertEqual(self.snapshot(), 9)
+        self.assertEqual(len(verify(self.folder)["files"]), 9)
+        check = Mock()
+        self.assertEqual(restore(self.folder, self.dest, check), 9)
+        check.assert_called_once_with("original")
+        self.assertEqual(CodexHub(state_file=self.dest / self.master.name).master_thread_id, "original")
+        self.assertEqual((self.dest / "voice_prefs.json").read_bytes(), self.prefs.read_bytes())
+        for folder in (self.folder, self.dest):
+            for path in [folder, *folder.rglob("*")]:
+                self.assertEqual(path.stat().st_mode & 0o077, 0)
+                if path.is_file():
+                    self.assertNotIn(b"excluded", path.read_bytes())
+        for path in self.dest.glob("*/*"):
+            self.assertEqual(path.read_bytes(), (self.src / path.relative_to(self.dest)).read_bytes())
+
+    def test_newer_voice_preferences_take_priority(self):
+        (self.src / "voice_prefs.json").write_text('{"ttsMode":"local"}')
+        self.snapshot()
+        self.assertEqual(json.loads((self.folder / "data/voice_prefs.json").read_text())["ttsMode"], "local")
+
+    def test_changed_missing_and_unlisted_files_rejected_before_codex(self):
+        self.snapshot()
+        file = self.folder / "data/assets/sample.mp4"
+        original = file.read_bytes()
+        check = Mock()
+        file.write_bytes(b"x" * len(original))
+        with self.assertRaises(MigrationError):
+            restore(self.folder, self.dest, check)
+        file.unlink()
+        with self.assertRaises(MigrationError):
+            restore(self.folder, self.dest, check)
+        file.write_bytes(original)
+        (self.folder / "data/assets/extra.mp4").write_bytes(original)
+        with self.assertRaises(MigrationError):
+            restore(self.folder, self.dest, check)
+        check.assert_not_called()
+        self.assertFalse(self.dest.exists())
+
+    def test_unavailable_original_never_commits_staged_data(self):
+        self.snapshot()
+        check = Mock(side_effect=manage.Problem("unavailable"))
+        with self.assertRaises(manage.Problem):
+            restore(self.folder, self.dest, check)
+        self.assertFalse(self.dest.exists())
+        self.assertEqual(set(self.base.iterdir()), {self.src, self.folder, self.prefs})
+
+    def test_does_not_overwrite_or_merge(self):
+        self.snapshot()
+        self.dest.mkdir()
+        prior = self.dest / "master_thread.json"
+        prior.write_bytes(b"existing")
+        with self.assertRaises(MigrationError):
+            restore(self.folder, self.dest, Mock())
+        with self.assertRaises(MigrationError):
+            self.snapshot()
+        self.assertEqual(prior.read_bytes(), b"existing")
+
+    def test_symlinks_and_overlap_are_rejected(self):
+        with self.assertRaises(MigrationError):
+            backup(self.src, self.src / "nested", self.prefs)
+        (self.src / "audio_cache/utt_link.wav").symlink_to(self.prefs)
+        with self.assertRaises(MigrationError):
+            self.snapshot()
+        (self.src / "audio_cache/utt_link.wav").unlink()
+        self.snapshot()
+        dest_link = self.base / "link"
+        dest_link.symlink_to(self.dest)
+        with self.assertRaises(MigrationError):
+            restore(self.folder, dest_link, Mock())
+        (self.folder / "data/photos/sneaky.jpg").symlink_to(self.prefs)
+        with self.assertRaises(MigrationError):
+            restore(self.folder, self.dest, Mock())
+        self.assertFalse(self.dest.exists())
+
+    def test_failed_copy_leaves_no_partial_backup(self):
+        with patch("migration.shutil.copyfileobj", side_effect=OSError("storage")):
+            with self.assertRaises(OSError):
+                self.snapshot()
+        self.assertEqual(set(self.base.iterdir()), {self.src, self.prefs})
+
+    def test_invalid_binding_cannot_be_treated_as_first_install(self):
+        for bad in ("", "null", "{}", '{"thread_id":" "}', '{"thread_id":123}'):
+            self.master.write_text(bad)
+            with self.assertRaises(ValueError):
+                CodexHub(state_file=self.master)
+            with self.assertRaises(ValueError):
+                self.snapshot()
+
+    def test_orphaned_media_is_not_a_first_install(self):
+        self.master.unlink()
+        with patch.object(manage, "MASTER_STATE_FILE", self.master), patch.object(manage, "APP_SUPPORT", self.src):
+            with self.assertRaisesRegex(manage.Problem, "历史资料"):
+                manage.binding()
+
+    def test_environment_check_does_not_rotate_a_damaged_token(self):
+        token = self.base / "broken"
+        token.write_bytes(b"incomplete")
+        with patch.dict(os.environ, {"JARVIS_TOKEN": ""}), patch.object(manage, "TOKEN_FILE", token), \
+                patch.object(manage, "APP_SUPPORT", self.src):
+            with self.assertRaisesRegex(manage.Problem, "令牌文件异常"):
+                manage.check_environment()
+        self.assertEqual(token.read_bytes(), b"incomplete")
+
+    def test_running_service_blocks_backup_and_restore(self):
+        with patch.object(manage, "loaded", return_value=True):
+            for op in ("backup", "restore"):
+                with self.assertRaises(manage.Problem):
+                    manage.transfer(op, self.folder)
+        self.assertFalse(self.folder.exists())
+
+    def test_preflight_checks_only_binding_without_restoring_or_registering(self):
+        with patch.object(manage, "APP_SUPPORT", self.dest), patch.object(manage, "loaded", return_value=False), \
+                patch.object(manage, "check_environment"), patch.object(manage, "require_thread") as check, \
+                contextlib.redirect_stdout(io.StringIO()):
+            manage.preflight(self.master)
+            check.assert_called_once_with("original")
+            self.assertFalse(self.dest.exists())
+            self.dest.mkdir()
+            (self.dest / "existing").touch()
+            with self.assertRaises(manage.Problem):
+                manage.preflight(self.master)
+
+
+class DeploymentTests(unittest.TestCase):
+    def test_matching_registration_tolerates_implicit_enabled_but_not_changed_permissions(self):
+        service, script = next(iter(register_mcp.SERVICES.items()))
+        expected = register_mcp._server_cfg(sys.executable, script, service)
+        actual = json.loads(json.dumps(expected))
+        for cfg in actual["tools"].values():
+            del cfg["enabled"]
+        self.assertTrue(register_mcp.registration_matches(actual, expected))
+        actual["tools"]["glasses_status"]["approval_mode"] = "prompt"
+        self.assertFalse(register_mcp.registration_matches(actual, expected))
+
+    def test_launch_agent_is_persistent_throttled_and_does_not_capture_credentials(self):
+        with patch.dict(os.environ, {"JARVIS_TOKEN": "not-for-the-plist", "JARVIS_SECRETS_DIR": "/sample"}):
+            plist = plistlib.dumps(manage.agent_config())
+        cfg = plistlib.loads(plist)
+        self.assertEqual(cfg["ProgramArguments"], [sys.executable, "-u", str(manage.HERE / "manage.py"), "_serve"])
+        self.assertTrue(cfg["KeepAlive"] and cfg["RunAtLoad"])
+        self.assertGreaterEqual(cfg["ThrottleInterval"], 10)
+        self.assertNotIn(b"not-for-the-plist", plist)
+        self.assertEqual(cfg["EnvironmentVariables"]["JARVIS_SECRETS_DIR"], "/sample")
+        self.assertEqual(cfg["Umask"], 0o077)
+
+    def test_another_agents_plist_is_never_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(manage, "AGENT", Path(tmp) / "same.plist"):
+            manage.write_agent(manage.AGENT, plistlib.dumps({"Label": manage.LABEL}))
+            with self.assertRaises(manage.Problem):
+                manage.installed()
+            self.assertEqual(plistlib.loads(manage.AGENT.read_bytes()), {"Label": manage.LABEL})
+
+    def test_custom_mcp_uses_the_active_venv_and_no_token_value(self):
+        service, script = next(iter(register_mcp.SERVICES.items()))
+        with patch.dict(os.environ, {"JARVIS_TOKEN": "not-for-registration", "JARVIS_PORT": "21000",
+                                     "JARVIS_SECRETS_DIR": "/isolated"}), \
+                patch.object(register_mcp, "TOKEN_FILE", Path("/isolated/jarvis.token")):
+            cfg = register_mcp._server_cfg(sys.executable, script, service)
+        self.assertEqual(cfg["command"], sys.executable)
+        self.assertEqual(cfg["env"]["JARVIS_PORT"], "21000")
+        self.assertEqual(cfg["env"]["JARVIS_TOKEN_FILE"], "/isolated/jarvis.token")
+        self.assertNotIn("not-for-registration", json.dumps(cfg))
+
+    def test_bound_thread_mismatch_and_archival_do_not_create_a_new_conversation(self):
+        for thread in ({"id": "wrong"}, {"id": "original", "archived": True}, {}):
+            conn = AsyncMock()
+            conn.call.side_effect = [{"account": {"type": "test"}}, {"thread": thread}]
+            with patch("codex_hub.CodexDaemonConnection", return_value=conn):
+                with self.assertRaises(manage.Problem):
+                    manage.require_thread("original")
+            self.assertEqual([c.args[0] for c in conn.call.await_args_list], ["account/read", "thread/read"])
+            self.assertFalse(conn.call.await_args_list[1].args[1]["includeTurns"])
+            conn.close.assert_awaited_once()
+
+    def test_failed_codex_preflight_preserves_existing_service(self):
+        with patch.object(manage, "check_environment"), patch.object(manage, "binding", return_value="bound"), \
+                patch.object(manage, "installed", return_value=True), patch.object(manage, "loaded", return_value=True), \
+                patch("codex_hub.CodexDaemonConnection") as constructor, patch.object(manage, "stop") as stop:
+            constructor.return_value = AsyncMock()
+            constructor.return_value.call.return_value = {"account": None, "requiresOpenaiAuth": True}
+            with self.assertRaisesRegex(manage.Problem, "登录"):
+                manage.start("restart")
+            stop.assert_not_called()
+
+    def test_healthy_http_alone_is_not_sufficient(self):
+        with patch.object(manage, "binding", return_value="bound"), \
+                patch.object(manage, "api", side_effect=[{"ok": True, "service": "jarvisd"},
+                                                        {"ok": True, "masterThread": {"threadId": "other"}}]):
+            with self.assertRaises(manage.Problem):
+                manage.ready()
+
+    def test_active_turn_and_pending_confirmation_protect_against_shutdown(self):
+        with patch.object(manage, "loaded", return_value=True), patch.object(manage, "launchctl") as ctl:
+            for phase, pending in (("speaking", False), ("idle", True)):
+                with patch.object(manage, "health", return_value={"phase": phase, "awaitingVoiceAnswer": pending}):
+                    with self.assertRaises(manage.Problem):
+                        manage.stop()
+            ctl.assert_not_called()
+
+    def test_unknown_health_does_not_allow_restart(self):
+        with patch.object(manage, "loaded", return_value=True), patch.object(manage, "launchctl") as ctl, \
+                patch.object(manage, "health", side_effect=manage.Problem("unreachable")):
+            with self.assertRaises(manage.Problem):
+                manage.stop(restarting=True)
+            ctl.assert_not_called()
+
+    def test_status_does_not_display_private_fields(self):
+        output = io.StringIO()
+        state = {"phase": "idle", "device": {"phoneConnected": True, "glassesConnected": False},
+                 "turnId": "private", "transcript": "private", "masterThread": {"threadId": "private"}}
+        with patch.object(manage, "ready", return_value=state), patch.object(manage, "loaded", return_value=True), \
+                patch.object(manage, "installed", return_value=True), contextlib.redirect_stdout(output):
+            manage.status()
+        self.assertNotIn("private", output.getvalue())
+        self.assertIn("手机 已连接", output.getvalue())
+        self.assertIn("眼镜 未连接", output.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
