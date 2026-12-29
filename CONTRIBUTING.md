@@ -37,9 +37,9 @@ bash app/prepare-neutts.sh "$NEUTTS_SRC" "$NEUTTS_MODELS"
 ./gradlew :app:assembleRelease
 ```
 
-[准备脚本](app/prepare-neutts.sh)校验两个权重的 SHA-256，把原生库、模型、Mei 音色和许可放到本地 `.gradle/neutts`。改动 JNI、更换运行库或从多音色包升级时重新运行准备脚本。权重与生成物不入库。未准备模型的构建只提供小爱，需要手机已安装小爱语音引擎及离线中文音色。已有本地音色选择不会因缺少模型而自动切换为小爱。详见[合成、播放与翻页](docs/sdk/03-voice-wake-and-audio.md#合成播放与翻页)。
+[准备脚本](app/prepare-neutts.sh)校验两个权重的 SHA-256，把原生库、模型、Mei 音色和许可放到本地 `.gradle/neutts`。改动 JNI、更换运行库或从多音色包升级时重新运行准备脚本。权重与生成物不入库。内置模型的构建固定使用本地 Mei 离线播报，升级时自动迁移旧音色选择；未准备模型的开发构建回落到小爱，需要手机已安装小爱语音引擎及离线中文音色。详见[合成、播放与翻页](docs/sdk/03-voice-wake-and-audio.md#合成播放与翻页)。
 
-[NeuTTS 测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/NeuTtsTest.kt)覆盖音色选择与迁移、时间与缩写读法、长句切分和失败或取消时不切换引擎。[小爱合成测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/XiaoAiTtsTest.kt)覆盖服务和音色筛选、音频完整性。真机验证时，先用固定合成文本静默核对分句首尾，再由佩戴者主动试听和验证插话。旧的[语音合成测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/PhoneNeuralTtsTest.kt)包含在线服务连通性检查，不能证明所选音色或眼镜的实测表现。
+[NeuTTS 测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/NeuTtsTest.kt)覆盖固定 Mei 音色解析与迁移、时间与缩写读法、长句切分和失败或取消时不切换引擎。[小爱合成测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/XiaoAiTtsTest.kt)覆盖服务和音色筛选、音频完整性。真机验证时，先用固定合成文本静默核对分句首尾，再在真实问答中核对眼镜播报完整度。旧的[语音合成测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/PhoneNeuralTtsTest.kt)包含在线服务连通性检查，不能证明所选音色或眼镜的实测表现。
 
 改动镜片全屏显示时，分别用[桌面原型](prototypes/lens/README.md)检查布局，按[镜片测试说明](app/src/webProbe/README.md#本机验证)运行页面测试和工具包构建。真机验收时分开核对[前台显示交接](docs/sdk/05-display-hud-and-virtual-band.md#手动打开全屏应用)、[长连接](app/src/webProbe/README.md#通过已连接的-mac-验证联网)和 Codex 的实际回答。
 

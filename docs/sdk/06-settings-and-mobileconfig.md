@@ -8,9 +8,10 @@
 
 ## 设置入口
 
-- [设备设置目录](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/Topics.kt)限定「我的」里可见的设备设置。列表、搜索与已固定的快捷方式都按机型筛选。旧的固定项只隐藏，仍保存在本机。固件返回的新键不会自动出现在搜索中。
-- 正式版只从[本地缓存](../../app/src/main/kotlin/com/parallelarc/jarvis/pairs/Looks.kt)读取镜框和镜片资料，缺失时省略，不会为了显示外观向 Meta 提交设备序列号。正式版也不弹出社交账号绑定提示。
-- [语音助手页](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/AssistantSettings.kt)只加载 Jarvis 的连接和语音配置。[手机权限](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/PhoneAccess.kt)和眼镜设置向导共用权限清单，开启通知转发时才列出通知使用权。向导合并申请附近设备和 Wi-Fi 权限，照片位置由用户在导入设置中单独开启。
+- [「我的」页面](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/SettingsScreen.kt)采用极简固定入口，移除搜索框、快捷磁贴、独立提词器、应用语言切换及[设备设置目录](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/Topics.kt)中的全部原生固件分类，只保留 Mac 连接、唤醒词、眼镜、Wi-Fi 网络（仅带屏设备）、手机权限、配对备份与恢复、诊断与日志与关于。旧的固定项和设置数据保留在底层，固件返回的新键不会出现在界面中。
+- 核心行为（启用 Jarvis、Tailscale 自动跟随、语音唤醒、静音原生唤醒音、连续追问、镜片显示与翻页、关闭播报中插话、本地 Mei 离线播报、关闭手机通知转发、充电时自动导入、导入后清理眼镜、按机型自动防抖）在底层锁定为固定默认，不允许用户更改，升级时自动归一化。
+- 正式版只从[本地缓存](../../app/src/main/kotlin/com/parallelarc/jarvis/pairs/Looks.kt)只读展示镜框和镜片资料，缺失时省略，不提供手动换镜片颜色，也不会为了显示外观向 Meta 提交设备序列号。正式版也不弹出社交账号绑定提示。
+- [Mac 连接页](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/AssistantSettings.kt)只展示当前在线 Mac 连接与折叠的备用连接。[唤醒词页](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/WakeWord.kt)自动完成硬件唤醒与音素引擎准备，不再暴露关闭或手动切换按钮。[手机权限](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/PhoneAccess.kt)和眼镜设置向导共用 4 项基础权限（附近设备、麦克风、通知、附近 Wi-Fi），不再请求通知使用权。向导合并申请附近设备和 Wi-Fi 权限。
 - [Jarvis App 开发者模式](../../app/src/main/kotlin/com/parallelarc/jarvis/outside/DeveloperMode.kt)控制手机端外部调用、实时帧和调试接口。正式版启动或恢复备份时关闭该模式，调试版保留底层开关。眼镜端的 `developer_mode` 由[网页应用登记](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WebApps.kt)单独处理。关闭手机端模式不改写此项，也不移除已登记的应用。可用[镜片检查工具](../../app/src/webProbe/README.md#真机准备)在设置回读完成后核对 `live-status` 的 `dev` 和 `entry`。
 - [诊断与日志](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/AdvancedScreen.kt)提供设备诊断、事件日志和眼镜问题报告。调试版额外提供固件分组、实验开关、请求日志以及带屏设备的虚拟手环调试。
 
