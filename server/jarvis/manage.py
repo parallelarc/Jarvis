@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import fcntl
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -278,13 +279,11 @@ def ready() -> dict:
     return state
 
 
-def wait_ready() -> None:
+def wait_ready() -> dict:
     deadline = time.monotonic() + 35
     while True:
         try:
-            ready()
-            print("Jarvis 桥接已就绪，主对话绑定一致。")
-            return
+            return ready()
         except Problem:
             if time.monotonic() >= deadline:
                 raise Problem("服务已加载，仍在等待就绪。请用 jarvis doctor 检查，启动失败后请手动重试。")
@@ -325,19 +324,36 @@ def stop(*, restarting: bool = False) -> None:
     raise Problem("旧进程尚未退出，未启动第二个服务。")
 
 
+def show_phone_address(state: dict) -> None:
+    # Use the running bridge's network snapshot. Keep private addresses out of redirected logs.
+    if not sys.stdout.isatty():
+        return
+    endpoints = state.get("endpoints") or {}
+    for key, label in (("macTailscaleIp", "Tailscale"), ("macLanIp", "局域网")):
+        try:
+            ip = ipaddress.IPv4Address(endpoints.get(key))
+        except ValueError:
+            continue
+        if not ip.is_loopback and not ip.is_unspecified:
+            print(f"手机「Mac 服务地址」（{label}）  http://{ip}:{PORT}")
+            return
+    print("未找到手机可用的地址。连接 Tailscale 或局域网后，执行 jarvis addresses 查看。")
+
+
 def start(action: str) -> None:
     check_environment()
     thread = binding()
     running = loaded()
     if running and action == "start":
-        ready()
+        state = ready()
         if not (RUNTIME / "session.json").exists():
             raise Problem("旧版桥接正在运行，请先在空闲时停止并完成主机登记。")
         print("本机桥接已在运行。")
+        show_phone_address(state)
         return
-    if not running:
-        hosts.identity()
     asyncio.run(inspect_codex(thread, require_idle=True))
+    if not running and action == "start":
+        hosts.enroll_on_start()
     hosts.request("list")
     legacy = installed()
     if running:
@@ -356,8 +372,10 @@ def start(action: str) -> None:
     except Exception:
         session.release()
         raise
-    wait_ready()
+    state = wait_ready()
     usb_reverse(True)
+    print("Jarvis 已上线。")
+    show_phone_address(state)
 
 
 def status() -> None:
@@ -473,12 +491,31 @@ def main() -> int:
                 hosts.enroll(options.name, getattr(options, "ssh_alias", ""))
         hosts.show()
         return 0
-    parser = argparse.ArgumentParser(prog="jarvis", description="管理本机 Jarvis 桥接服务",
-                                     epilog="jarvis install 只准备环境。jarvis hosts 查看登记，start 手动接管，stop 下线。promote / demote 分别等同 start / stop。")
-    parser.add_argument("action", nargs="?", default="status", choices=(
+    help_text = """常用命令
+  jarvis start    手动上线，首次引导登记，显示手机连接地址
+  jarvis stop     下线并保留本机数据
+  jarvis status   查看运行状态和设备连接（也可直接输入 jarvis）"""
+    if sys.argv[1:] == ["help", "--all"]:
+        print(help_text)
+        print("""
+维护与排查
+  restart       空闲时重启        doctor        检查环境和连接
+  addresses     列出连接地址      logs          查看服务日志
+  hosts         查看主机，登记选项见 jarvis hosts --help
+  disable       下线并清理旧登录项
+  backup 目录   备份资料          verify 目录   校验备份
+  restore 目录  恢复到空目录
+  install       准备运行环境并注册命令，保留离线状态
+  register      仅注册命令        test / tools  测试服务或检查工具
+  promote / demote  兼容旧脚本，分别等同 start / stop""")
+        return 0
+    parser = argparse.ArgumentParser(prog="jarvis", usage="jarvis [命令]", description=help_text,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter,
+                                     epilog="查看全部命令请用 jarvis help --all。")
+    parser.add_argument("action", nargs="?", metavar="命令", help=argparse.SUPPRESS, default="status", choices=(
         "hosts", "promote", "demote", "start", "stop", "restart", "disable", "status", "doctor",
         "addresses", "tools", "logs", "backup", "verify", "restore", "help"))
-    parser.add_argument("path", nargs="?", type=Path)
+    parser.add_argument("path", nargs="?", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     op = {"promote": "start", "demote": "stop"}.get(args.action, args.action)
     if (op in {"backup", "verify", "restore"}) != (args.path is not None):

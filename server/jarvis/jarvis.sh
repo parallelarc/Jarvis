@@ -49,8 +49,7 @@ if [[ "${1:-}" == install ]]; then
   (cd "$HERE" && "$py" -c 'import jarvisd, register_mcp, mcp_glasses')
   PATH="$caller_path" "$py" "$HERE/register_cli.py"
   touch "$envdir/.ready"
-  echo "Jarvis 运行环境已就绪。"
-  echo "准备完成，未启动服务。请先登记主机，再执行 jarvis start 手动上线。"
+  echo "Jarvis 已安装。手动上线请用 jarvis start。"
   exit 0
 elif [[ ! -f "$envdir/.ready" || ! -x "$py" ]]; then
   # Existing development machines can keep using their previous environment.

@@ -291,6 +291,20 @@ class MigrationTests(unittest.TestCase):
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_help_keeps_maintenance_commands_out_of_everyday_usage(self):
+        for args in (["help"], ["--help"], ["help", "--all"]):
+            output = io.StringIO()
+            with patch.object(sys, "argv", ["jarvis", *args]), contextlib.redirect_stdout(output):
+                if args == ["--help"]:
+                    with self.assertRaises(SystemExit) as exc:
+                        manage.main()
+                    self.assertEqual(exc.exception.code, 0)
+                else:
+                    self.assertEqual(manage.main(), 0)
+            for action in ("start", "stop", "status"):
+                self.assertIn(f"jarvis {action}", output.getvalue())
+            self.assertEqual("backup" in output.getvalue(), "--all" in args)
+
     def test_matching_registration_tolerates_implicit_enabled_but_not_changed_permissions(self):
         service, script = next(iter(register_mcp.SERVICES.items()))
         expected = register_mcp._server_cfg(sys.executable, script, service)

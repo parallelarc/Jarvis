@@ -207,7 +207,7 @@ def _send(via: str, msg: dict) -> dict:
 def identity() -> dict:
     path = ROOT / "host.json"
     if not path.exists() and not path.is_symlink():
-        raise HostError("本机未登记。已有登记中心请用 jarvis hosts join，首次部署请用 jarvis hosts init。")
+        raise HostError("本机未登记。请在终端执行 jarvis start，或用 jarvis hosts --help 查看手动登记方法。")
     return _read(path)
 
 
@@ -232,6 +232,35 @@ def enroll(name: str, via: str = "") -> None:
         _write(path, local)
     result = _send(via, dict(op="join" if via else "init", name=name, key=local["key"]))
     _write(path, dict(local, registry=result["registry"]))
+
+
+def enroll_on_start() -> None:
+    """Only a person starting an unregistered Mac may choose its registry."""
+    path = ROOT / "host.json"
+    if path.exists() or path.is_symlink():
+        if identity().get("registry"):
+            return
+    elif (ROOT / "registry.sqlite3").exists():
+        raise HostError("发现已有登记中心但缺少本机身份，请先检查 JarvisServer 目录。")
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise HostError("首次启动请在交互终端执行 jarvis start，或用 jarvis hosts --help 查看手动登记方法。")
+    print("首次使用 Jarvis，请选择这台 Mac 的用途。")
+    print("  1  设为固定主机（仅第一台 Mac 选择）")
+    print("  2  加入已有的固定主机")
+    try:
+        choice = input("输入 1 或 2，回车取消 > ").strip()
+        if choice == "1":
+            enroll("main")
+        elif choice == "2":
+            via = input("固定主机的 SSH 别名 > ").strip()
+            if not via:
+                raise HostError("缺少 SSH 别名，未上线。")
+            name = input("本机别名（默认 laptop）> ").strip() or "laptop"
+            enroll(name, via)
+        else:
+            raise HostError("未选择主机用途，已取消启动。")
+    except (KeyboardInterrupt, EOFError):
+        raise HostError("已取消启动。") from None
 
 
 def request(op: str, **fields) -> dict:

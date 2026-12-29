@@ -10,6 +10,7 @@ from pathlib import Path
 import secrets
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -23,6 +24,80 @@ import manage
 from codex_hub import CodexDaemonConnection
 from jarvisd import JarvisHubState, create_app
 from test_jarvis import AUTH, BRIDGE_URL, TEST_TOKEN, FakeCodexHub, FakeSpeechEngine, _upload
+
+
+class FirstStartTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(hosts, "ROOT", self.root))
+        self.enterContext(patch.multiple(manage, RUNTIME=self.root, LOGS=self.root / "logs",
+                                         AGENT=self.root / "login.plist", loaded=Mock(return_value=False),
+                                         job=Mock(return_value=None), check_environment=Mock(), binding=Mock(return_value=None),
+                                         inspect_codex=AsyncMock(), usb_reverse=Mock(), launchctl=Mock(),
+                                         wait_ready=Mock(return_value={"endpoints": {"macLanIp": "192.0.2.3",
+                                                                                     "macTailscaleIp": "100.80.1.2"}})))
+        self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(patch.object(self.output, "isatty", return_value=True))
+        self.enterContext(patch.object(sys, "stdin", Mock()))
+        sys.stdin.isatty.return_value = True
+        self.enterContext(patch.object(sys, "argv", ["jarvis", "start"]))
+
+    def test_start_registers_once_and_prints_one_preferred_address(self):
+        with patch("builtins.input", side_effect=["1"]) as prompt:
+            self.assertEqual(manage.main(), 0)
+            self.assertEqual(hosts.request("list")["owner"], "main")
+            identity = hosts.identity()
+            hosts.finish_stop()
+            self.assertEqual(manage.main(), 0)
+            self.assertEqual(hosts.identity(), identity)
+            prompt.assert_called_once()
+        self.assertEqual(self.output.getvalue().count(f"http://100.80.1.2:{manage.PORT}"), 2)
+        self.assertNotIn("192.0.2.3", self.output.getvalue())
+        self.assertFalse(manage.AGENT.exists())
+
+    def test_join_uses_existing_registry_and_never_creates_a_second_one(self):
+        fixed = self.root / "fixed"
+        with patch.object(hosts, "ROOT", fixed):
+            hosts.enroll("main")
+
+        def remote(via, msg):
+            self.assertEqual(via, "mini")
+            return hosts.dispatch(fixed, msg)
+
+        with patch("builtins.input", side_effect=["2", "mini", ""]), patch.object(hosts, "_send", remote):
+            self.assertEqual(manage.main(), 0)
+            self.assertEqual(hosts.request("list")["owner"], "laptop")
+            self.assertFalse((self.root / "registry.sqlite3").exists())
+
+    def test_noninteractive_or_cancelled_start_does_not_create_a_registry(self):
+        for choices in ([], [""], ["3"], ["2", "  "], [EOFError], [KeyboardInterrupt]):
+            sys.stdin.isatty.return_value = bool(choices)
+            with patch("builtins.input", side_effect=choices), self.assertRaises(hosts.HostError):
+                manage.main()
+        self.assertFalse((self.root / "host.json").exists())
+        self.assertFalse((self.root / "registry.sqlite3").exists())
+        manage.launchctl.assert_not_called()
+
+    def test_missing_identity_does_not_reset_existing_registry(self):
+        hosts.enroll("mini")
+        (self.root / "host.json").unlink()
+        with patch("builtins.input") as prompt, self.assertRaises(hosts.HostError):
+            manage.main()
+        prompt.assert_not_called()
+        manage.launchctl.assert_not_called()
+
+    def test_running_start_shows_lan_without_restarting_or_printing_loopback(self):
+        (self.root / "session.json").touch()
+        manage.loaded.return_value = True
+        with patch.object(manage, "ready", return_value={"endpoints": {"macLanIp": "192.0.2.3"}}):
+            manage.main()
+        self.assertIn(f"http://192.0.2.3:{manage.PORT}", self.output.getvalue())
+        manage.show_phone_address({"endpoints": {"macLanIp": "127.0.0.1"}})
+        self.assertNotIn("127.0.0.1", self.output.getvalue())
+        self.output.isatty.return_value = False
+        manage.show_phone_address({"endpoints": {"macLanIp": "192.0.2.4"}})
+        self.assertNotIn("192.0.2.4", self.output.getvalue())
+        manage.launchctl.assert_not_called()
 
 
 class RegistryTests(unittest.TestCase):
@@ -166,7 +241,7 @@ class RegistryTests(unittest.TestCase):
     def test_manual_bootstrap_stays_outside_launch_agents(self):
         with patch.multiple(manage, RUNTIME=self.root, LOGS=self.root / "logs", AGENT=self.root / "login.plist",
                             loaded=Mock(return_value=False), job=Mock(return_value=None), check_environment=Mock(),
-                            binding=Mock(return_value="original"), inspect_codex=AsyncMock(), wait_ready=Mock(),
+                            binding=Mock(return_value="original"), inspect_codex=AsyncMock(), wait_ready=Mock(return_value={}),
                             usb_reverse=Mock(), launchctl=Mock()):
             manage.start("start")
             self.assertFalse(manage.AGENT.exists())
