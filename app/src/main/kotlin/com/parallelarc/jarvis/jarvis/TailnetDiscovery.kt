@@ -66,6 +66,7 @@ internal data class DiscoveryResult(
     val hint: String = "",
     val ambiguous: Boolean = false,
     val checkedPeers: Set<String> = emptySet(),
+    val lastHostUnreachable: Boolean = false,
 ) {
     fun candidates(fallback: () -> List<BridgeRoute>): List<BridgeRoute> = when {
         ambiguous -> emptyList()
@@ -80,16 +81,18 @@ internal enum class BridgeHealthResult { READY, UNAVAILABLE, UNREACHABLE }
 internal suspend fun discoverBridge(
     peers: List<String>,
     client: OkHttpClient,
-    probe: (BridgeRoute) -> BridgeHealthResult = ::probeBridge,
+    lastConnectedBase: String? = null,
+    probe: suspend (BridgeRoute) -> BridgeHealthResult = { probeBridge(it, it.base == lastConnectedBase) },
 ): DiscoveryResult {
     if (peers.isEmpty()) return DiscoveryResult(hint = "等待 Tailscale 提供设备地址")
     if (peers.size > MAX_PEERS) return DiscoveryResult(hint = "设备较多，请关闭自动跟随并指定 Mac", ambiguous = true)
     val matches = mutableListOf<BridgeRoute>()
     var unreachable = 0
+    var lastHostUnreachable = false
     for (batch in peers.chunked(6)) {
         val found = coroutineScope {
             batch.map { ip ->
-                async(Dispatchers.IO) {
+                async {
                     val route = BridgeRoute("http://$ip:18768", client, discovered = true)
                     route to probe(route)
                 }
@@ -98,7 +101,10 @@ internal suspend fun discoverBridge(
         for ((route, result) in found) {
             when (result) {
                 BridgeHealthResult.READY -> matches.add(route)
-                BridgeHealthResult.UNREACHABLE -> unreachable++
+                BridgeHealthResult.UNREACHABLE -> {
+                    unreachable++
+                    if (route.base == lastConnectedBase) lastHostUnreachable = true
+                }
                 BridgeHealthResult.UNAVAILABLE -> Unit
             }
         }
@@ -110,15 +116,28 @@ internal suspend fun discoverBridge(
     } else {
         "未找到在线 Mac，请检查 Tailscale 并确认已运行 jarvis start"
     }
-    return DiscoveryResult(hint = hint, checkedPeers = peers.toSet())
+    return DiscoveryResult(hint = hint, checkedPeers = peers.toSet(), lastHostUnreachable = lastHostUnreachable)
 }
 
-private fun probeBridge(route: BridgeRoute): BridgeHealthResult = try {
-    val probe = route.client.newBuilder().callTimeout(2, TimeUnit.SECONDS).build()
+private suspend fun probeBridge(route: BridgeRoute, reconnecting: Boolean): BridgeHealthResult = try {
+    // A cold relay can need several round trips. Extend only the previous host's deadline,
+    // without adding it to the VPN routes or preferring it over another live Connector.
+    val probe = route.client.newBuilder().callTimeout(if (reconnecting) 5L else 2L, TimeUnit.SECONDS).build()
     val request = route.request("${route.base}/api/v1/health").build()
-    probe.newCall(request).execute().use { response ->
-        if (response.code == 200 && discoveryHealth(response.peekBody(4096).string())) BridgeHealthResult.READY
-        else BridgeHealthResult.UNAVAILABLE
+    val call = probe.newCall(request)
+    coroutineScope {
+        val result = async(Dispatchers.IO) {
+            call.execute().use { response ->
+                if (response.code == 200 && discoveryHealth(response.peekBody(4096).string())) BridgeHealthResult.READY
+                else BridgeHealthResult.UNAVAILABLE
+            }
+        }
+        try {
+            result.await()
+        } finally {
+            // Coroutine cancellation alone does not interrupt a blocking socket read.
+            if (!result.isCompleted) call.cancel()
+        }
     }
 } catch (_: InterruptedIOException) {
     BridgeHealthResult.UNREACHABLE
@@ -131,7 +150,11 @@ private fun probeBridge(route: BridgeRoute): BridgeHealthResult = try {
     BridgeHealthResult.UNAVAILABLE
 }
 
-internal suspend fun discoverTailnet(context: Context, http: OkHttpClient): DiscoveryResult {
+internal suspend fun discoverTailnet(
+    context: Context,
+    http: OkHttpClient,
+    lastConnectedBase: String?,
+): DiscoveryResult {
     val manager = context.getSystemService(ConnectivityManager::class.java)
     val waiting = DiscoveryResult(hint = "等待手机连接 Tailscale")
     val network = manager.activeNetwork ?: return waiting
@@ -149,7 +172,7 @@ internal suspend fun discoverTailnet(context: Context, http: OkHttpClient): Disc
     }
     val client = http.newBuilder().socketFactory(network.socketFactory)
         .followRedirects(false).followSslRedirects(false).build()
-    val result = discoverBridge(tailnetPeers(local, routes), client)
+    val result = discoverBridge(tailnetPeers(local, routes), client, lastConnectedBase)
     return if (manager.activeNetwork == network) result else waiting
 }
 

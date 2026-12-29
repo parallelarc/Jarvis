@@ -1215,12 +1215,19 @@ class JarvisBridge @Inject constructor(
             val cfg = _config.value
             if (!cfg.enabled) return
             if (candidates.isEmpty()) {
-                val discovery = if (cfg.autoDiscover) discoverTailnet(context, http) else DiscoveryResult()
+                val started = SystemClock.uptimeMillis()
+                val discovery = if (cfg.autoDiscover) {
+                    linkSignals.untilChange { discoverTailnet(context, http, voiceDestination) }
+                        ?: continue
+                } else DiscoveryResult()
                 owner.ensureActive()
                 _state.update { it.copy(discoveryHint = discovery.hint) }
                 candidates = discovery.candidates { manualRoutes(cfg) }
                 if (candidates.isEmpty()) {
-                    if (linkSignals.await(backoffMs)) backoffMs = 1_000L
+                    val pause = discoveryPauseMs(
+                        backoffMs, SystemClock.uptimeMillis() - started, discovery.lastHostUnreachable,
+                    )
+                    if (linkSignals.await(pause)) backoffMs = 1_000L
                     else backoffMs = minOf(backoffMs * 2, 6_000L)
                     continue
                 }
@@ -1236,7 +1243,8 @@ class JarvisBridge @Inject constructor(
             }
             val hello = kotlinx.coroutines.CompletableDeferred<Boolean>()
             val closed = kotlinx.coroutines.CompletableDeferred<Unit>()
-            val health = BridgeHealth()
+            // A VPN can still look connected to Android while the relay has stopped delivering packets.
+            val health = BridgeHealth(monitorIdle = route.discovered)
             val req = route.request(normalizeBridgeWsUrl(base)).build()
             val ws = route.client.newWebSocket(req, object : WebSocketListener() {
                 // Only a welcome from jarvisd authorizes flushing pending voice turns.
@@ -1312,8 +1320,16 @@ class JarvisBridge @Inject constructor(
                 }
             })
             var opened = false
+            var interrupted = false
             try {
-                withTimeoutOrNull(9_000L) { hello.await() }
+                if (cfg.autoDiscover) {
+                    // An unfinished fallback must also yield when Tailscale becomes available.
+                    interrupted = linkSignals.untilChange {
+                        withTimeoutOrNull(9_000L) { hello.await() } ?: false
+                    } == null
+                } else {
+                    withTimeoutOrNull(9_000L) { hello.await() }
+                }
                 synchronized(this) {
                     opened = socket === ws
                     if (!opened) closed.complete(Unit)
@@ -1362,6 +1378,9 @@ class JarvisBridge @Inject constructor(
                 backoffMs = 1_000L
                 candidates = emptyList()
                 delay(300L)
+            } else if (interrupted) {
+                backoffMs = 1_000L
+                candidates = emptyList()
             } else if (candidates.isEmpty()) {
                 if (linkSignals.await(backoffMs)) backoffMs = 1_000L
                 else backoffMs = minOf(backoffMs * 2, 6_000L)

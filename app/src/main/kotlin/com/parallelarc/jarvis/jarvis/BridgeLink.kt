@@ -10,7 +10,11 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.URI
 import java.util.Collections
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Only locally reachable, previously advertised addresses may augment the configured Mac. */
@@ -99,14 +103,35 @@ internal class BridgeSignals(context: Context) : AutoCloseable {
 
     fun start() { runCatching { manager.registerDefaultNetworkCallback(observer) } }
     fun notifyChange() { signals.trySend(Unit) }
+    suspend fun <T : Any> untilChange(block: suspend () -> T): T? = signals.untilChange(block)
     suspend fun await(ms: Long) = withTimeoutOrNull(ms) { signals.receive(); true } == true
     override fun close() { runCatching { manager.unregisterNetworkCallback(observer) } }
 }
 
+/** Abandon an unfinished discovery or handshake on a new route, wake or explicit retry. */
+internal suspend fun <T : Any> ReceiveChannel<Unit>.untilChange(block: suspend () -> T): T? = coroutineScope {
+    val attempt = async { block() }
+    select {
+        attempt.onAwait { it }
+        onReceive {
+            attempt.cancel()
+            null
+        }
+    }
+}
+
+/** Slow discovery calls already consume the retry interval. Keep a pause even after a long timeout. */
+internal fun discoveryPauseMs(backoffMs: Long, elapsedMs: Long, recovering: Boolean): Long =
+    if (recovering) (backoffMs - elapsedMs).coerceIn(500L, 2_000L)
+    else (backoffMs - elapsedMs).coerceAtLeast(1_000L)
+
 /** Allow two missed application-level replies before giving up. Do not count time asleep as a failed probe. */
-internal class BridgeHealth(private val now: () -> Long = SystemClock::uptimeMillis) {
+internal class BridgeHealth(
+    private val monitorIdle: Boolean = false,
+    private val now: () -> Long = SystemClock::uptimeMillis,
+) {
     enum class Action { WAIT, PING, RECONNECT }
-    private var sent = 0L
+    private var replyDue = 0L
     private var attempts = 0
     private var lastRx = now()
 
@@ -115,17 +140,23 @@ internal class BridgeHealth(private val now: () -> Long = SystemClock::uptimeMil
         attempts = 0
     }
 
-    @Synchronized fun delayMs() = if (attempts == 0) 12_000L else (sent + 8_000L - now()).coerceAtLeast(1L)
+    @Synchronized fun delayMs(): Long = when {
+        attempts > 0 -> (replyDue - now()).coerceAtLeast(1L)
+        monitorIdle -> (lastRx + 5_000L - now()).coerceAtLeast(1L)
+        else -> 12_000L
+    }
 
     @Synchronized fun check(changed: Boolean, interactive: Boolean, uploading: Boolean): Action {
         val time = now()
         if (attempts == 0) {
-            if (!changed && (!interactive || time - lastRx < 10_000L)) return Action.WAIT
+            if (!changed && !interactive && !monitorIdle) return Action.WAIT
+            val quietMs = if (monitorIdle) 5_000L else 10_000L
+            if (!changed && time - lastRx < quietMs) return Action.WAIT
         } else {
-            if (time - sent < 8_000L) return Action.WAIT
+            if (time < replyDue) return Action.WAIT
             if (attempts >= (if (uploading) 4 else 2)) return Action.RECONNECT
         }
-        sent = time
+        replyDue = time + if (monitorIdle && !uploading) 3_000L else 8_000L
         attempts++
         return Action.PING
     }

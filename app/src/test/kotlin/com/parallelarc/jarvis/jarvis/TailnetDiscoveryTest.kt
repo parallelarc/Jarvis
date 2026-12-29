@@ -1,8 +1,15 @@
 package com.parallelarc.jarvis.jarvis
 
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.SocketTimeoutException
 import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -110,6 +117,83 @@ class TailnetDiscoveryTest {
             if (it.base == base(second)) BridgeHealthResult.READY else BridgeHealthResult.UNREACHABLE
         }
         assertEquals(base(second), recovered.route?.base)
+    }
+
+    @Test fun slowRelayGetsMoreTimeOnlyForLastHostStillOnTheVpn() = runBlocking {
+        val deadlines = java.util.concurrent.ConcurrentHashMap<String, Long>()
+        val transport = client.newBuilder().addInterceptor { chain ->
+            val request = chain.request()
+            val host = request.url.host
+            val deadline = chain.call().timeout().timeoutNanos() / 1_000_000L
+            deadlines[host] = deadline
+            check(request.header("Authorization") == null && request.header("X-Jarvis-Discovery") == "1")
+            if (host == second || deadline < 2_700) throw SocketTimeoutException()
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                .body("""{"ok":true,"service":"jarvisd","phoneDiscovery":true}""".toResponseBody()).build()
+        }.build()
+
+        val recovered = discoverBridge(listOf(first, second), transport, lastConnectedBase = base(first))
+        assertEquals(base(first), recovered.route?.base)
+        assertEquals(mapOf(first to 5_000L, second to 2_000L), deadlines)
+        assertEquals(client.callTimeoutMillis, recovered.route!!.client.callTimeoutMillis)
+
+        deadlines.clear()
+        val missing = discoverBridge(listOf(second), transport, lastConnectedBase = base(first))
+        assertNull(missing.route)
+        assertFalse(missing.lastHostUnreachable)
+        assertEquals(mapOf(second to 2_000L), deadlines)
+        val stalled = discoverBridge(listOf(second), transport, lastConnectedBase = base(second))
+        assertTrue(stalled.lastHostUnreachable)
+    }
+
+    @Test fun changeCancelsAStalledHttpReadAndRediscoversImmediately() = runBlocking {
+        val changes = Channel<Unit>(Channel.CONFLATED)
+        val stalled = CompletableDeferred<Unit>()
+        ServerSocket(0, 2, InetAddress.getByName("127.0.0.1")).use { server ->
+            server.soTimeout = 6_000
+            val transport = client.newBuilder().addInterceptor { chain ->
+                val request = chain.request().newBuilder()
+                    .url("http://127.0.0.1:${server.localPort}/api/v1/health").build()
+                chain.proceed(request)
+            }.build()
+            val peer = async(Dispatchers.IO) {
+                repeat(2) { index ->
+                    server.accept().use { socket ->
+                        socket.soTimeout = 6_000
+                        val input = socket.getInputStream().bufferedReader()
+                        while (!input.readLine().isNullOrEmpty()) Unit
+                        if (index == 0) {
+                            stalled.complete(Unit)
+                            assertEquals(-1, input.read())
+                        } else {
+                            val body = """{"ok":true,"service":"jarvisd","phoneDiscovery":true}"""
+                            socket.getOutputStream().write(
+                                ("HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body").toByteArray(),
+                            )
+                        }
+                    }
+                }
+            }
+            val ready = async {
+                changes.untilChange { discoverBridge(listOf(first), transport, base(first)) }
+                    ?: changes.untilChange { discoverBridge(listOf(second), transport, base(first)) }
+            }
+            withTimeout(3_000) { stalled.await() }
+            changes.send(Unit)
+            assertEquals(base(second), withTimeout(2_000) { ready.await() }?.route?.base)
+            peer.await()
+        }
+    }
+
+    @Test fun lastHostCannotOverrideHandoffOrAmbiguity() = runBlocking {
+        val peers = listOf(first, second)
+        val switched = discoverBridge(peers, client, lastConnectedBase = base(first)) {
+            if (it.base == base(second)) BridgeHealthResult.READY else BridgeHealthResult.UNREACHABLE
+        }
+        assertEquals(base(second), switched.route?.base)
+        val conflict = discoverBridge(peers, client, lastConnectedBase = base(first)) { BridgeHealthResult.READY }
+        assertTrue(conflict.ambiguous)
+        assertNull(conflict.route)
     }
 
     @Test fun rejectOtherServicesOfflineOrDeniedPhonesAndAcceptLegacyPersonalMac() {
