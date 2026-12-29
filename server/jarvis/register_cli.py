@@ -40,6 +40,7 @@ def configure_path(home: Path, entry: Path) -> None:
                 with profile.open("a", encoding="utf-8") as out:
                     out.write(f"\n# Jarvis CLI\n{PATH_LINE}\n")
             print(f"已检查 {profile.name}，新开终端即可使用 jarvis。")
+            return
         except OSError:
             print("未能写入终端配置，请把下面一行加入 PATH 配置。")
     else:

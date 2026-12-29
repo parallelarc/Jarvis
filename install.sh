@@ -50,7 +50,11 @@ install_jarvis() {
   fi
   if [[ "$start_now" == yes ]]; then
     "$root/server/jarvis/jarvis.sh" "$@" </dev/null
-    exec "$root/server/jarvis/jarvis.sh" start </dev/null
+    # In a piped install stdin carries the script. Read first-run choices only from a terminal.
+    if [[ ! -t 0 && -t 1 && -r /dev/tty ]]; then
+      exec "$root/server/jarvis/jarvis.sh" start </dev/tty
+    fi
+    exec "$root/server/jarvis/jarvis.sh" start
   fi
   exec "$root/server/jarvis/jarvis.sh" "$@" </dev/null
 }

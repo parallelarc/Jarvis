@@ -8,7 +8,9 @@ import io
 import json
 from pathlib import Path
 import secrets
+import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -24,11 +26,85 @@ from jarvisd import JarvisHubState, create_app
 from test_jarvis import AUTH, BRIDGE_URL, TEST_TOKEN, FakeCodexHub, FakeSpeechEngine, _upload
 
 
+class FirstStartTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(hosts, "ROOT", self.root))
+        self.enterContext(patch.multiple(manage, RUNTIME=self.root, LOGS=self.root / "logs",
+                                         AGENT=self.root / "login.plist", loaded=Mock(return_value=False),
+                                         job=Mock(return_value=None), check_environment=Mock(), binding=Mock(return_value=None),
+                                         inspect_codex=AsyncMock(), usb_reverse=Mock(), launchctl=Mock(),
+                                         wait_ready=Mock(return_value={"endpoints": {"macLanIp": "192.0.2.3",
+                                                                                     "macTailscaleIp": "100.80.1.2"}})))
+        self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(patch.object(self.output, "isatty", return_value=True))
+        self.enterContext(patch.object(sys, "stdin", Mock()))
+        sys.stdin.isatty.return_value = True
+        self.enterContext(patch.object(sys, "argv", ["jarvis", "start"]))
+
+    def test_start_registers_once_and_prints_one_preferred_address(self):
+        with patch("builtins.input", side_effect=["1"]) as prompt:
+            self.assertEqual(manage.main(), 0)
+            self.assertEqual(hosts.request("list")["owner"], "main")
+            identity = hosts.identity()
+            hosts.finish_stop()
+            self.assertEqual(manage.main(), 0)
+            self.assertEqual(hosts.identity(), identity)
+            prompt.assert_called_once()
+        self.assertEqual(self.output.getvalue().count(f"http://100.80.1.2:{manage.PORT}"), 2)
+        self.assertNotIn("192.0.2.3", self.output.getvalue())
+        self.assertFalse(manage.AGENT.exists())
+
+    def test_join_uses_existing_registry_and_never_creates_a_second_one(self):
+        fixed = self.root / "fixed"
+        with patch.object(hosts, "ROOT", fixed):
+            hosts.enroll("main")
+
+        def remote(via, msg):
+            self.assertEqual(via, "mini")
+            return hosts.dispatch(fixed, msg)
+
+        with patch("builtins.input", side_effect=["2", "mini", ""]), patch.object(hosts, "_send", remote):
+            self.assertEqual(manage.main(), 0)
+            self.assertEqual(hosts.request("list")["owner"], "laptop")
+            self.assertFalse((self.root / "registry.sqlite3").exists())
+
+    def test_noninteractive_or_cancelled_start_does_not_create_a_registry(self):
+        for choices in ([], [""], ["3"], ["2", "  "], [EOFError], [KeyboardInterrupt]):
+            sys.stdin.isatty.return_value = bool(choices)
+            with patch("builtins.input", side_effect=choices), self.assertRaises(hosts.HostError):
+                manage.main()
+        self.assertFalse((self.root / "host.json").exists())
+        self.assertFalse((self.root / "registry.sqlite3").exists())
+        manage.launchctl.assert_not_called()
+
+    def test_missing_identity_does_not_reset_existing_registry(self):
+        hosts.enroll("mini")
+        (self.root / "host.json").unlink()
+        with patch("builtins.input") as prompt, self.assertRaises(hosts.HostError):
+            manage.main()
+        prompt.assert_not_called()
+        manage.launchctl.assert_not_called()
+
+    def test_running_start_shows_lan_without_restarting_or_printing_loopback(self):
+        (self.root / "session.json").touch()
+        manage.loaded.return_value = True
+        with patch.object(manage, "ready", return_value={"endpoints": {"macLanIp": "192.0.2.3"}}):
+            manage.main()
+        self.assertIn(f"http://192.0.2.3:{manage.PORT}", self.output.getvalue())
+        manage.show_phone_address({"endpoints": {"macLanIp": "127.0.0.1"}})
+        self.assertNotIn("127.0.0.1", self.output.getvalue())
+        self.output.isatty.return_value = False
+        manage.show_phone_address({"endpoints": {"macLanIp": "192.0.2.4"}})
+        self.assertNotIn("192.0.2.4", self.output.getvalue())
+        manage.launchctl.assert_not_called()
+
+
 class RegistryTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(hosts, "ROOT", self.root))
-        hosts.enroll("mini", thread="original")
+        hosts.enroll("mini")
         self.local = hosts.identity()
         self.peer = dict(self.local, name="other", key=secrets.token_hex(32))
         self.rpc(self.peer, "join")
@@ -38,7 +114,7 @@ class RegistryTests(unittest.TestCase):
         return hosts.dispatch(self.root, dict(client, op=op, **args))
 
     def claim(self, client, session, generation=0, op="claim"):
-        return self.rpc(client, op, session=session, thread=hosts.fingerprint("original"), generation=generation)
+        return self.rpc(client, op, session=session, generation=generation)
 
     def test_registration_is_stable_private_and_pins_registry(self):
         hosts.enroll("mini")
@@ -61,6 +137,7 @@ class RegistryTests(unittest.TestCase):
     def test_ssh_uses_stdin_pins_registry_and_fails_closed(self):
         def ssh(argv, **kwargs):
             msg = json.loads(kwargs["input"])
+            self.assertNotIn("thread", msg)
             self.assertNotIn(msg["key"], " ".join(argv))
             self.assertIn("-oStrictHostKeyChecking=yes", argv)
             result = hosts.dispatch(self.root, msg)
@@ -71,9 +148,12 @@ class RegistryTests(unittest.TestCase):
             self.assertIn("laptop", hosts.request("list")["hosts"])
             with self.assertRaises(hosts.HostError):
                 hosts.enroll("laptop")
+            session = hosts.Session(hosts.claim())
+            self.assertFalse(session.renew())
+            session.release()
             with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("ssh", 1)):
                 with self.assertRaises(hosts.HostError):
-                    hosts.claim("original")
+                    hosts.claim()
             self.assertFalse((hosts.ROOT / "registry.sqlite3").exists())
         with patch("subprocess.run") as run, self.assertRaises(hosts.HostError):
             hosts._send("-oProxyCommand=bad", {})
@@ -98,7 +178,7 @@ class RegistryTests(unittest.TestCase):
         with self.assertRaises(hosts.HostError):
             self.claim(self.local, secrets.token_hex(32), 1)
         old = hosts.Session(self.first)
-        self.assertTrue(old.renew("original"))
+        self.assertTrue(old.renew())
         old.release()
         self.assertEqual(self.claim(self.peer, self.second, op="wait")["owner"], "other")
         for op in ("tick", "release", "check", "turn"):
@@ -106,20 +186,28 @@ class RegistryTests(unittest.TestCase):
                 self.rpc(self.local, op, session=self.first)
         self.assertEqual(hosts.request("list")["owner"], "other")
 
-    def test_missing_or_changed_thread_never_kicks_current_host(self):
+    def test_legacy_shared_binding_is_removed_without_resetting_owner_or_identity(self):
         self.claim(self.local, self.first)
-        for thread in ("", hosts.fingerprint("different")):
-            with self.assertRaises(hosts.HostError):
-                self.rpc(self.peer, "claim", session=self.second, generation=1, thread=thread)
-        self.assertFalse(hosts.Session(self.first).renew("original"))
-        with self.assertRaises(hosts.HostError):
-            hosts.Session(self.first).renew(None)
+        with contextlib.closing(sqlite3.connect(self.root / "registry.sqlite3")) as db:
+            with db:
+                state = json.loads(db.execute("SELECT state FROM registry").fetchone()[0])
+                state["thread"] = hosts.digest("previous")
+                db.execute("UPDATE registry SET state=?", (json.dumps(state),))
+            self.assertTrue(self.claim(self.peer, self.second, 1)["waiting"])
+            old = hosts.Session(self.first)
+            self.assertTrue(old.renew())
+            old.release()
+            self.assertEqual(self.claim(self.peer, self.second, op="wait")["owner"], "other")
+            saved = json.loads(db.execute("SELECT state FROM registry").fetchone()[0])
+            self.assertNotIn("thread", saved)
+            self.assertEqual(saved["id"], self.local["registry"])
+            self.assertEqual(saved["members"], state["members"])
 
     def test_interrupted_start_cancels_pending_handoff(self):
         self.claim(self.peer, self.second)
         with patch("hosts.time.sleep", side_effect=KeyboardInterrupt), contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(KeyboardInterrupt):
-                hosts.claim("original")
+                hosts.claim()
         self.assertFalse(self.rpc(self.peer, "tick", session=self.second)["pending"])
         self.assertEqual(hosts.request("list")["owner"], "other")
 
@@ -127,25 +215,25 @@ class RegistryTests(unittest.TestCase):
         with patch("hosts.time.time", return_value=100):
             self.claim(self.local, self.first)
             old = hosts.Session(self.first)
-            old.renew("original")
+            old.renew()
             self.assertTrue(old.valid())
         with patch("hosts.time.time", return_value=100 + hosts.LEASE + 1):
             self.assertFalse(old.valid())
             self.assertFalse(hosts.request("list")["owner"])
             self.assertEqual(self.claim(self.peer, self.second, 1)["owner"], "other")
             with self.assertRaises(hosts.HostError):
-                old.renew("original")
+                old.renew()
             old.release()
             self.assertEqual(hosts.request("list")["owner"], "other")
 
     def test_manual_ticket_is_single_use_and_is_not_auto_restarted(self):
-        session = hosts.prepare_start("original")
+        session = hosts.prepare_start()
         with hosts.service_lock():
             self.assertEqual(hosts.consume_start().session, session.session)
             with self.assertRaises(hosts.HostError):
                 hosts.consume_start()
             with self.assertRaises(hosts.HostError):
-                hosts.prepare_start("original")
+                hosts.prepare_start()
         hosts.finish_stop()
         self.assertFalse(hosts.request("list")["owner"])
         self.assertFalse((self.root / "session.json").exists())
@@ -153,7 +241,7 @@ class RegistryTests(unittest.TestCase):
     def test_manual_bootstrap_stays_outside_launch_agents(self):
         with patch.multiple(manage, RUNTIME=self.root, LOGS=self.root / "logs", AGENT=self.root / "login.plist",
                             loaded=Mock(return_value=False), job=Mock(return_value=None), check_environment=Mock(),
-                            binding=Mock(return_value="original"), inspect_codex=AsyncMock(), wait_ready=Mock(),
+                            binding=Mock(return_value="original"), inspect_codex=AsyncMock(), wait_ready=Mock(return_value={}),
                             usb_reverse=Mock(), launchctl=Mock()):
             manage.start("start")
             self.assertFalse(manage.AGENT.exists())
@@ -166,14 +254,14 @@ class RegistryTests(unittest.TestCase):
                 manage.start("start")
             self.assertFalse(hosts.request("list")["owner"])
 
-    def test_unregistered_or_failed_preflight_cannot_ask_other_host_to_exit(self):
+    def test_unregistered_or_failed_local_check_cannot_ask_other_host_to_exit(self):
         self.claim(self.peer, self.second)
         with patch.multiple(manage, loaded=Mock(return_value=False), check_environment=Mock(),
                             binding=Mock(return_value="original"), inspect_codex=AsyncMock(side_effect=manage.Problem())):
             with self.assertRaises(manage.Problem):
                 manage.start("start")
         with patch.object(hosts, "ROOT", self.root / "empty"), self.assertRaises(hosts.HostError):
-            hosts.claim("original")
+            hosts.claim()
         self.assertFalse(self.rpc(self.peer, "tick", session=self.second)["pending"])
 
     def test_only_quiescent_codex_allows_transfer(self):
@@ -191,7 +279,7 @@ class RegistryTests(unittest.TestCase):
     def test_monitor_rejects_busy_then_drains_idle_owner(self):
         self.claim(self.local, self.first)
         session = hosts.Session(self.first)
-        session.renew("original")
+        session.renew()
         state = SimpleNamespace(codex=SimpleNamespace(master_thread_id="original"), busy=Mock(return_value=True))
         server = SimpleNamespace(should_exit=False)
         self.claim(self.peer, self.second, 1)
@@ -219,7 +307,7 @@ class RegistryTests(unittest.TestCase):
     def test_cross_host_retry_and_conflict_without_shared_media(self):
         self.claim(self.local, self.first)
         one = hosts.Session(self.first)
-        one.renew("original")
+        one.renew()
         self.assertEqual(asyncio.run(one.record("turn1", b"hello")), "new")
         one.release()
         self.claim(self.peer, self.second, 1)
@@ -231,7 +319,7 @@ class RegistryTests(unittest.TestCase):
     def test_duplicate_phone_upload_on_another_disk_does_not_dispatch_twice(self):
         self.claim(self.local, self.first)
         session = hosts.Session(self.first)
-        session.renew("original")
+        session.renew()
         payload = _upload("upload")
         for disk, duplicate in (("first", False), ("second", True)):
             state = JarvisHubState(token=TEST_TOKEN, codex=FakeCodexHub(), speech=FakeSpeechEngine(),
@@ -247,7 +335,7 @@ class RegistryTests(unittest.TestCase):
     def test_stale_process_with_local_time_remaining_is_fenced_before_codex(self):
         self.claim(self.local, self.first)
         old = hosts.Session(self.first)
-        old.renew("original")
+        old.renew()
         self.rpc(self.local, "release", session=self.first)
         self.claim(self.peer, self.second, 1)
         self.assertTrue(old.valid())
@@ -258,7 +346,7 @@ class RegistryTests(unittest.TestCase):
     def test_temporary_outage_keeps_upload_retryable_without_double_dispatch(self):
         self.claim(self.local, self.first)
         session = hosts.Session(self.first)
-        session.renew("original")
+        session.renew()
         state = JarvisHubState(token=TEST_TOKEN, codex=FakeCodexHub(), speech=FakeSpeechEngine(),
                                session=session, audio_cache_dir=self.root / "recordings")
         payload = _upload("network")
@@ -273,7 +361,7 @@ class RegistryTests(unittest.TestCase):
     def test_expired_session_closes_existing_socket_and_blocks_http_and_codex(self):
         self.claim(self.local, self.first)
         session = hosts.Session(self.first)
-        session.renew("original")
+        session.renew()
         state = JarvisHubState(token=TEST_TOKEN, codex=FakeCodexHub(), speech=FakeSpeechEngine(),
                                session=session, audio_cache_dir=self.root / "audio")
         with TestClient(create_app(state)) as client:

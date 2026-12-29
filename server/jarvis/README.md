@@ -8,27 +8,28 @@
 
 ### 新电脑一行安装
 
-Jarvis 使用私有仓库。先用有访问权限的账号登录 GitHub CLI（`gh auth login`）。从 GitHub 安装时，以下命令读取 `main` 的[安装脚本](../../install.sh)，下载代码并注册当前用户的 `jarvis` 命令。请先核对脚本来源。
+先打开并登录本机 Codex。Jarvis 使用私有仓库，请先用有读取权限的账号登录 GitHub CLI。确认[安装脚本](../../install.sh)来源后，在 Mac 终端执行下列命令即可安装并手动上线。
 
 ```sh
-gh api repos/parallelarc/Jarvis/contents/install.sh -H 'Accept: application/vnd.github.raw+json' | bash
+gh api repos/parallelarc/Jarvis/contents/install.sh -H 'Accept: application/vnd.github.raw+json' | bash -s -- --start
 ```
 
-如果已经为 GitHub API 配置了可供 curl 使用的 netrc 认证，而且 Git 可以读取此私有仓库，也可以使用下列命令。不要把访问令牌粘贴到命令或网址中。
+**第一台 Mac 选 1，其他 Mac 选 2。** 见[主机登记](#主机登记与手动上线)。启动成功后，将终端显示的地址填入手机「我的 → Jarvis 语音助手 → Mac 服务地址」。以后只需 `jarvis start`。
+
+已有本地代码时，在仓库根目录运行 `./install.sh --start`。如果只想安装，去掉本地命令的 `--start` 或把管道末尾换成 `| bash`。默认安装不启动桥接。[换机](#迁移到另一台-mac)时若要迁移媒体，先安装并恢复资料，再手动上线。
+
+<details>
+<summary>其他安装方式与目录</summary>
+
+已配置 netrc 认证且 Git 可读取私有仓库时，可使用 curl。不要把访问令牌粘贴到命令或网址中。
 
 ```sh
-curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.github.com/repos/parallelarc/Jarvis/contents/install.sh | bash
+curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.github.com/repos/parallelarc/Jarvis/contents/install.sh | bash -s -- --start
 ```
 
-默认使用 `~/Library/Application Support/JarvisServer/source`。再次运行会复用已有的同仓库同分支目录，保留本地改动，不自动拉取更新。已有本地代码时直接从仓库根目录执行 `./install.sh`。请保留该目录，命令、后台服务和眼镜 MCP 都会引用它。
+管道安装默认下载 `main` 到 `~/Library/Application Support/JarvisServer/source`。再次运行会复用已有的同仓库同分支目录，保留本地改动，不自动拉取更新。只补注册命令用 `./install.sh --cli-only` 或在管道末尾使用 `| bash -s -- --cli-only`。请保留安装目录，命令、后台服务和眼镜 MCP 都会引用它。
 
-| 使用目的 | 本地入口 | 上述管道末尾使用 |
-| --- | --- | --- |
-| 迁移到 Mac mini 或仅准备环境 | `./install.sh` | `bash` |
-| 已登记且已完成迁移，准备环境后手动上线 | `./install.sh --start` | `bash -s -- --start` |
-| 已有环境，只补注册命令 | `./install.sh --cli-only` | `bash -s -- --cli-only` |
-
-**默认安装完成后不启动服务。** 换机时先按[迁移流程](#迁移到另一台-mac)检查原主对话。首次使用且没有要迁入的历史时先[登记主机](#主机登记与手动上线)，然后执行 `jarvis start`，用 `jarvis doctor` 和 `jarvis addresses` 检查连接。
+</details>
 
 ### 命令和 Python 环境
 
@@ -40,25 +41,33 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 ## 主机登记与手动上线
 
-**只在一台固定 Mac 上初始化一次。** 推荐使用 Mac mini。其他 Mac 加入同一份登记。以下名称都是示例，请使用自选别名，不填设备序列号。
+执行 `jarvis start`，首次在终端选择一次。以后沿用本机身份，已经上线时再次执行会显示连接地址，不重启服务。
 
-1. 在 Mac mini 上执行 `jarvis hosts init mini`。这会在本机建立登记中心并登记本机，不启动桥接。
-2. 在其他 Mac 上执行 `jarvis hosts join mini laptop`。第一个参数是能免交互登录登记机同一用户的 SSH 别名，第二个是这台 Mac 的唯一名称。使用前确认已验证 SSH 主机密钥，且该用户的 `~/.local/bin/jarvis` 可执行。只使用 Mac mini 时无需 SSH。
-3. 执行 `jarvis hosts` 查看主机列表和本机角色。已有主对话时，先完成[换机检查与恢复](#迁移到另一台-mac)。在要用的 Mac 上执行 `jarvis start`，用 `jarvis status` 核实连接。
+| 首次选择 | 何时使用 | 操作 |
+| --- | --- | --- |
+| 1 设为固定主机 | 首次部署，推荐在 Mac mini 上选 | 建立唯一登记中心并以 `main` 登记本机。只用这台 Mac 时无需 SSH。 |
+| 2 加入已有的固定主机 | 已有登记中心，想让另一台 Mac 也可以接管 | 填写固定主机的 SSH 别名和本机唯一别名。SSH 须已验证主机密钥，能免交互登录同一用户并执行 `~/.local/bin/jarvis`。 |
 
-**从旧版升级。** 所有可能上线的 Mac 都要更新到支持登记的代码。旧版进程不会参与交接。旧机可在迁移预检期间保持运行，切换前须在空闲时执行 `jarvis disable` 停止旧版并移除已有登录项。未注册命令时在仓库根目录用 `server/jarvis/jarvis.sh disable`。不要在每台 Mac 各建一份登记中心，不同中心之间没有互斥。
+多个登记中心之间没有互斥。回车取消选择。没有交互终端时不会自动新建登记中心。脚本可先用 `jarvis hosts init main` 或 `jarvis hosts join mini laptop` 单独登记，再执行 `jarvis start`。其中 `mini` 是 SSH 别名，`laptop` 是本机别名。不要用设备序列号命名。
 
-**接管。** 手动上线前检查本机 Codex 和原主对话。若已有主机，新机等待旧机退出。旧机有任务、录音、传输或待确认操作时拒绝交接，空闲后手动重试。旧机下线仅停止 Jarvis，不退出 Codex，也不关闭其他对话。若新机接管后启动失败，先用 `jarvis hosts` 核查，再在可用的机器手动启动。手机地址与凭据仍需切到对应主机。
+**从旧版升级。** 已有登记中心时，在桥接空闲后执行 `jarvis stop`，先更新登记机，再更新其余主机。登记中心沿用已有身份，后续写入时清除旧的共享会话摘要。尚未支持主机登记的旧服务无法参与交接，切换前须在空闲时执行 `jarvis disable` 停止旧版并移除已有登录项。未注册命令时在仓库根目录用 `server/jarvis/jarvis.sh disable`。不要在每台 Mac 各建一份登记中心，不同中心之间没有互斥。
+
+**接管。** 手动上线前检查本机 Codex 登录状态和本机已绑定的主对话。若已有主机，新机等待旧机退出。旧机有任务、录音、传输或待确认操作时拒绝交接，空闲后手动重试。旧机下线仅停止 Jarvis，不退出 Codex，也不关闭其他对话。若新机接管后启动失败，先用 `jarvis hosts` 核查，再在可用的机器手动启动。手机地址与凭据仍需切到对应主机。
 
 **网络中断。** 登记中心使用固定 Mac 上的 SQLite 文件，本机直接访问，其他 Mac 经 SSH 调用，无额外监听端口。登记机需保持唤醒并可访问，即使它没有运行桥接。上线资格有效期 30 秒，服务通常每 4 秒续期，按本地时间提前 3 秒停止接收。新机只有在旧机交还资格或过期后才能获得资格。未手动发起上线时不会选出下一个主机。联系不到登记中心时，不能重新上线或向 Codex 提交新语音。断网不会撤销已送达 Codex 的任务，无法确认执行结果时请先核实，避免重复发令。
 
-**身份与数据。** `~/Library/Application Support/JarvisServer` 下的 `host.json`、`session.json` 和登记机的 `registry.sqlite3` 只供本机使用。不要复制、同步或重置这些文件，不要把它们放入归档。登记中心记录别名、身份与会话校验信息、原对话和录音去重摘要，不存原声、对话正文或 Codex 凭据。只允许可信用户登录登记机。登记文件丢失时应先让所有桥接下线并核实原数据。
+**身份与数据。** `~/Library/Application Support/JarvisServer` 下的 `host.json`、`session.json` 和登记机的 `registry.sqlite3` 只供本机使用。不要复制、同步或重置这些文件，不要把它们放入归档。登记中心记录别名、主机身份校验信息、上线资格和语音请求去重摘要，不收集 Codex 会话标识、原声、对话正文或 Codex 凭据。只允许可信用户登录登记机。登记文件丢失时应先让所有桥接下线并核实原数据。
 
-首次上线创建本机令牌，按需注册[眼镜工具](../../docs/MCP.md)，恢复或初始化唯一主对话。已保存的绑定损坏、已归档或无法读取时，先恢复原绑定或解决 Codex 访问问题。工具不会自动换到同名对话。
+首次上线创建本机令牌，按需注册[眼镜工具](../../docs/MCP.md)。每台 Mac 只使用本机的 `master_thread.json` 绑定主对话。没有绑定时新建对话，不按标题查找同名会话。如果本机绑定损坏、对话已归档或无法读取，Jarvis 会拒绝启动。请检查本机数据和 Codex 访问权限。
 
-在手机「我的 → Jarvis 语音助手」填写这台 Mac 的地址并测试连接。局域网、Tailscale 和 USB 地址都要指向同一台 Mac。令牌只填在单独的凭据栏。可用地址与认证条件见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。
+交互终端优先显示 Tailscale 地址，其次显示局域网地址。重定向输出时省略地址。局域网、Tailscale 和 USB 地址都要指向同一台 Mac。令牌只填在单独的凭据栏。可用地址与认证条件见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。
 
 ## 操作及影响
+
+日常只需 `jarvis start` 上线、`jarvis stop` 下线、`jarvis status` 查看状态。直接执行 `jarvis` 也能查看状态。
+
+<details>
+<summary>维护与排查命令（jarvis help --all）</summary>
 
 下表的命令都接在 `jarvis` 后面。也可在本地仓库运行 `server/jarvis/jarvis.sh` 加相同参数。
 
@@ -66,15 +75,17 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 | --- | --- |
 | `install`、`install --prepare` | 安装并检查 Python 环境，注册全局命令。不会启动桥接、创建绑定、修改 Codex 配置或安装登录项。 |
 | `hosts` | 查看当前主机和备用机。初次配置见[主机登记](#主机登记与手动上线)。 |
-| `start`、`promote` | 手动申请接管，已在本机运行时只检查服务。 |
+| `start`、`promote` | 手动申请接管并显示手机连接地址。 |
 | `status` | 查看本机角色、服务响应和主对话绑定，显示手机和眼镜最近的连接状态。 |
-| `doctor` | 另查 Python 依赖、Codex 登录和原对话可读性、MCP 配置、Tailscale 和可选转写模型。核心检查失败时返回非零。不会开启麦克风或进行试播。 |
+| `doctor` | 另查 Python 依赖、Codex 登录和本机主对话可读性、MCP 配置、Tailscale 和可选转写模型。核心检查失败时返回非零。不会开启麦克风或进行试播。 |
 | `addresses` | 在本机显示候选地址。请勿公开设备地址或令牌。 |
 | `restart` | 空闲时重新加载代码，手机会短暂断开。无法确认旧服务空闲时保留现状。 |
 | `stop`、`demote` | 停止本机桥接并交还上线资格，保留主机身份。 |
 | `disable` | 停止任务并移除 Jarvis 管理的登录项，保留对话、归档、凭据和 Python 环境。 |
 | `logs` | 跟踪本机服务日志，分享前先脱敏。新服务写到 `~/Library/Logs/Jarvis`。 |
 | `test`、`tools` | 分别运行[服务回归测试](../../CONTRIBUTING.md#2-构建与测试)和[本地工具检查](../../docs/MCP.md#如何核对)。 |
+
+</details>
 
 **仅手动启动。** 临时任务配置位于 `~/Library/Application Support/JarvisServer/session.plist`，由启动命令显式加载和运行。不会在登录、开机、进程异常退出或重连时自动启动。重启 Mac 后需登录、解锁并执行 `jarvis start`。主机需保持通电、唤醒且网络可用。手机在网络切换后仍按[连接就绪规则](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#连接就绪与熄屏)重连。
 
@@ -84,47 +95,38 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 ## 迁移到另一台 Mac
 
-### 先检查目标机
+**每台 Mac 保留独立的主对话。** Mac mini 使用自己的 Codex 主对话，切回 MacBook 后继续 MacBook 上的对话。无需复制 `master_thread.json`、Codex 数据目录或旧项目路径。需要访问的项目请另行准备。
 
-两台 Mac 使用同一份代码，先[登记到同一个中心](#主机登记与手动上线)。旧机先保持运行。在目标机先完成[默认安装](#新电脑一行安装)，登录 Codex，准备原主对话需要的项目和工作目录。仅将旧机应用支持目录下的 `master_thread.json` 通过私有通道复制到目标机的临时目录。它含对话标识和本地路径，请勿提交到仓库。
+1. 登录目标机 Codex。远程使用时让手机和目标机加入同一 Tailscale 网络。若要保留语音偏好或媒体，先看[可选资料迁移](#可选资料迁移)。
+2. **仅旧版未登记的桥接需要手动停用。** 在旧机空闲时执行 `jarvis disable`。未注册命令时在仓库根目录用 `server/jarvis/jarvis.sh disable`。同一中心的主机会自动交接。
+3. 在目标机[一行安装并启动](#新电脑一行安装)，已安装时直接运行 `jarvis start`。按[主机登记说明](#主机登记与手动上线)选择角色。
 
-以下示例假设绑定副本放在目标机的 `~/JarvisTransfer/master_thread.json`。
+在手机「我的 → Jarvis 语音助手 → Mac 服务地址」改用目标机地址，按需更新凭据。先做一次只读问答，再拔掉手机 USB、关闭 Wi-Fi，用移动网络和 Tailscale 复测。若登记中心在 Mac mini，可在 MacBook 断网后验证 Mac mini 能否独立使用。
 
-```sh
-jarvis preflight "$HOME/JarvisTransfer/master_thread.json"
-```
+**切回旧机。** 确认旧机已加入同一登记中心，在旧机执行 `jarvis start`，将手机切回对应地址和凭据。两台 Mac 的历史不会合并。
 
-预检要求目标机没有运行中的 Jarvis 和既有数据。使用 Codex 的 `thread/read` 核对原标识、归档状态和工作目录，不读取往轮正文。**绑定文件只保存引用，Codex 管理的对话历史不会随它复制。** 登录相同账号后仍要通过预检。如果目标机无法读取该对话，保留旧机运行，先解决原会话在目标机上的可用性。不要删除旧绑定、复制整个 Codex 配置目录或以同名新对话替代。Jarvis 不负责导入 Codex 的内部数据库。
+### 可选资料迁移
 
-### 停写与备份
-
-确认预检通过，旧机没有进行中的语音、传输或待确认操作。以下命令在旧机执行。目标目录必须是仓库外的新目录或空目录。
+使用更新后的工具。旧机空闲时停止桥接，在仓库外的新目录或空目录备份。已停用旧服务时跳过第一条命令。
 
 ```sh
-jarvis disable
+jarvis stop
 jarvis backup "$HOME/JarvisTransfer/snapshot"
 jarvis verify "$HOME/JarvisTransfer/snapshot"
 ```
 
-备份包含主对话绑定、语音偏好及 `audio_cache`、`photos`、`assets` 中的[归档数据](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。每个文件记录大小和 SHA-256，检测到链接、未完成传输或异常格式会停止。**备份目录含私人原声和媒体，文件校验不能代替加密。** 请使用加密存储和私有通道传输整个目录，核对来源并在验收后妥善处置临时副本。
+备份仅包含语音偏好及 `audio_cache`、`photos`、`assets` 中的[归档数据](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。每个文件记录大小和 SHA-256，发现链接、未完成传输或异常格式会停止。**备份可能含私人原声、转写、回答和照片等资料，文件校验不能代替加密。** 请使用加密存储和私有通道传输整个目录，核对来源并在验收后妥善处置临时副本。
 
-本机令牌、登录凭据、设备密钥、模型、项目代码和其他独立服务配置不随备份迁移。归档默认位于 `~/Library/Application Support/Jarvis`。旧版语音偏好从模型目录的上一级读取。离线转写需另行准备识别模型，默认模型目录为 `~/Library/Caches/jarvis-build/p1/models`。视频检查可使用 `ffprobe`，解码使用 `ffmpeg` 或系统 `afconvert`。可选 MLX 合成及权重不在基础安装内。
-
-### 恢复与切换
-
-将备份复制到目标机相同的相对位置，确认旧版桥接已经停止。在目标机执行以下命令。
+将备份复制到目标机相同的相对位置，在目标机首次启动前执行以下命令。
 
 ```sh
 jarvis verify "$HOME/JarvisTransfer/snapshot"
 jarvis restore "$HOME/JarvisTransfer/snapshot"
-jarvis start
-jarvis doctor
-jarvis addresses
 ```
 
-恢复会在目标目录旁暂存、复核文件并再次核对原主对话，然后整体移入空数据目录。失败时不覆盖原有数据。目标机使用自己的令牌。将手机切到目标机的服务地址，按需更新凭据，用一次只读问答和一段历史回听验证。再断开 MacBook 的网络，拔掉手机 USB、关闭 Wi-Fi，借助移动网络和 Tailscale 复测。确认 `jarvis hosts` 只有目标机显示为主机。
+目标目录必须为空或尚未创建。恢复工具会校验备份，在目标目录旁暂存并复核文件，然后整体移入目标目录。旧备份中的主对话绑定仅参与文件校验，恢复时跳过。手机历史来自当前 Mac 的 Codex 主对话，复制媒体不会重建旧会话。恢复完成后按上方步骤启动。
 
-**切回旧机。** 若尚未启用新服务，直接在旧机执行 `jarvis start`。若已启用，先在目标机执行 `disable` 并保留新增资料，再启动旧服务并恢复手机原地址和凭据。两边新增的记录不会自动合并。
+归档默认位于 `~/Library/Application Support/Jarvis`。旧版语音偏好从模型目录的上一级读取。本机令牌、登录凭据、设备密钥、模型、项目代码和其他独立服务配置不随备份迁移。离线转写需另行准备识别模型，默认模型目录为 `~/Library/Caches/jarvis-build/p1/models`。视频检查可使用 `ffprobe`，解码使用 `ffmpeg` 或系统 `afconvert`。可选 MLX 合成及权重不在基础安装内。
 
 ## 验证与重新加载
 
