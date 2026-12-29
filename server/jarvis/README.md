@@ -43,7 +43,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 在要使用的 Mac 上执行 `jarvis start`。第一次启动自动完成本机登记，无需选角色、填别名或配置 SSH。以后换机也只需在目标 Mac 上执行同一条命令。重复执行会检查其他主机并显示本机地址，已运行的本机桥接不会重启。
 
-**Mac mini 和 MacBook 轮流用。** 两台 Mac 都更新 Jarvis 并登录同一 Tailscale 账号。在 Mac mini 上执行 `jarvis start` 后，MacBook 上的 Jarvis 会下线。Mac mini 就绪后，终端提示「本机已接管 Jarvis，其他主机已下线」。切回来时在 MacBook 上执行同一命令。手机仍需改用当前主机的地址与凭据。
+**Mac mini 和 MacBook 轮流用。** 两台 Mac 都更新 Jarvis 并登录同一 Tailscale 账号。在 Mac mini 上执行 `jarvis start` 后，MacBook 上的 Jarvis 会下线。Mac mini 就绪后，终端提示「本机已接管 Jarvis，其他主机已下线」。切回来时在 MacBook 上执行同一命令。手机默认在原连接断开后重新发现并连接新主机，无需改填 IP。
 
 **切换的影响。** 旧机立即停止接收新指令，录音、播报、传输和待确认的语音交互可能中断。Jarvis 不退出 Codex，也不向旧机发送任务取消指令。对话和文件留在各自的 Mac 上。若启动失败，请检查本机提示和 `jarvis status`，必要时手动启动原机。
 
@@ -64,7 +64,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 首次上线创建本机令牌，按需注册[眼镜工具](../../docs/MCP.md)。每台 Mac 只使用本机的 `master_thread.json` 绑定主对话。没有绑定时新建对话，不按标题查找同名会话。如果本机绑定损坏、对话已归档或无法读取，Jarvis 会拒绝启动。请检查本机数据和 Codex 访问权限。
 
-交互终端优先显示 Tailscale 地址，其次显示局域网地址。重定向输出时省略地址。局域网、Tailscale 和 USB 地址都要指向同一台 Mac。令牌只填在单独的凭据栏。可用地址与认证条件见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。
+交互终端优先显示 Tailscale 地址，其次显示局域网地址。重定向输出时省略地址。同一私人 Tailscale 账号下，手机自动查找默认端口上的在线 Jarvis。局域网和 USB 可填写备用地址与令牌。自定义端口或多人共用网络可关闭自动跟随并手动指定地址。可用地址与认证条件见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。
 
 ## 操作及影响
 
@@ -128,7 +128,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 2. **仅旧版未登记的桥接需要手动停用。** 在旧机空闲时执行 `jarvis disable`。未注册命令时在仓库根目录用 `server/jarvis/jarvis.sh disable`。同一中心的主机会自动交接。
 3. 在目标机[一行安装并启动](#新电脑一行安装)，已安装时直接运行 `jarvis start`。[自动接管](#主机登记与手动上线)完成后核对终端提示。
 
-在手机「我的 → Jarvis 语音助手 → Mac 服务地址」改用目标机地址，按需更新凭据。先做一次只读问答，再拔掉手机 USB、关闭 Wi-Fi，用移动网络和 Tailscale 复测。若登记中心在 Mac mini，可在 MacBook 断网后验证 Mac mini 能否独立使用。
+在手机「我的 → Jarvis 语音助手」确认「通过 Tailscale 自动跟随 Mac」显示已自动连接目标机。先做一次只读问答，再拔掉手机 USB、关闭 Wi-Fi，用移动网络和 Tailscale 复测。若登记中心在 Mac mini，可在 MacBook 断网后验证 Mac mini 能否独立使用。
 
 **切回旧机。** 确认旧机已加入同一登记中心，在旧机执行 `jarvis start`，将手机切回对应地址和凭据。两台 Mac 的历史不会合并。
 

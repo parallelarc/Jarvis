@@ -20,7 +20,7 @@ import tempfile
 from threading import Event
 import time
 import wave
-from typing import Any
+from typing import Any, Callable
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -629,6 +629,7 @@ class JarvisHubState:
         trusted_tailnet_ips: set[str] | None = None,
     ) -> None:
         self.token = token
+        self.phone_discovery: Callable[[str], bool] = lambda ip: False
         self.trusted_tailnet_ips: set[str] | None = set(trusted_tailnet_ips) if trusted_tailnet_ips is not None else None
         self.speech = speech or SpeechEngine(load_models=True)
         self.codex = codex or CodexHub()
@@ -2671,10 +2672,13 @@ def create_app(state: JarvisHubState) -> Starlette:
             return JSONResponse({"ok": False, "error": "UNAUTHORIZED"}, status_code=401)
         return None
 
-    async def health(_: Request) -> JSONResponse:
+    async def health(request: Request) -> JSONResponse:
         if not state.online():
             return JSONResponse({"ok": False, "error": "HOST_OFFLINE"}, status_code=503)
-        return JSONResponse({"ok": True, "service": "jarvisd", "version": resolve_jarvis_version(), "phase": state.phase})
+        result = {"ok": True, "service": "jarvisd", "version": resolve_jarvis_version(), "phase": state.phase}
+        if request.headers.get("x-jarvis-discovery") == "1":
+            result["phoneDiscovery"] = state.phone_discovery(request.client.host if request.client else "")
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
     async def get_status(request: Request) -> JSONResponse:
         if err := require_auth(request):
@@ -3065,6 +3069,9 @@ def create_app(state: JarvisHubState) -> Starlette:
             await ws.close(code=1013)
             return
         client_host = ws.client.host if ws.client else ""
+        if ws.headers.get("x-jarvis-discovery") == "1" and not state.phone_discovery(client_host):
+            await ws.close(code=4403)
+            return
         auth_ok = state.check_request_auth(
             auth_header=ws.headers.get("authorization", ""),
             query_token=ws.query_params.get("token", ""),

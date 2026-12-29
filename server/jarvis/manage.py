@@ -231,6 +231,8 @@ async def run_bridge(session) -> None:
         try:
             async with handoff.coordinate(retire) as group:
                 took_over = await group.claim() if group else False
+                if group:
+                    state.phone_discovery = lambda ip: not group.closed and ip in group.local.phones
                 if not session.valid():
                     raise HostError("接管期间上线许可已失效，请重试。")
                 hosts.report_start(session, takeover=took_over, coordinated=bool(group))
@@ -354,7 +356,10 @@ def show_phone_address(state: dict) -> None:
         if not ip.is_loopback and not ip.is_unspecified:
             print("\n  " + ui.paint("手机连接", "1") + f"  ·  {label}")
             print("  " + ui.paint(f"http://{ip}:{PORT}", "1;36"))
-            ui.note("在手机「Jarvis 语音助手」中填写 Mac 服务地址。")
+            if key == "macTailscaleIp":
+                ui.note("手机连接同一账号的 Tailscale 后，Jarvis 会自动跟随。上方地址可供手动连接。")
+            else:
+                ui.note("在手机「Jarvis 语音助手」中填写备用服务地址与令牌。")
             return
     ui.note("连接 Tailscale 或局域网后，用 jarvis addresses 查看地址。")
 

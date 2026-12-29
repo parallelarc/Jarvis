@@ -2,6 +2,7 @@ package com.parallelarc.jarvis.jarvis
 
 import java.io.File
 import java.io.FileOutputStream
+import org.json.JSONObject
 
 /** Finished uploads stay on the phone until the hub acknowledges their exact ID. */
 internal class VoiceOutbox(private val directory: File) {
@@ -29,6 +30,17 @@ internal class VoiceOutbox(private val directory: File) {
             tmp.delete()
         }
     }
+
+    /** Keep the destination local. A different Mac cannot de-duplicate this Mac's uploads. */
+    fun enqueueForHost(id: String, payload: JSONObject, host: String) {
+        enqueue(id, JSONObject().put("host", host).put("payload", payload).toString())
+    }
+
+    fun readForHost(file: File, host: String, legacyHost: String): JSONObject? = runCatching {
+        val saved = JSONObject(file.readText())
+        val target = saved.optString("host", legacyHost)
+        if (host.isBlank() || target != host) null else saved.optJSONObject("payload") ?: saved
+    }.getOrNull()
 
     @Synchronized
     fun pending(): List<File> = directory.listFiles().orEmpty()
