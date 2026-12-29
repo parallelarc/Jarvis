@@ -31,7 +31,7 @@
 
 [相机工具](../../server/jarvis/device_mcp/glasses/camera.py)的 `glasses_record_video` 支持 `timed`（1 至 120 秒）、`start`、`stop`。时长是请求范围，设备仍可能提前结束。`start` 只报告录制请求结果。`stop` 限定本工具开启的录像。定时与停止路径查找录制前列表之外、拍摄时间匹配的唯一新视频，不能识别时返回 `VIDEO_NOT_IDENTIFIED`。`glasses_get_video` 按明确资产标识读取。旧抽帧接口仅供兼容。
 
-[手机传送](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/AssetTransfer.kt)优先使用[导入时](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Assembly.kt)在防抖或裁切前另存的 `original.mp4`。否则读取已导入的相册文件。`source = gallery` 表示取自相册，旧录像的处理历史可能未知。不会从通用相册中搜索其他文件。
+[手机传送](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/AssetTransfer.kt)优先使用[导入时](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Assembly.kt)在防抖或裁切前另存的 `original.mp4`。普通视频没有单独原件时读取相册文件。Display 录屏另存了 `display.mp4` 时优先读取同一条录屏的相册副本，以便一并查看合成的镜片内容。副本不可用时尝试外景原件。`source = gallery` 表示取自相册，旧录像的处理历史可能未知。不会从通用相册中搜索其他文件。
 
 [Mac 接收端](../../server/jarvis/asset_transfer.py)校验请求关联、句柄、顺序、长度与摘要后保留完整容器。`ffprobe` 可用时核对视频流、时长与音轨数。不可用时流信息标为未知。MCP 返回本机文件路径和资源链接，供同机 Codex 使用。可通过本机 FFmpeg 等可用工具核对原文件的画面和音轨。缺少可选分析插件时，仍应根据已取得的证据判断能够回答哪些问题。`delivered` 仅指文件交付。`recordingTurn` 关联发起录像的语音，`voiceTurn` 关联请求。桥接字段见[重传与留存](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。
 
@@ -63,9 +63,17 @@
 - 相册导入与眼镜的系统联网请求共用[附加链路](01-transport-and-airshield.md#4-svc10-会话内传输)。复测时分别让系统租约先到、在导入时到达、在传输期间到期，核对只建一次组，传输结束前不拆组，失败保留原编号。
 - 导入以媒体索引出现对应句柄为准。指定照片不可读、目标为视频或回执编号不符时报告失败，不用另一张图补缺。按需取回的 JPEG、视频及旧短片抽帧按工具结果关联历史，核对方式见[重传与留存](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。
 
-### Display recording 启动与状态
+### Display recording 双视频导入与镜片叠加
 
 从眼镜系统菜单点选、出现确认提示、确认启动、进入准备、实际开录是不同的时间点。确认前检查[眼镜系统语音提示](03-voice-wake-and-audio.md#眼镜系统语音提示)。手机收到的[独立录屏状态](02-service-catalog.md#display-recording-状态)从准备开始，无法据此计算菜单到确认提示的耗时。手机在准备、录制与停止期间推迟快门触发的后台相册同步，充电自动导入也跳过这段时间。主动导入与系统租约仍走[共享链路](01-transport-and-airshield.md#4-svc10-会话内传输)，录屏状态本身不申请 Wi-Fi。录屏与手机发起的普通录像分别跟踪，`glasses_record_video(stop)` 仍只停止本工具开启的录像。
+
+Meta Ray-Ban Display 的 Display recording 在同一条 `Capture` 中产生两项 `KIND_VIDEO` 资产：较大的外景摄像头视频（带音轨）与较小的 `600×600`（或 `608×600`）单轨无声 H.264 镜片画面视频。
+
+- [Captures.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Captures.kt) 通过 `Capture.display` 识别附加镜片轨并纳入 `wanted`，避免普通导入丢弃镜片轨并在随后删除眼镜原件。
+- [MediaImport.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/MediaImport.kt) 在附加 Wi-Fi 链路发送 `requestCapture` 后，若 Airship 队列变空或短暂静默时仍有镜片轨未到达，会在同一会话内显式发起 `requestAsset` 补拉。蓝牙补传时也会逐项请求已标为送达的所需资产。
+- [Assembly.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Assembly.kt) 在双视频到齐后，经 [DisplayOverlay.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/DisplayOverlay.kt) 与 [FinishVideo.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/FinishVideo.kt) 核对主辅角色，先对外景视频做防抖或横屏裁切，再在 GPU 单次着色器管线中按时间戳同步叠加镜片轨（纯黑背景保持透明、亮色文字与图像清晰可见，保留 `608→600` 边裁切与稀疏可变帧率末帧保持）。同时在本地原件目录保留 `original.mp4` 与 `display.mp4`。若合成失败，仍回落保存外景视频而不丢片。
+
+镜片文字仅在相邻像素加强对比度。用 `node --test core/media/src/test/test_display_overlay.mjs` 运行[合成回归测试](../../core/media/src/test/test_display_overlay.mjs)（可用 `PLAYWRIGHT_CORE` 和 `CHROMIUM_PATH` 指定本机依赖）。测试以单个亮点检查两种轨宽下的描边范围、背景透明度和填充裁切。真机复测时，分别对着亮屏和暗处录制主页，暂停检查时间、图标和字幕周围有无错位重影。
 
 ## 4. `svc20` Airship 收尾
 

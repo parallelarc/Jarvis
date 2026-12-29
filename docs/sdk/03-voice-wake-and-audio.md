@@ -25,7 +25,7 @@
 
 ### 眼镜系统语音提示
 
-开启 Muse 后，Display 会通过 `svc15` 发送 `TtsRequest`（NetEvent 15），包括[录屏](04-camera-and-media-pipeline.md#display-recording-启动与状态)的开始和结束提示。`9001` 仅确认收到信封。[Assistant.kt](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 只记录事件类型，不记录可能含有私人通知的请求正文。实测眼镜收不到有效语音时，等待约 20 秒才切到本地语音。连续录制还可能等待前一次的结束提示。应用日志可核对请求和录屏准备之间的间隔，眼镜端用 `remote_attempt_duration` 进一步确认。
+开启 Muse 后，Display 会通过 `svc15` 发送 `TtsRequest`（NetEvent 15），包括[录屏](04-camera-and-media-pipeline.md#display-recording-双视频导入与镜片叠加)的开始和结束提示。`9001` 仅确认收到信封。[Assistant.kt](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 只记录事件类型，不记录可能含有私人通知的请求正文。实测眼镜收不到有效语音时，等待约 20 秒才切到本地语音。连续录制还可能等待前一次的结束提示。应用日志可核对请求和录屏准备之间的间隔，眼镜端用 `remote_attempt_duration` 进一步确认。
 
 独立系统提示与助手问答的播放条件不同。对 `voicenotif_` 请求照搬问答的 `388 → 5002 → 5003 → 6000 → 389` 流程，在基线眼镜上能看到 `TtsStartInfo` 和流头，但 `system_level_tts=false`，眼镜在没有对应问答会话时丢弃音频。单独补流编号也不能证明播放成功。检查眼镜的 `TTS_PATH`、首音频时延与录屏状态，勿把手机端发送完成视作播放完成。
 
