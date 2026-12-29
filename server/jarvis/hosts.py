@@ -288,9 +288,13 @@ def show() -> None:
         ui.note("当前没有主机在线。")
 
 
-def claim() -> Session:
+def claim(*, resume: str = "") -> Session:
     session = secrets.token_hex(32)
     state = request("list")
+    # A new claimant increments generation. Even if it arrives after this check, the
+    # registry will reject our stale generation instead of requesting a handoff.
+    if resume and state["owner"]:
+        raise HostError("已有主机在线，更新不会申请接管。")
     fields = dict(session=session, generation=state["generation"])
     try:
         result = request("claim", **fields)
@@ -303,7 +307,7 @@ def claim() -> Session:
                 raise HostError("未收到交接确认，请查看 jarvis hosts。")
             time.sleep(1)
             result = request("wait", **fields)
-        return Session(session, takeover=takeover)
+        return Session(session, takeover=takeover, resume=resume)
     except BaseException:
         with contextlib.suppress(HostError):
             request("cancel", session=session)
@@ -311,9 +315,10 @@ def claim() -> Session:
 
 
 class Session:
-    def __init__(self, session: str, *, takeover=False):
+    def __init__(self, session: str, *, takeover=False, resume: str = ""):
         self.session = session
         self.takeover = takeover
+        self.resume = resume
         self.deadline = self.wall_deadline = 0.
         self.closed = False
 
@@ -350,11 +355,11 @@ class Session:
                                         content=hashlib.sha256(audio).hexdigest()))["receipt"]
 
 
-def prepare_start() -> Session:
+def prepare_start(*, resume: str = "") -> Session:
     with service_lock():
-        session = claim()
+        session = claim(resume=resume)
         try:
-            _write(ROOT / "session.json", {"session": session.session, "pending": True})
+            _write(ROOT / "session.json", {"session": session.session, "pending": True, "resume": resume})
         except BaseException:
             session.release()
             raise
@@ -367,7 +372,7 @@ def consume_start() -> Session:
     if not data.get("pending"):
         raise HostError("本次手动启动已使用，请重新执行 jarvis start。")
     _write(path, dict(data, pending=False))
-    return Session(data["session"])
+    return Session(data["session"], resume=data.get("resume", ""))
 
 
 def report_start(session: Session, **fields) -> None:

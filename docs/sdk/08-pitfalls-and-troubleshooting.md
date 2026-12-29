@@ -62,4 +62,4 @@
 | 手机找不到已上线的 Mac | 查看「我的 → Jarvis 语音助手」自动跟随状态，确认双方在同一私人 Tailscale 账号且默认端口可达 | [自动发现](07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)依赖手机 VPN 的 IPv4 单机路由。只有汇总路由时可手动配置。多台在线时在目标机执行 `jarvis start`。 |
 | 未连接 Tailscale 时状态接口变慢 | `detect_mac_endpoints()` 的缓存和子进程超时 | 对照缓存命中与失效时的耗时，排查是否反复同步探测网络。 |
 | 手机网页正常但电脑指令无响应 | 从 Mac 实际查询手机，核对 Tailscale 路径、`Bridge: no replies` 与后续 `Bridge: ready via` | 本地网页无需每帧经过 Mac。区分单次请求超时、已有连接无下行和整条路径不可达。用[连接就绪条件](07-jarvisd-bridge-and-mcp-api.md#连接就绪与熄屏)确认恢复，再核对待发轮次。只有中继可用时，桥接重试无法解决持续的中继故障。 |
-| 更新 Mac 服务代码后行为未变 | 当前进程、加载路径与手机连接地址 | 按[服务手册](../../server/jarvis/README.md)核对重启前后的进程、健康接口及重连情况。 |
+| 更新 Mac 服务代码后行为未变 | 当前进程、加载路径与手机连接地址 | 按[更新说明](../../server/jarvis/README.md#更新与卸载)核对桥接实际加载的提交。等待被取消或旧命令只更新代码时，再执行一次 `jarvis update`。 |

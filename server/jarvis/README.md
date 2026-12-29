@@ -73,7 +73,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 | `jarvis start` | 本机上线，其他主机下线 |
 | `jarvis stop` | 下线并保留本机数据 |
 | `jarvis status` 或 `jarvis` | 查看服务和设备状态 |
-| `jarvis update` | [检查并更新](#更新与卸载)，保持当前运行状态 |
+| `jarvis update` | [升级到最新版](#更新与卸载)，在线时等空闲后自动重启，离线时保持离线 |
 | `jarvis uninstall` | [卸载](#更新与卸载)，选择是否保留本机数据 |
 
 <details>
@@ -107,7 +107,11 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 **更新**　执行 `jarvis update`。管道安装会跟随安装分支，默认是 `main`。开发仓库只在 `main` 上更新。需要能访问私有仓库。更新会核对仓库来源、工作区和提交历史，在临时目录检查新版代码和依赖，再快进到已检查的提交。遇到本地改动、分叉或依赖校验失败时保留原代码。没有 Git 记录的安装包需用新版安装包更新。
 
-更新不会发起接管或重启。已在线时，在空闲后运行 `jarvis restart` 加载新版。离线时下次 `jarvis start` 生效。已有 SSH 登记时请先更新固定主机。若管道安装的旧命令尚不支持 `update`，在有仓库访问权限的终端一次性运行 `git -C "$HOME/Library/Application Support/JarvisServer/source" pull --ff-only --no-tags`，再用 `jarvis install` 检查依赖。
+**新版何时生效。** 在线时，命令会在前台等问答、播报、传输、待确认操作和 Codex 主对话都空闲，再重启本机桥接。手机会短暂断开并自动重连。命令会核对服务就绪状态和实际加载的提交。已经运行最新版时跳过重启。原本离线、等待期间被停止或已由另一台 Mac 接管时，更新不会主动上线。离线时下次 `jarvis start` 加载新版。
+
+**取消和重试。** 等待空闲时可按 Ctrl+C，已更新的代码保留，原桥接继续运行。再次执行 `jarvis update` 可以继续加载。服务状态或 Codex 空闲情况无法核实时，先用 `jarvis doctor` 检查。若已停止旧服务且新版启动失败，排障后在需要上线的主机手动执行 `jarvis start`。
+
+**从旧命令升级。** 若首次更新后仍提示手动重启，说明本轮由旧命令执行。再执行一次 `jarvis update`，新版命令可识别旧进程并等待空闲后加载。已有 SSH 登记时请先更新固定主机。若管道安装的旧命令尚不支持 `update`，在有仓库访问权限的终端一次性运行 `git -C "$HOME/Library/Application Support/JarvisServer/source" pull --ff-only --no-tags`，再用 `jarvis install` 检查依赖。
 
 **卸载**　执行 `jarvis uninstall`，选择后回车。按 q 取消。桥接有任务、待确认操作或无法确认运行状态时会停止卸载。卸载会停止本机桥接，移除对应的工具注册、命令、安装器追加的 PATH 配置及专用 Python 环境。管道安装的干净源码副本会一并移除。用户开发仓库、含本地内容的副本、Codex 登录和对话始终保留。
 

@@ -93,6 +93,18 @@ class TakeoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.new.closed)
         self.assertFalse(self.new.starting)
 
+    async def test_update_never_asks_a_new_owner_to_exit(self):
+        with self.assertRaisesRegex(HostError, "保持离线"):
+            await self.new.claim(takeover=False)
+        self.retire.assert_not_called()
+        self.assertFalse(self.old.closed)
+        self.assertFalse(self.new.starting)
+
+    async def test_update_can_resume_without_another_listener(self):
+        with patch("asyncio.open_connection", side_effect=ConnectionRefusedError):
+            self.assertFalse(await self.new.claim(takeover=False))
+        self.assertFalse(self.new.starting)
+
     async def test_changed_account_cannot_displace_current_owner(self):
         self.network.return_value = handoff.Network(9, self.ip, self.local.peers)
         with self.assertRaises(HostError):

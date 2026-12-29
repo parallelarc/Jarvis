@@ -25,7 +25,7 @@ Jarvis 提问时可以直接回答。开启连续追问后，带选项的问题�
 
 ## 安装与首次使用
 
-1. 在 Mac 上登录 Codex，按[一行安装](server/jarvis/README.md#新电脑一行安装)手动上线。已有代码可直接运行 `./install.sh --start`。在要使用的 Mac 上运行 `jarvis start` 即可[自动接管](server/jarvis/README.md#主机登记与手动上线)，首次也无需选择角色。同一 Tailscale 账号下其他可达的本人 Mac 会停止 Jarvis，启动端显示结果和手机连接地址。用 [`jarvis update` 更新或 `jarvis uninstall` 卸载](server/jarvis/README.md#更新与卸载)，卸载时可选择保留数据。[换机](server/jarvis/README.md#迁移到另一台-mac)时每台 Mac 使用自己的 Codex 主对话。
+1. 在 Mac 上登录 Codex，按[一行安装](server/jarvis/README.md#新电脑一行安装)手动上线。已有代码可直接运行 `./install.sh --start`。在要使用的 Mac 上运行 `jarvis start` 即可[自动接管](server/jarvis/README.md#主机登记与手动上线)，首次也无需选择角色。同一 Tailscale 账号下其他可达的本人 Mac 会停止 Jarvis，启动端显示结果和手机连接地址。用 [`jarvis update` 升级](server/jarvis/README.md#更新与卸载)，在线时自动等空闲后重启，离线时保持离线。`jarvis uninstall` 卸载时可选择保留数据。[换机](server/jarvis/README.md#迁移到另一台-mac)时每台 Mac 使用自己的 Codex 主对话。
 2. 按 [开发指南](CONTRIBUTING.md) 构建 Android 客户端。已有设备配对时，使用原应用身份与签名覆盖安装。
 3. 手机和 Mac 登录同一私人 Tailscale 账号。打开手机 Jarvis，默认会[自动发现并跟随在线 Mac](docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)，无需填写 IP。在「我的 → Jarvis 语音助手」查看连接状态，再检查眼镜连接与唤醒设置。
 4. 戴上眼镜问一个只读问题，核对眼镜播报、镜片内容和手机历史是否对应同一轮。换网后继续询问，检查是否仍在同一主对话中。
