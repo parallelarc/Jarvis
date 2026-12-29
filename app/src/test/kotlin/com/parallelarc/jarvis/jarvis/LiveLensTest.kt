@@ -14,6 +14,68 @@ class LiveLensTest {
     private val page = LensFrame("speak", "测试", 0, 3, "one")
     private val current get() = lens.frames.value
 
+    @Test fun localChoiceUsesNormalSwipesWithoutSendingAnAnswerToTheConversation() = runBlocking {
+        lens.enable(true)
+        lens.attach(owner)
+        lens.onInterrupt = { error("No microphone to interrupt") }
+        lens.onChoice = { error("No real question to answer") }
+        val prompt = LensQuestion("测试", listOf("甲", "乙", "丙")).frame("")
+        val result = kotlinx.coroutines.CompletableDeferred<Int?>()
+        lens.present(prompt.copy(localSelection = result))
+        fun input(action: String): Boolean {
+            val revision = current.revision
+            assertTrue(lens.acknowledge(owner, revision))
+            return lens.step(owner, revision, action)
+        }
+        assertTrue(input("next"))
+        assertTrue(input("next"))
+        assertTrue(input("prev"))
+        assertFalse(result.isCompleted)
+        assertTrue(input("select"))
+        assertEquals(1, result.await())
+        assertFalse(input("select"))
+        val cancel = kotlinx.coroutines.CompletableDeferred<Int?>()
+        lens.present(prompt.copy(localSelection = cancel))
+        assertTrue(input("interrupt"))
+        assertNull(cancel.await())
+    }
+
+    @Test fun choiceNeedsItsOwnDrawReceiptAndCannotBeReplayedOrUsedToPage() {
+        lens.enable(true)
+        lens.attach(owner)
+        val choices = LensQuestion("选哪一项？", listOf("甲", "乙"))
+        val question = choices.frame("reply")
+        val replies = mutableListOf<String>()
+        lens.onPage = { _, _ -> error("A choice must not move the document") }
+        lens.onChoice = { replies.add(it.options[it.index]) }
+        lens.present(question)
+        val first = current.revision
+        assertFalse(lens.step(owner, first, "select"))
+        assertTrue(lens.acknowledge(owner, first))
+        assertFalse(lens.step(owner, first, "prev"))
+        assertTrue(lens.step(owner, first, "next"))
+        assertEquals(1, current.index)
+        assertTrue(replies.isEmpty())
+        val second = current.revision
+        assertFalse(lens.step(owner, first, "select"))
+        assertFalse(lens.step(owner, second, "select"))
+        assertTrue(lens.acknowledge(owner, second))
+        assertFalse(lens.step(Any(), second, "select"))
+        assertTrue(lens.step(owner, second, "select"))
+        assertFalse(lens.step(owner, second, "select"))
+        lens.present(page)
+        assertTrue(lens.acknowledge(owner, current.revision))
+        assertFalse(lens.step(owner, current.revision, "select"))
+        lens.present(question)
+        assertTrue(lens.acknowledge(owner, current.revision))
+        val prior = current.revision
+        lens.present(LensFrame("listen", turn = "reply"))
+        assertFalse(lens.step(owner, prior, "select"))
+        assertEquals(listOf("乙"), replies)
+        assertTrue(question.matchesVoice("reply", JarvisPhase.RECORDING))
+        assertFalse(question.matchesVoice("reply", JarvisPhase.SPEAKING))
+    }
+
     @Test fun noBrowserKeepsNativePresentationAndAttachOnlyGetsCurrentPage() {
         assertFalse(lens.present(page))
         assertEquals("home", current.mode)
@@ -105,6 +167,69 @@ class LiveLensTest {
         lens.acknowledge(owner, current.revision)
         assertFalse(lens.step(owner, current.revision, "next"))
         assertEquals(1, calls)
+    }
+
+    @Test fun interruptRequiresCurrentVisibleInteractionEvenOnSingleAndLastPages() {
+        val calls = mutableListOf<String>()
+        lens.onInterrupt = { frame -> calls.add(frame.voiceTurn) }
+        lens.enable(true)
+        lens.attach(owner)
+        for (frame in listOf(
+            LensFrame("start", turn = "new"), LensFrame("listen", turn = "mic"),
+            LensFrame("ask", turn = "reply"), page.copy(mode = "follow", followUpTurn = "next"),
+            LensFrame("think", turn = "thinking"), page.copy(mode = "stream"),
+            page.copy(count = 1), page.copy(index = 2),
+        )) {
+            time += 500
+            lens.present(frame)
+            val revision = current.revision
+            assertFalse(lens.step(owner, revision, "interrupt"))
+            assertTrue(lens.acknowledge(owner, revision))
+            assertFalse(lens.step(Any(), revision, "interrupt"))
+            assertFalse(lens.step(owner, revision - 1, "interrupt"))
+            assertTrue(lens.step(owner, revision, "interrupt"))
+            assertFalse(lens.step(owner, revision, "interrupt"))
+        }
+        assertEquals(listOf("new", "mic", "reply", "next", "thinking", "one", "one", "one"), calls)
+        for (mode in listOf("home", "read", "notice", "image", "guide-read")) {
+            lens.present(page.copy(mode = mode))
+            lens.acknowledge(owner, current.revision)
+            assertFalse(lens.step(owner, current.revision, "interrupt"))
+        }
+    }
+
+    @Test fun followUpStopsTheMicNotTheOldDocumentAndStaleInputCannotStopANewTurn() {
+        val follow = page.copy(mode = "follow", followUpTurn = "next")
+        assertFalse(follow.matchesVoice("one", JarvisPhase.RECORDING))
+        assertTrue(follow.matchesVoice("next", JarvisPhase.RECORDING))
+        assertFalse(follow.matchesVoice("next", JarvisPhase.THINKING))
+        assertFalse(page.matchesVoice("next", JarvisPhase.SPEAKING))
+        assertFalse(page.matchesVoice("one", JarvisPhase.RECORDING))
+        assertFalse(page.matchesVoice("one", JarvisPhase.IDLE))
+        assertTrue(page.matchesVoice("one", JarvisPhase.SPEAKING))
+        val thinking = LensFrame("think", turn = "one")
+        assertTrue(thinking.matchesVoice("one", JarvisPhase.THINKING))
+        assertFalse(thinking.matchesVoice("next", JarvisPhase.THINKING))
+    }
+
+    @Test fun backSurvivesAnInFlightClockTickButNeverCrossesTurnsOrPhases() {
+        lens.enable(true)
+        lens.attach(owner)
+        lens.onInterrupt = { true }
+        val listen = LensFrame("listen", "00:01", turn = "one")
+        lens.present(listen)
+        val first = current.revision
+        lens.acknowledge(owner, first)
+        lens.present(listen.copy(text = "00:02"))
+        assertTrue(lens.step(owner, first, "interrupt"))
+        val tick = current.revision
+        lens.acknowledge(owner, tick)
+        lens.present(LensFrame("think", turn = "one"))
+        assertFalse(lens.step(owner, tick, "interrupt"))
+        lens.present(listen.copy(turn = "another"))
+        assertFalse(lens.step(owner, tick, "interrupt"))
+        lens.detach(owner)
+        assertFalse(lens.step(owner, tick, "interrupt"))
     }
 
     @Test fun onlyMatchingImageAckReleasesRequestAndMostRecentDocumentSurvives() = runBlocking {

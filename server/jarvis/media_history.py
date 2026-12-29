@@ -5,6 +5,10 @@ import json
 from pathlib import Path
 import re
 
+from voice_questions import CHOICE_PREFIX
+
+_CHOICE_ID = re.compile(r"\n\n" + re.escape(CHOICE_PREFIX) + r"(qa_[0-9a-f]{32})。")
+
 
 def _receipts(value, depth=0):
     """Codex can wrap an MCP result in multiple text envelopes. Ignore binary and failed branches."""
@@ -32,12 +36,16 @@ def _receipts(value, depth=0):
         yield from _receipts(structured, depth + 1)
 
 
-def _recording(item):
+def _voice_input(item):
     if item.get("type") != "userMessage":
         return None
     content = item.get("content") or []
     audio = next((block for block in content if block.get("type") == "localAudio"), None)
     if audio is None:
+        for block in content:
+            match = _CHOICE_ID.search(str(block.get("text") or ""))
+            if match:
+                return match[1], None
         return None
     stem = Path(str(audio.get("path") or "")).stem
     start = item.get("startedAtMs")
@@ -61,12 +69,15 @@ def history_segments(turns):
         starts = [None]
         owners = {}
         for item in turn.get("items") or []:
-            voice = _recording(item)
+            voice = _voice_input(item)
             if voice is not None:
                 if groups[-1]:
                     groups.append([])
                     starts.append(None)
                 stem, starts[-1] = voice
+                if stem.startswith("qa_"):
+                    item = {**item, "_choiceTurn": stem}
+                    stem = "utt_id_" + stem.encode().hex()
                 owners[stem] = len(groups) - 1
             target = len(groups) - 1
             if item.get("type") == "mcpToolCall" and item.get("server") == "jarvis_glasses":
@@ -80,4 +91,6 @@ def history_segments(turns):
                         target -= 1
             groups[target].append(item)
         for index, items in enumerate(groups):
-            yield {**turn, "items": items, "hasVoiceReply": index < len(groups) - 1}
+            choice = items[0].get("_choiceTurn") if items else None
+            yield {**turn, "items": items, "hasVoiceReply": index < len(groups) - 1,
+                   **({"bridgeTurnId": choice} if choice else {})}

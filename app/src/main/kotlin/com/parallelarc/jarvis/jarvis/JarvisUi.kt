@@ -57,14 +57,15 @@ fun JarvisHomeCard(
             st.customWakePhrase.isNotBlank() -> "直接喊「${st.customWakePhrase}」或长按右镜腿说话"
             else -> "长按右镜腿直接说话（可在「我的」录入唤醒词）"
         }
+        val error = if (st.lastError.startsWith("CODEX_ERROR:")) "Jarvis 暂时无法回答，请在电脑上查看" else st.lastError
         val statusLine = when {
             !cfg.configured -> "尚未配置 Mac 主控（请前往「我的」配置）"
-            !st.connected -> "未连接 Mac jarvisd" + if (st.lastError.isNotBlank()) " · ${st.lastError}" else ""
+            !st.connected -> "未连接 Mac jarvisd" + if (error.isNotBlank()) " · $error" else ""
             !glassesReady -> "已连接 Mac，等待眼镜连接"
             st.phase == JarvisPhase.RECORDING -> "正在通过眼镜收音"
-            st.phase == JarvisPhase.THINKING -> "正在等待 Codex 回答"
+            st.phase == JarvisPhase.THINKING -> "正在等待 Jarvis 回答"
             st.phase == JarvisPhase.SPEAKING -> "正在通过眼镜播报"
-            st.lastError.isNotBlank() -> "提示：${st.lastError}"
+            error.isNotBlank() -> "提示：$error"
             else -> "已连接 ${st.masterThreadName} · $wakeHint"
         }
         Footnote(statusLine)
@@ -177,7 +178,7 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
                     title = "免掏手机语音唤醒与自动提交",
                     on = cfg.handsFreeWake,
                     onChange = { on -> bridge.updateConfig { it.copy(handsFreeWake = on) } },
-                    sub = "喊唤醒词或长按右镜腿，听到提示音后说话。停顿后自动发送，单次最长 2 分钟",
+                    sub = "喊唤醒词或长按右镜腿。上扬音表示正在听，下行音表示开始思考。停顿后自动发送，单次最长 2 分钟",
                 )
             }) else null,
             if (cfg.enabled) ({
@@ -193,7 +194,7 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
                     title = "连续多轮免唤醒追问",
                     on = cfg.continuousFollowUp,
                     onChange = { on -> bridge.updateConfig { it.copy(continuousFollowUp = on) } },
-                    sub = "播完后可直接追问，Codex 请求续听时会多等一会儿。无人接话时保留镜片回答",
+                    sub = "播完后可直接追问，Jarvis 提问后会多等一会儿。无人接话时保留镜片回答",
                 )
             }) else null,
             if (cfg.enabled && cfg.handsFreeWake && onOpenWakeWord != null) ({
@@ -209,7 +210,7 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onOpenWakeWord: (() -> Unit)? = 
                     title = "静音原生唤醒提示音",
                     on = cfg.disableNativeHeyMeta,
                     onChange = { on -> bridge.updateConfig { it.copy(disableNativeHeyMeta = on) } },
-                    sub = "保留自定义唤醒词，Jarvis 接管唤醒后会尝试收起原生浮层",
+                    sub = "只静音眼镜原生提示音，保留自定义唤醒词和 Jarvis 的收音提示音",
                 )
             }) else null,
             if (cfg.enabled) ({

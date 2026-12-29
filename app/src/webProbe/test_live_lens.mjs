@@ -67,12 +67,15 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
         const box = await page.locator('#picture').boundingBox();
         assert.equal(box.width, Math.min(page.viewportSize().width,page.viewportSize().height));
         assert.equal(box.height, box.width);
+      } else {
+        assert.equal(await page.locator('#title').textContent(),['ask','choice'].includes(frame.mode) ? 'Jarvis 提问' : 'Jarvis');
       }
       const outside = await page.evaluate(() => {
         const {clientWidth:innerWidth,clientHeight:innerHeight} = document.documentElement;
         const scale = Math.min(innerWidth,innerHeight)/600;
-        const selectors = ['#lens','.lens-id','#detail','.orb','#phase','#caption','#body','#foot','#pager','#track','#picture'];
+        const selectors = ['#lens','.lens-id','#detail','.orb','#phase','#caption','#body','#foot','#pager','#track','#picture','#picker','.selected'];
         return selectors.filter(selector => {
+          if (!document.querySelector(selector)) return false;
           const r = document.querySelector(selector).getBoundingClientRect();
           const half = (['#lens','.orb','#picture'].includes(selector) ? 300 : 264)*scale + .5;
           return r.width && (r.left < innerWidth/2-half || r.right > innerWidth/2+half ||
@@ -109,7 +112,7 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
     let revision = 0;
     for (const [width,height] of [[600,600],[480,600],[720,480]]) {
       await page.setViewportSize({width,height});
-      for (const [mode,text] of [['home',''],['start',''],['listen','00:05'],['think','Codex 正在重试 · 123 秒']]) {
+      for (const [mode,text] of [['home',''],['start',''],['listen','00:05'],['think','Jarvis 正在重试 · 123 秒']]) {
         await render({mode,text,revision:++revision,count:0,index:0});
         const stack = await page.evaluate(() => {
           const [head,orb,phase,caption] = ['.lens-head','.orb','#phase','#caption'].map(s => document.querySelector(s).getBoundingClientRect());
@@ -181,9 +184,105 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
       Date.now = () => start + 5000;
     });
     await page.waitForFunction(() => document.getElementById('caption').textContent.includes('5 秒'), null, {timeout:2000});
+    assert.equal(await page.locator('#caption').innerText(),'等待 Jarvis 回复 · 5 秒');
     await page.evaluate(() => dispatchEvent(new Event('focus')));
     assert.equal(await page.evaluate(() => clients.length),3);
-    assert.equal((await draw('恢复',104)).text,'恢复');
+    assert.equal((await draw('介绍 Codex',104)).text,'介绍 Codex');
+    const inputs = () => page.evaluate(() => clients.at(-1).sent.filter(s => /^(next|prev|interrupt):/.test(s)));
+    for (const [mode,revision,key] of [['start',105,'Escape'],['listen',106,'Backspace'],['think',107,'Escape'],
+      ['ask',108,'Escape'],['follow',109,'Escape'],['stream',110,'Escape']]) {
+      await render({mode,revision,text:'',index:0,count:0});
+      await page.keyboard.press(key);
+      assert.equal((await inputs()).at(-1),'interrupt:' + revision);
+    }
+    await draw('单页',111,{count:1});
+    await page.keyboard.press('Enter');
+    await draw('最后一页',112,{count:3,index:2});
+    await page.mouse.dblclick(300,300);
+    await draw('停在原页',113,{mode:'read',count:3,index:1});
+    await page.mouse.click(300,300);
+    assert.deepEqual(await inputs(),Array.from({length:8},(_,i) => 'interrupt:' + (105+i)));
+    await page.waitForTimeout(410);
+    await page.mouse.click(300,300);
+    assert.equal((await inputs()).at(-1),'next:113');
+    await render({mode:'home',revision:114,text:'',index:0,count:0});
+    await page.keyboard.press('Escape');
+    assert.equal((await inputs()).length,9);
+    // The actual Display Back gesture traverses browser history without a key event.
+    await page.waitForFunction(() => !history.state?.jarvisVoice);
+    for (const [mode,revision] of [['listen',115],['think',117],['speak',119]]) {
+      await render({mode,revision,text:'现在',index:0,count:1});
+      await render({mode,revision:revision+1,text:'更新',index:0,count:1});
+      assert.equal(await page.evaluate(() => history.state?.jarvisVoice),true);
+      await page.evaluate(() => history.back());
+      await page.waitForFunction(r => clients.at(-1).sent.includes('interrupt:' + r), revision+1,{timeout:1500});
+      assert.equal(await page.evaluate(() => history.state),null);
+    }
+    await draw('朗读',121,{count:1});
+    await draw('播完',122,{mode:'read',count:1});
+    await page.waitForFunction(() => !history.state?.jarvisVoice);
+    assert.equal((await inputs()).length,12);
+    await page.evaluate(() => {
+      clients.at(-1).frame({mode:'listen',text:'00:01',revision:123});
+      document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+    });
+    await page.waitForFunction(() => clients.at(-1).sent.includes('interrupt:123'),null,{timeout:1500});
+    assert.deepEqual(await page.evaluate(() => clients.at(-1).sent.filter(s => s.endsWith(':123') && !s.startsWith('ping:'))),
+      ['draw:123','interrupt:123']);
+    await page.evaluate(() => {
+      clients.at(-1).frame({mode:'listen',text:'00:02',revision:124});
+      document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+      dispatchEvent(new Event('pagehide'));
+      dispatchEvent(new Event('pageshow'));
+    });
+    await draw('新回答',125,{count:1});
+    assert.deepEqual(await inputs(),[]);
+    const prompt = {mode:'choice',text:'你想看哪份报告？',options:['今天','本周，按天汇总','上周'],index:0,count:3};
+    const choices = () => page.evaluate(() => clients.at(-1).sent.filter(s => /^(select|next|prev|interrupt):/.test(s)));
+    await page.waitForTimeout(410);
+    await render({...prompt,revision:126});
+    assert.equal(await page.locator('#question').innerText(),prompt.text);
+    assert.equal(await page.locator('.selected').textContent(),'1今天');
+    await page.mouse.move(410,250);
+    await page.mouse.down();
+    await page.mouse.move(180,250);
+    await page.mouse.up();
+    await page.keyboard.press('Enter'); // old highlight in flight
+    assert.deepEqual(await choices(),['next:126']);
+    await render({...prompt,revision:127,index:1});
+    assert.equal(await page.locator('.selected').textContent(),'2本周，按天汇总');
+    await page.mouse.dblclick(280,260);
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await choices(),['next:126','select:127']);
+    await page.waitForTimeout(250);
+    await render({...prompt,revision:128,index:2});
+    await page.keyboard.press('ArrowLeft');
+    await render({...prompt,revision:129,index:1});
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Enter');
+    assert.deepEqual((await choices()).slice(2),['prev:128','interrupt:129']);
+    const long = '包括工作日和周末的所有记录，按周汇总。'.repeat(3);
+    for (const [i,[width,height]] of [[600,600],[480,600],[720,480]].entries()) {
+      await page.setViewportSize({width,height});
+      await render({...prompt,revision:130+i,options:[...prompt.options,long,'其他'],count:5,index:3});
+      assert.equal(await page.locator('.selected').textContent(),'4'+long);
+      assert.equal(await page.locator('#detail').innerText(),'4 / 5');
+      assert.ok(await page.evaluate(() => {
+        const box = document.querySelector('#picker'), foot = document.querySelector('#foot').getBoundingClientRect();
+        return box.scrollHeight <= box.clientHeight && box.getBoundingClientRect().bottom <= foot.top;
+      }));
+    }
+    await page.waitForTimeout(410); // let the previous Back gesture's double-tap guard expire
+    await render({...prompt,revision:133,options:['长'.repeat(800)],count:1});
+    await page.keyboard.press('Enter');
+    assert.equal((await choices()).at(-1),'interrupt:129');
+    await render({mode:'listen',revision:134,text:'00:01',count:0,index:0});
+    assert.equal(await page.locator('#picker').isVisible(),false);
+    await render({...prompt,revision:135,gestureOnly:true});
+    assert.equal(await page.locator('#action').innerText(),'左右滑动切换 · 单击确认');
+    assert.equal(await page.locator('#wave').isVisible(),false);
+    await page.keyboard.press('Enter');
+    assert.equal((await choices()).at(-1),'select:135');
     assert.deepEqual(errors,[]);
   } finally {
     await browser.close();

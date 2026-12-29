@@ -134,7 +134,7 @@ internal class LensServer(
                                             seen = "${f.mode}$pageNo-$revision"
                                         }
                                     }
-                                    "next", "prev" -> if (lens.step(owner, revision, op)) steps.incrementAndGet()
+                                    "next", "prev", "interrupt", "select" -> if (lens.step(owner, revision, op)) steps.incrementAndGet()
                                     else -> break
                                 }
                             }
@@ -244,4 +244,6 @@ internal class LensServer(
 }
 
 private fun LensFrame.json() = JSONObject().put("revision", revision).put("mode", mode).put("text", text)
+    .apply { if (mode == "choice") put("options", org.json.JSONArray(options)) }
+    .apply { if (localSelection != null) put("gestureOnly", true) }
     .put("index", index).put("count", count).put("picture", picture).toString()

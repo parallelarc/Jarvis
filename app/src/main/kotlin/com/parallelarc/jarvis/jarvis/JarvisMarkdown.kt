@@ -287,7 +287,7 @@ internal fun humanizeToolName(raw: String): String {
         "phone_send_sms" -> "发送手机短信"
         "phone_directions" -> "发起路线导航"
         "phone_find_ring" -> "响铃查找手机"
-        "codex_list_sessions" -> "查看电脑 Codex 会话"
+        "codex_list_sessions" -> "查看电脑上的 Jarvis 会话"
         "codex_inspect_session" -> "读取电脑会话进展"
         "codex_send_to_session" -> "派发电脑会话任务"
         "codex_create_session" -> "新建电脑项目会话"

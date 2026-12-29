@@ -7,6 +7,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GlassesInteractionTest {
+    @Test fun numberedProseIsNotAQuestionAndOptionsNeverGetRenumbered() {
+        val message = org.json.JSONObject().put("answer", "1. 甲\n2. 乙").put("listenAfter", true)
+        assertEquals(null, lensQuestion(message))
+        message.put("questionTitle", "方案").put("options", org.json.JSONArray(listOf("甲", "乙")))
+        assertEquals(null, lensQuestion(message))
+        message.put("replyTurnId", "qa_" + "1".repeat(32))
+        assertEquals(LensQuestion("方案", listOf("甲", "乙")), lensQuestion(message))
+        message.put("options", org.json.JSONArray(listOf("甲", "", "乙")))
+        assertEquals(null, lensQuestion(message))
+    }
+
     @Test fun onlyAnUnownedDeckAcceptsSnapshotPagination() {
         assertTrue(acceptRemoteHud(true, false, 0))
         assertFalse(acceptRemoteHud(true, false, 1))

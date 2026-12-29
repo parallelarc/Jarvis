@@ -200,12 +200,13 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 1. `POST /internal/glasses/ask` 要求 `voiceTurn` 与当前语音匹配，同一时间只等待一个问题。普通 `glasses_listen_again` 只延长续听，不等待回话结果。
 2. `turn.summary` 给出 `replyTurnId`（`qa_` 加 32 个小写十六进制字符）。只有匹配的 `tts.done` 报告完整播放，才接收携带该标识的 `mic.local_start` 和 `mic.audio`。沿用手机本地追问机制，问题播报期间不额外开麦。
-3. [询问适配](../../server/jarvis/voice_questions.py)通过 [Codex App Server](https://developers.openai.com/codex/app-server/) 的 `turn/steer` 指定原主对话和 `expectedTurnId`，附上问题、标识和完整 `localAudio`。同一 Codex 轮次可包含多段眼镜原声，手机历史按录音分开显示。核对实际模型输入是否包含音频，模型不支持音频时仅有路径和历史记录不能证明模型听到内容。
-4. `audioSubmitted` 表示原轮次已接收输入。沉默、播放失败、设备断开、手动停止或请求被撤销时不代答。失效的回话可以留档，但不作为下一条命令重试。修改文件或向外发送内容时，另核对 Codex 授权及实际执行结果。
+3. 有选项时 `turn.summary` 另带 `questionTitle` 和按原顺序排列的 `options`。手机在问题播完、续听开麦后提供[全屏选择](05-display-hud-and-virtual-band.md#手动阅读)。单击确认后丢弃空白录音，仅向当前连接发送一次 `question.select`，带回复的 `turnId` 和从零开始的 `index`。Mac 仅在本题正在收音时按原始选项表取值。选择与原声共用同一回复位置，先到的有效回复生效，不补交选择。
+4. [询问适配](../../server/jarvis/voice_questions.py)通过 [Codex App Server](https://developers.openai.com/codex/app-server/) 的 `turn/steer` 指定原主对话和 `expectedTurnId`，附上问题和标识。口答携带完整 `localAudio`，单击携带选项编号和原文。手机历史分开呈现，单击回复没有录音。同一 Codex 轮次可包含多段眼镜原声，手机历史按录音分开显示。核对实际模型输入是否包含音频，模型不支持音频时仅有路径和历史记录不能证明模型听到内容。
+5. `audioSubmitted` 表示已提交原声，`choiceSubmitted` 与从一开始的 `optionNumber` 表示已提交明确选择。两者都不授予权限。沉默、播放失败、设备断开、手动停止或请求被撤销时不代答。失效的回话可以留档，但不作为下一条命令重试。修改文件或向外发送内容时，另核对 Codex 授权及实际执行结果。
 
 | 现有入口 | 代码行为与局限 |
 | --- | --- |
-| `item/tool/requestUserInput` | 只处理当前语音轮次中单个、非保密的阻塞问题。`question_text` 保留选项顺序、编号、标签和说明。原声送达后，文字答案映射留空，不代选选项。其他问题返回错误。 |
+| `item/tool/requestUserInput` | 只处理当前语音轮次中单个、非保密的阻塞问题。`native_prompt` 保留选项顺序、编号、标签和说明。原声或选项通过同一轮次传入，原生文字答案映射留空。其他问题返回错误。 |
 | `mcpServer/elicitation/request`、命令或文件审批、权限请求 | 仍返回拒绝或空权限。语音询问不能替代结构化授权。 |
 
 按[场景 09、10](../SPEC.md#操作与确认)用模拟操作检查只读、按需拍摄、方案选择与需确认的修改。先让两项方案的区别只出现在说明中，核对镜片是否展示完整选项、顺序与原问题，再答「第二个」或自由补充。分别验证同意、改口、拒绝、无答复、迟到和结果未知。核对原问题、原声、Codex 授权及最终回执。不得由 Jarvis 把「确认」匹配成批准，或自行增设手机审批流程。

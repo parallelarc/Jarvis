@@ -97,6 +97,36 @@ class LensServerTest {
                     send("ping:0:$revision")
                     assertEquals("pong", nextFrame())
                 }
+                val interrupts = java.util.concurrent.atomic.AtomicInteger()
+                lens.onInterrupt = { interrupts.incrementAndGet(); true }
+                lens.present(LensFrame("listen", turn = "active"))
+                assertTrue(nextFrame().contains("listen"))
+                val listening = lens.frames.value.revision
+                send("interrupt:$revision")
+                send("interrupt:$listening")
+                send("draw:$listening")
+                repeat(2) { send("interrupt:$listening") }
+                send("ping")
+                assertEquals("pong", nextFrame())
+                assertEquals(1, interrupts.get())
+                val selected = java.util.concurrent.atomic.AtomicInteger()
+                lens.onChoice = { selected.addAndGet(it.index + 1); true }
+                lens.present(LensFrame("choice", "哪天？", count = 2, turn = "private-turn", options = listOf("今天", "明天")))
+                val first = org.json.JSONObject(nextFrame())
+                assertEquals("今天", first.getJSONArray("options").getString(0))
+                assertFalse(first.toString().contains("private-turn"))
+                val firstRevision = first.getLong("revision")
+                send("draw:$firstRevision")
+                send("next:$firstRevision")
+                val second = org.json.JSONObject(nextFrame())
+                assertEquals(1, second.getInt("index"))
+                val secondRevision = second.getLong("revision")
+                send("draw:$secondRevision")
+                send("select:$firstRevision")
+                repeat(2) { send("select:$secondRevision") }
+                send("ping")
+                assertEquals("pong", nextFrame())
+                assertEquals(2, selected.get())
                 // The inbound command limit must not truncate an outbound image.
                 val picture = "a".repeat(100_000)
                 val ack = lens.picture(picture)!!

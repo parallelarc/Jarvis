@@ -211,7 +211,7 @@ function content(p) {
 }
 function renderAnswer() {
   const p=activePage(), count=current.pages.length, album=hasImage();
-  const title=indexMode?'对话回看':p.label||(p.choices?'等待确认':album?'封面方案':p.code?'代码审查':p.table||p.chart?'本周趋势':'Codex');
+  const title=indexMode?'对话回看':p.label||(p.choices?'等待确认':album?'封面方案':p.code?'代码审查':p.table||p.chart?'本周趋势':'Jarvis');
   const info=count>1?(page+1)+' / '+count:(p.choices?'模拟操作':current.at);
   const top=header(title,info,indexMode?'history':album?'image':p.choices?'checkBox':'voice');
   const body='<div class="copy"><h2>'+(p.positive?icon('check',36):'')+p.heading+'</h2>'+content(p)+'</div>';

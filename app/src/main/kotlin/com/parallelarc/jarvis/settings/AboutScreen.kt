@@ -32,7 +32,7 @@ fun AboutScreen(model: SettingsViewModel = hiltViewModel()) {
                         "Jarvis",
                         "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
                         onClick = null,
-                        sub = if (BuildConfig.DEBUG) stringResource(R.string.about_debug) else "Meta Ray-Ban Display · Mac Codex 全能语音主控",
+                        sub = if (BuildConfig.DEBUG) stringResource(R.string.about_debug) else "Meta Ray-Ban Display · Jarvis 语音助手",
                     )
                 },
                 newer?.let { release ->

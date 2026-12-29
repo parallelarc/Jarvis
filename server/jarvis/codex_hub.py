@@ -25,7 +25,7 @@ _SYSTEM_BRACKET_TAIL_RE = re.compile(rf"(?:(?:^|\n+)\s*\[{_SYSTEM_NOTE_PREFIX}[\
 _VISUAL_BRACKET_NOTE_RE = re.compile(rf"(?:^|\n)\s*\[{_VISUAL_NOTE_PREFIX}[\s\S]*?\]")
 
 # Appended to a phone-owned voice turn: the utterance itself travels as a local audio attachment, not as text.
-RETRY_ACTIVITY = "Codex 正在重试"
+RETRY_ACTIVITY = "Jarvis 正在重试"
 VOICE_DIRECT_NOTE = (
     "[系统语音直通：你正通过眼镜与佩戴者交谈。请听完整原声，允许停顿、改口和打断。"
     "音频分段不表示话已说完，结合前文判断是否继续听、回答或保持沉默。需要更多语音可调用 glasses_listen_again。"
@@ -238,7 +238,7 @@ class CodexDaemonConnection:
             # A clean socket EOF also ends pending calls and otherwise silent turn streams.
             for fut in self._pending.values():
                 if not fut.done():
-                    fut.set_exception(ConnectionError("Codex 连接已断开，结果未知"))
+                    fut.set_exception(ConnectionError("Jarvis 连接已断开，结果未知"))
             for listener in list(self._listeners):
                 listener({"method": "jarvis/connectionClosed"})
 
@@ -340,7 +340,7 @@ class CodexHub:
             res = await self.conn.call("thread/read", {"threadId": self.master_thread_id, "includeTurns": False})
             thread = res.get("thread") or res
             if not thread or thread.get("archived"):
-                raise RuntimeError("主对话不可用，请检查 Codex 中的会话状态")
+                raise RuntimeError("Jarvis 主对话不可用，请在电脑上检查会话状态")
             name = thread.get("name") or MASTER_TITLE
             cwd = thread.get("cwd") or self.master_cwd
             if (name, cwd) != (self.master_name, self.master_cwd):
@@ -449,7 +449,7 @@ class CodexHub:
                     # A computer task can stay quiet for minutes. The socket reader signals EOF.
                     msg = await events.get() if local_audio_path else await asyncio.wait_for(events.get(), timeout=300.0)
                     if isinstance(msg, dict) and msg.get("method") == "jarvis/connectionClosed":
-                        raise ConnectionError("Codex 连接已断开，结果未知")
+                        raise ConnectionError("Jarvis 连接已断开，结果未知")
                     if isinstance(msg, VoiceUpdate):
                         if msg.result.cancelled():
                             continue
@@ -671,6 +671,7 @@ class CodexHub:
                     "hasVisualContext": bool(images or videos) or has_visual_note,
                     "hasAudio": has_audio,
                     "audioName": audio_name,
+                    **({"bridgeTurnId": tr["bridgeTurnId"]} if tr.get("bridgeTurnId") else {}),
                     **({"hasVoiceReply": True} if tr.get("hasVoiceReply") else {}),
                 }
             )

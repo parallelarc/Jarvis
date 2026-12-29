@@ -6,7 +6,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** Latest presentation only. A browser has no voice, approval, camera or conversation commands. */
+internal data class LensQuestion(val title: String, val options: List<String>) {
+    fun frame(turn: String) = LensFrame("choice", title, count = options.size, turn = turn, options = options)
+}
+
+/** The browser sends only a painted revision. The phone keeps ownership of the corresponding turn. */
 internal data class LensFrame(
     val mode: String = "home",
     val text: String = "",
@@ -15,8 +19,18 @@ internal data class LensFrame(
     val turn: String = "",
     val revision: Long = 0,
     val picture: String? = null,
+    // A follow-up can show the previous answer while a different turn owns the microphone.
+    val followUpTurn: String = "",
+    val options: List<String> = emptyList(),
+    // A local gesture exercise has no microphone or conversation turn. Never forward its input.
+    val localSelection: CompletableDeferred<Int?>? = null,
 ) {
     val pageable get() = count > 1 && mode in setOf("read", "speak", "follow", "stream")
+    val voiceTurn get() = when (mode) {
+        "follow" -> followUpTurn
+        "start", "listen", "ask", "choice", "think", "stream", "speak" -> turn
+        else -> ""
+    }
 }
 
 @Singleton
@@ -24,11 +38,13 @@ class LiveLens @Inject constructor() {
     internal var now: () -> Long = { System.nanoTime() / 1_000_000L }
     internal var onPaint: (LensFrame) -> Unit = {}
     internal var onPage: (LensFrame, String) -> Boolean = { _, _ -> false }
+    internal var onInterrupt: (LensFrame) -> Boolean = { false }
+    internal var onChoice: (LensFrame) -> Boolean = { false }
     private val current = MutableStateFlow(LensFrame())
     internal val frames = current.asStateFlow()
     private var client: Any? = null
     private var leaseUntil = 0L
-    private var drawn = -1L
+    private var drawn: LensFrame? = null
     private var lastPaint = -1L
     private var lastInput: Long? = null
     private var imageAck: CompletableDeferred<Boolean>? = null
@@ -53,13 +69,14 @@ class LiveLens @Inject constructor() {
     @Synchronized internal fun attach(owner: Any) {
         if (!enabled) return
         client = owner
-        drawn = -1L
+        drawn = null
         leaseUntil = now() + LEASE_MS
     }
 
     @Synchronized internal fun detach(owner: Any, hidden: Boolean = false) {
         if (client !== owner) return
         client = null
+        drawn = null
         if (hidden) leaseUntil = 0L
     }
 
@@ -81,7 +98,7 @@ class LiveLens @Inject constructor() {
 
     @Synchronized internal fun acknowledge(owner: Any, revision: Long): Boolean {
         if (!heartbeat(owner) || revision != current.value.revision) return false
-        drawn = revision
+        drawn = current.value
         lastPaint = revision
         onPaint(current.value)
         imageAck?.complete(true)
@@ -89,15 +106,39 @@ class LiveLens @Inject constructor() {
     }
 
     @Synchronized internal fun step(owner: Any, revision: Long, action: String): Boolean {
+        val painted = drawn ?: return false
         val f = current.value
-        if (client !== owner || !active() || drawn != revision || f.revision != revision || !f.pageable) return false
-        if (action !in setOf("next", "prev")) return false
-        if (action == "next" && f.index >= f.count - 1 || action == "prev" && f.index == 0) return false
+        if (client !== owner || !active() || painted.revision != revision) return false
         val time = now()
-        if (lastInput?.let { time - it < 200L } == true) return false
-        if (!onPage(f, action)) return false
+        if (action == "interrupt") {
+            if (f.localSelection != null) {
+                return f.revision == revision && f.localSelection.complete(null)
+            }
+            // A tick or text delta may already be in flight. Only the same turn and phase can still be stopped.
+            if (f.voiceTurn.isBlank() || painted.voiceTurn != f.voiceTurn || painted.mode != f.mode) return false
+            if (!onInterrupt(f)) return false
+        } else if (f.mode == "choice") {
+            if (f.revision != revision || f.index !in f.options.indices || f.count != f.options.size) return false
+            if (f.localSelection?.isCompleted == true) return false
+            if (action == "select") {
+                if (!(f.localSelection?.complete(f.index) ?: onChoice(f))) return false
+            } else {
+                val offset = when (action) {
+                    "next" -> 1
+                    "prev" -> -1
+                    else -> return false
+                }
+                if (f.index + offset !in f.options.indices) return false
+                present(f.copy(index = f.index + offset, revision = 0))
+            }
+        } else {
+            if (f.revision != revision || !f.pageable || action !in setOf("next", "prev")) return false
+            if (action == "next" && f.index >= f.count - 1 || action == "prev" && f.index == 0) return false
+            if (lastInput?.let { time - it < 200L } == true) return false
+            if (!onPage(f, action)) return false
+        }
         lastInput = time
-        drawn = -1L
+        drawn = null
         return true
     }
 
@@ -133,6 +174,7 @@ class LiveLens @Inject constructor() {
     }
 
     @Synchronized internal fun clear() {
+        drawn = null
         base = LensFrame()
         imageAck?.complete(false)
         imageAck = null

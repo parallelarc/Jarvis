@@ -1,5 +1,7 @@
 package com.parallelarc.jarvis.jarvis
 
+import org.json.JSONObject
+
 /** A lost link or an explicit off-head report ends the current presentation. */
 internal fun glassesAvailable(ready: Boolean, mount: String?, hinge: String?): Boolean =
     ready && mount != "DOFF" && hinge != "CLOSED"
@@ -28,6 +30,16 @@ internal class GlassesPresentation {
 
 internal fun acceptRemoteHud(available: Boolean, manual: Boolean, localPages: Int): Boolean =
     available && !manual && localPages == 0
+
+/** A button event can stop only the interaction that produced the visible frame. */
+internal fun LensFrame.matchesVoice(turnId: String, phase: JarvisPhase): Boolean =
+    turnId.isNotBlank() && voiceTurn == turnId && when (mode) {
+        "start" -> phase == JarvisPhase.STARTING || phase == JarvisPhase.RECORDING
+        "listen", "ask", "follow", "choice" -> phase == JarvisPhase.RECORDING
+        "think", "stream" -> phase == JarvisPhase.THINKING || phase == JarvisPhase.SPEAKING
+        "speak" -> phase == JarvisPhase.SPEAKING
+        else -> false
+    }
 
 /** The bridge counts Unicode code points. Kotlin's String offsets count UTF-16 units, including skipped Markdown. */
 internal class SpeechOffsets {
@@ -64,8 +76,19 @@ internal class ThinkingHud {
     }
 }
 
-/** A structured question names exactly one recording. Never reuse it for a later wake. */
-internal data class VoiceFollowUp(val afterTurn: String, val replyTurnId: String) {
+/** Keep the original numbering. Even one malformed option invalidates the whole picker. */
+internal fun lensQuestion(summary: JSONObject): LensQuestion? {
+    if (!summary.optBoolean("listenAfter") || summary.optString("replyTurnId").isBlank()) return null
+    val title = summary.opt("questionTitle") as? String ?: return null
+    val choices = summary.optJSONArray("options") ?: return null
+    if (title.isBlank() || choices.length() == 0) return null
+    return LensQuestion(title, List(choices.length()) { index ->
+        (choices.opt(index) as? String)?.takeIf { it.isNotBlank() } ?: return null
+    })
+}
+
+/** A structured question names exactly one reply. Never reuse it for a later wake. */
+internal data class VoiceFollowUp(val afterTurn: String, val replyTurnId: String, val question: LensQuestion? = null) {
     fun recordingId(newId: () -> String): String? = when {
         replyTurnId.isEmpty() -> newId()
         replyTurnId != afterTurn && QUESTION_REPLY.matches(replyTurnId) -> replyTurnId

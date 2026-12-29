@@ -154,7 +154,7 @@ fun JarvisChatScreen(
                 Text(when {
                     loading -> "正在读取记录…"
                     search.isNotBlank() -> "没有匹配的对话"
-                    else -> "通过眼镜与 Codex 对话后，可在这里查看记录"
+                    else -> "通过眼镜与 Jarvis 对话后，可在这里查看记录"
                 }, color = colors.textSecondary, style = Jarvis.type.body)
             }
         } else {

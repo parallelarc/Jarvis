@@ -32,6 +32,14 @@ h2,p {margin:0}
 #lens .timeline {bottom:var(--gutter)}
 #lens .lines {width:100%;min-width:0;margin:0;white-space:pre;overflow-wrap:anywhere;font-size:34px;line-height:1.55;letter-spacing:.25px;tab-size:2}
 #lens .lines.single {text-align:center}
+#picker {position:absolute;inset:92px var(--gutter) 108px;display:flex;flex-direction:column;justify-content:center;gap:18px;overflow-wrap:anywhere;white-space:pre-wrap}
+#picker h2 {font-size:1.13em;line-height:1.32;font-weight:590}
+#picker .choices {margin:0;gap:12px;grid-template-columns:minmax(0,1fr)}
+#picker .choice {font-size:inherit;line-height:1.3;white-space:pre-wrap;min-height:64px;height:auto;padding:10px 16px;gap:16px}
+#picker .ordinal {min-width:1.2em;font-size:.9em;font-variant-numeric:tabular-nums;text-align:center}
+#picker .choice.selected {font-weight:600;box-shadow:inset 5px 0 var(--cyan)}
+#picker .choice:not(.selected) {color:#d1deed;background:#0b1119}
+#picker > * {flex:none}
 #lens .photo {display:block;width:100%;height:100%;object-fit:contain;background:#000}
 #signal {position:absolute;inset:var(--gutter) 0 auto;z-index:3;text-align:center;color:#ffc179;background:#020509;font-size:26px;line-height:38px}
 [hidden] {display:none!important}
@@ -53,6 +61,7 @@ h2,p {margin:0}
       <div class="invite"><h2 id="phase">正在连接</h2><p id="caption"></p></div>
     </section>
     <section id="answer" class="copy" hidden><p class="lines" id="body"></p></section>
+    <section id="picker" hidden><h2 id="question"></h2><div id="options" class="choices" role="listbox" aria-labelledby="question"></div></section>
     <div id="foot" class="lens-foot" hidden>
       <div class="status-line" id="status">
         <span class="echo" id="wave"><i></i><i></i><i></i><i></i></span><span id="action"></span>
