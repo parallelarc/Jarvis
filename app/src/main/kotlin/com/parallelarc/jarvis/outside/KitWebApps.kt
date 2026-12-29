@@ -97,12 +97,12 @@ class KitWebApps @Inject constructor(
         val origin = message.optString("origin")
         val sessionId = message.optString("session")
         if (!bluetooth.allowed.value.contains(origin)) {
-            log.add("VDK: a web app from $origin is not allowed in Settings > Apps")
+            log.add("Web apps: access denied in Settings > Apps")
             return
         }
         if (message.optBoolean("open")) return open(connection, channel, requestId, origin, sessionId)
         val rpc = message.optJSONObject("rpc") ?: return
-        val session = sessions[sessionId]?.takeIf { it.origin == origin } ?: return log.add("VDK: a message for a closed web app session")
+        val session = sessions[sessionId]?.takeIf { it.origin == origin } ?: return log.add("Web apps: a message for a closed web app session")
         session.rpc.receive(rpc.toString())
     }
 
@@ -113,12 +113,12 @@ class KitWebApps @Inject constructor(
     }
 
     private fun open(connection: DataXConnection, channel: Int, requestId: String, origin: String, id: String) {
-        val dispatcher = dispatcher ?: return log.add("VDK: not started")
+        val dispatcher = dispatcher ?: return log.add("Web apps: not started")
         sessions.remove(id)?.end()
         val session = Session(origin, connection, DataXConnection.mirror(channel), requestId, dispatcher)
         sessions[id] = session
         sessionOfChannel[channel] = id
-        log.add("VDK: the web app $origin connected through the glasses")
+        log.add("Web apps: connected through the glasses")
     }
 
     // One page's session: what Jarvis says goes out in order, as advertisements on the session's scan.

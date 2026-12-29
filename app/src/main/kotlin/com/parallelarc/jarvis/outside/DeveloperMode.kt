@@ -10,6 +10,7 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.SystemClock
 import android.provider.MediaStore
+import com.parallelarc.jarvis.BuildConfig
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.connection.GlassesService
 import com.parallelarc.jarvis.core.assistant.AssistantConfigStore
@@ -52,11 +53,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 /** Meta's Robusta demo switch: with it on, the glasses take a photo for the phone. */
 const val ROBUSTA = "wearables_robusta.demo_enabled"
 
+/** Phone-side tooling only. The Display's developer_mode and its registered web apps are independent. */
+internal fun phoneDeveloperModeEnabled(requested: Boolean, debugBuild: Boolean): Boolean = requested && debugBuild
+
 /**
  * Developer mode: other apps work the glasses' camera and import through [DeveloperIntents] and hear of each capture,
  * and the VDK's adb socket opens. The glasses take a photo for the phone only with Meta's Robusta demo switch on, so
- * the mode turns it on and, when it ends, off. Voice photos and VDK apps holding the camera scope need the same
- * switch, so it stays on while any of them wants it.
+ * Jarvis, voice photos and authorized camera clients can each keep that switch on independently.
  */
 @Singleton
 class DeveloperMode @Inject constructor(
@@ -73,7 +76,7 @@ class DeveloperMode @Inject constructor(
     private val jarvis: JarvisBridge,
 ) {
     private val prefs = context.getSharedPreferences("developer", Context.MODE_PRIVATE)
-    private val _on = MutableStateFlow(prefs.getBoolean(ON, false))
+    private val _on = MutableStateFlow(false)
     val on: StateFlow<Boolean> = _on.asStateFlow()
 
     /** What an app shows to get Live frames, and to send actions while [tokenRequired]. */
@@ -92,13 +95,16 @@ class DeveloperMode @Inject constructor(
     @Volatile private var stopShown = false
 
     init {
-        open(_on.value)
+        // Upgrades can inherit enabled components from an older APK. Reconcile them even when off.
+        set(prefs.getBoolean(ON, false))
     }
 
     fun set(on: Boolean) {
-        prefs.edit().putBoolean(ON, on).apply()
-        _on.value = on
-        open(on)
+        // Backup restore must follow the same rule as startup.
+        val enabled = phoneDeveloperModeEnabled(on, BuildConfig.DEBUG)
+        if (prefs.getBoolean(ON, false) != enabled) prefs.edit().putBoolean(ON, enabled).apply()
+        _on.value = enabled
+        open(enabled)
     }
 
     fun requireToken(required: Boolean) {

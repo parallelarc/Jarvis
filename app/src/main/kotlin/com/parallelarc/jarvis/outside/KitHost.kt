@@ -61,7 +61,7 @@ class KitHost @Inject constructor(
         override fun setGranted(packageName: String, scopes: Set<Scope>): Boolean = grants.set(packageName, scopes)
 
         override fun greeted(caller: Caller, hello: Hello) {
-            log.add("VDK: ${caller.packageName} connected with VDK ${hello.kit}, protocol ${hello.protocol}")
+            log.add("Apps: connected with kit ${hello.kit}, protocol ${hello.protocol}")
         }
 
         override fun left(caller: Caller) {
@@ -105,7 +105,7 @@ class KitHost @Inject constructor(
         try {
             shell.start()
         } catch (e: IOException) {
-            log.add("VDK: the adb socket is taken by another process: ${e.message}")
+            log.add("Apps: the adb socket is taken by another process: ${e.message}")
         }
     }
 }
