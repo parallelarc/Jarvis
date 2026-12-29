@@ -12,7 +12,7 @@
 
 `GET /api/v1/health` 可以匿名访问。其他对外接口和 `/ws/bridge` 优先使用 `Authorization: Bearer <token>`。查询参数仅为兼容保留，不要把令牌拼到网址或日志里。无 `Origin` 的原生请求还可以通过对端地址校验。服务从运行中的 Tailscale 获取地址清单，短时缓存成功结果。仅凭网段或本机存在隧道接口不能放行。无法核实时需要有效令牌。内部工具接口同时检查本机来源和令牌。
 
-[场景 14](../SPEC.md#设备与连接)中的多个连接地址指向同一台电脑、同一个主对话。更换电脑时执行[迁移前检查和恢复](../../server/jarvis/README.md#迁移到另一台-mac)，保留原绑定。
+[场景 14](../SPEC.md#设备与连接)中的多个连接地址指向同一台电脑、同一个主对话。同一[登记中心](../../server/jarvis/README.md#主机登记与手动上线)只允许一台手动启动的桥接上线。换机时执行[迁移前检查和恢复](../../server/jarvis/README.md#迁移到另一台-mac)，保留原绑定。
 
 | 路径 | 默认地址或范围 |
 | --- | --- |
@@ -32,7 +32,7 @@
 | 方法与路径 | 用途与行为说明 |
 | --- | --- |
 | `GET /api/v1/health` | 存活探测，返回 `{"ok": true, "service": "jarvisd", "version": "<git-derived>", "phase": ...}` |
-| `GET /api/v1/status` | 全局快照包含当前阶段（`idle\|starting\|recording\|thinking\|speaking`）、转写或占位文字、多页 HUD 页码状态（`hud.pageIndex / pageCount`）、音色配置、手机与眼镜硬件遥测（含端侧能力 `device.ttsEngine / audioInput`）及绑定的 Codex 主控会话 |
+| `GET /api/v1/status` | 全局快照包含当前阶段（`idle\|starting\|recording\|thinking\|speaking`）、转写或占位文字、多页 HUD 页码状态（`hud.pageIndex / pageCount`）、音色配置、手机与眼镜硬件遥测（含端侧能力 `device.ttsEngine / audioInput`）及绑定的 Codex 主控会话。`pendingWork` 标记仍有上传、补交、工具请求或后台工作，单看 `idle` 不足以判断可以交接。 |
 | `POST /api/v1/talk/toggle` | 空闲时请求收音，准备或收音中请求停止并提交，思考或播报中请求打断并重开。支持 `source`，默认 `glasses`。另有[手表原型](../../prototypes/watchOS/JarvisWatchApp.swift)使用此接口 |
 | `POST /api/v1/talk/start\|stop\|cancel\|interrupt` | 语音会话控制接口。对上报 `audioInput = "codex_direct"` 的手机，`start` 把 `handsFree / autoEndpoint / noSpeechTimeoutSec` 交给手机端断句，`stop` / `cancel` 只下发 `mic.stop` / `mic.cancel`，由手机完成编码上传或丢弃 |
 | `POST /api/v1/chat/audio` | 补交一段眼镜语音，字段与 `mic.audio` 相同（不含 `type`）。重复文件返回 `duplicate: true`。无效标识、不支持的音频、超限或同标识内容冲突时返回错误。 |
@@ -141,9 +141,11 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ### 3.4 重传与留存
 
+**主机交接**　收到新机的上线申请后，旧机检查桥接待办及 Codex 主对话。空闲时停止收件并关闭监听，断开现有 WebSocket。失去上线资格后拒绝 HTTP 和本机工具调用，在 `turn/start` 与 `turn/steer` 前再次核对登记。换机后仍需更新手机地址和凭据。
+
 **断线补交**　[手机待发队列](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceOutbox.kt)在发送前保存已编码的文件请求。WebSocket 不可用时尝试 HTTP，重连后按原标识重发。HTTP 补交时若眼镜桥接与手机合成能力未就绪，关闭本轮播报与投屏。Mac 确认接收后删除对应待发项。已摘下、停止或被新一轮取代的输入按 `deferred` 补交。
 
-**重传边界**　`turnId` 允许 1 至 40 个字母、数字、下划线或连字符。省略时生成新标识，不能据此去重。[VoiceArchive](../../server/jarvis/voice_archive.py)按标识保存原件，同标识同内容的重传直接确认，内容或格式不符返回 `TURN_ID_CONFLICT`。去重依赖原文件，服务重启后仍可用。接收回执只证明文件已保存。写入后若服务在提交 Codex 前退出，仍可能缺少回答。不可据此自动重试有副作用的操作。
+**重传边界**　`turnId` 允许 1 至 40 个字母、数字、下划线或连字符。省略时生成新标识，不能据此去重。[VoiceArchive](../../server/jarvis/voice_archive.py)按标识保存原件，同标识同内容的重传直接确认，内容或格式不符返回 `TURN_ID_CONFLICT`。同机去重依赖原文件。跨机还要在[登记中心](../../server/jarvis/hosts.py)按标识与内容摘要核对，已登记的同一笔输入不会再次提交。登记中心不可达时，上传接口返回 503 或断开 WebSocket，手机保留待发项。接收回执只证明文件已保存。写入后若服务在提交 Codex 前退出，仍可能缺少回答。不可据此自动重试有副作用的操作。
 
 **录音与派生文本**　应用支持目录下的 `audio_cache` 保存原声，默认在 `~/Library/Application Support/Jarvis` 下。原件按轮次命名，不按数量淘汰。同名 `.context.txt`、`.transcript.txt` 和 `.answer.txt` 分别保存有效的设备上下文、成功的转写与回答。历史按 `localAudio` 文件关联，转写失败不影响原声提交或回听。手机的历史快照和按需下载的录音仅供本地查阅。
 

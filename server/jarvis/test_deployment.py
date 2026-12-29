@@ -272,13 +272,15 @@ class DeploymentTests(unittest.TestCase):
         actual["tools"]["glasses_status"]["approval_mode"] = "prompt"
         self.assertFalse(register_mcp.registration_matches(actual, expected))
 
-    def test_launch_agent_is_persistent_throttled_and_does_not_capture_credentials(self):
+    def test_session_job_is_manual_and_does_not_capture_credentials(self):
         with patch.dict(os.environ, {"JARVIS_TOKEN": "not-for-the-plist", "JARVIS_SECRETS_DIR": "/sample"}):
             plist = plistlib.dumps(manage.agent_config())
         cfg = plistlib.loads(plist)
         self.assertEqual(cfg["ProgramArguments"], [sys.executable, "-u", str(manage.HERE / "manage.py"), "_serve"])
-        self.assertTrue(cfg["KeepAlive"] and cfg["RunAtLoad"])
-        self.assertGreaterEqual(cfg["ThrottleInterval"], 10)
+        self.assertFalse(cfg["RunAtLoad"])
+        self.assertFalse(cfg["KeepAlive"])
+        self.assertNotIn("JARVIS_AGENT", cfg["EnvironmentVariables"])
+        self.assertEqual(cfg["EnvironmentVariables"]["JARVIS_MANUAL_START"], "1")
         self.assertNotIn(b"not-for-the-plist", plist)
         self.assertEqual(cfg["EnvironmentVariables"]["JARVIS_SECRETS_DIR"], "/sample")
         self.assertEqual(cfg["Umask"], 0o077)
@@ -349,7 +351,8 @@ class DeploymentTests(unittest.TestCase):
         state = {"phase": "idle", "device": {"phoneConnected": True, "glassesConnected": False},
                  "turnId": "private", "transcript": "private", "masterThread": {"threadId": "private"}}
         with patch.object(manage, "ready", return_value=state), patch.object(manage, "loaded", return_value=True), \
-                patch.object(manage, "installed", return_value=True), contextlib.redirect_stdout(output):
+                patch.object(manage, "installed", return_value=True), patch("hosts.show"), \
+                contextlib.redirect_stdout(output):
             manage.status()
         self.assertNotIn("private", output.getvalue())
         self.assertIn("手机 已连接", output.getvalue())

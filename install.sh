@@ -4,9 +4,10 @@ set -euo pipefail
 umask 077
 
 install_jarvis() {
+  local start_now=no
   case "${1:-}" in
     ""|--prepare) set -- install --prepare ;;
-    --start) set -- install ;;
+    --start) start_now=yes; set -- install --prepare ;;
     --cli-only) set -- register ;;
     -h|--help) echo "用法：./install.sh [--prepare | --start | --cli-only]"; return ;;
     *) echo "请使用 --prepare、--start 或 --cli-only。" >&2; return 2 ;;
@@ -46,6 +47,10 @@ install_jarvis() {
   if [[ ! -x "$root/server/jarvis/jarvis.sh" ]]; then
     echo "找不到 Jarvis 安装入口，请检查项目目录。" >&2
     return 1
+  fi
+  if [[ "$start_now" == yes ]]; then
+    "$root/server/jarvis/jarvis.sh" "$@" </dev/null
+    exec "$root/server/jarvis/jarvis.sh" start </dev/null
   fi
   exec "$root/server/jarvis/jarvis.sh" "$@" </dev/null
 }

@@ -50,10 +50,8 @@ if [[ "${1:-}" == install ]]; then
   PATH="$caller_path" "$py" "$HERE/register_cli.py"
   touch "$envdir/.ready"
   echo "Jarvis 运行环境已就绪。"
-  if [[ "${2:-}" == --prepare ]]; then
-    echo "准备完成，尚未启动服务。迁移前请用 jarvis preflight 检查原主对话，全新使用可执行 jarvis install。"
-    exit 0
-  fi
+  echo "准备完成，未启动服务。请用 jarvis hosts 登记主机，换机先预检和恢复，再执行 jarvis start 手动上线。"
+  exit 0
 elif [[ ! -f "$envdir/.ready" || ! -x "$py" ]]; then
   # Existing development machines can keep using their previous environment.
   if [[ -x "$legacy" ]] && ! compgen -G "$runtime/venvs/*/.ready" >/dev/null; then

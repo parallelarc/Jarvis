@@ -967,7 +967,7 @@ class JarvisHubTests(unittest.TestCase):
 
     def test_registration_does_not_change_codex_defaults(self) -> None:
         import asyncio
-        from unittest.mock import AsyncMock, patch
+        from unittest.mock import AsyncMock, Mock, patch
         import register_mcp
 
         with patch.object(register_mcp, "CodexHub") as constructor:
@@ -979,7 +979,7 @@ class JarvisHubTests(unittest.TestCase):
                 old = {"jarvis_phone": {"args": args}} if args else {}
                 hub.conn.call.reset_mock()
                 hub.conn.call.return_value = {"config": {"mcp_servers": old}}
-                result = asyncio.run(register_mcp.setup_codex_integration())
+                result = asyncio.run(register_mcp.setup_codex_integration(Mock(admit=AsyncMock())))
                 self.assertEqual(list(result["mcp_servers"]), ["jarvis_glasses"])
                 method, batch = hub.conn.call.await_args_list[1].args
                 self.assertEqual(method, "config/batchWrite")
