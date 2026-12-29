@@ -86,41 +86,28 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
 import com.parallelarc.jarvis.AboutKey
 import com.parallelarc.jarvis.AdvancedKey
-import com.parallelarc.jarvis.AppsKey
 import com.parallelarc.jarvis.AssistantSettingsKey
 import com.parallelarc.jarvis.BackupKey
 import com.parallelarc.jarvis.BuildConfig
 import com.parallelarc.jarvis.DeviceKey
 import com.parallelarc.jarvis.EventLogKey
-import com.parallelarc.jarvis.FlagsKey
-import com.parallelarc.jarvis.AccountsKey
 import com.parallelarc.jarvis.GlassesKey
 import com.parallelarc.jarvis.WifiNetworksKey
-import com.parallelarc.jarvis.LanguageKey
-import com.parallelarc.jarvis.LiveSettingsKey
-import com.parallelarc.jarvis.OnboardingKey
 import com.parallelarc.jarvis.NotifyAppsKey
 import com.parallelarc.jarvis.PhoneAccessKey
+import com.parallelarc.jarvis.PrompterKey
 import com.parallelarc.jarvis.R
-import com.parallelarc.jarvis.SettingsGroupKey
 import com.parallelarc.jarvis.TopicKey
-import com.parallelarc.jarvis.connection.GLASSES_CAMERA_KEYS
-import com.parallelarc.jarvis.connection.WebApps
-import com.parallelarc.jarvis.core.assistant.AssistantConfig
-import com.parallelarc.jarvis.core.assistant.AssistantConfigStore
 import com.parallelarc.jarvis.core.assistant.Hearing
-import com.parallelarc.jarvis.core.assistant.TtsPath
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.isDisplayProduct
 import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.core.media.Albums
-import com.parallelarc.jarvis.core.media.LiveSettingsStore
 import com.parallelarc.jarvis.core.media.MediaImport
 import com.parallelarc.jarvis.core.settings.Control
 import com.parallelarc.jarvis.core.settings.GlassesSettings
 import com.parallelarc.jarvis.core.settings.SettingsState
 import com.parallelarc.jarvis.core.settings.asBool
-import com.parallelarc.jarvis.core.settings.offeredOn
 import com.parallelarc.jarvis.features.Feature
 import com.parallelarc.jarvis.features.Features
 import com.parallelarc.jarvis.features.Standing
@@ -133,16 +120,8 @@ import com.parallelarc.jarvis.home.StatusPill
 import com.parallelarc.jarvis.jarvis.JARVIS_BOTTOM_BAR_HEIGHT
 import com.parallelarc.jarvis.jarvis.JarvisBridge
 import com.parallelarc.jarvis.jarvis.connectionMode
-import com.parallelarc.jarvis.language.VOICE_KEY
-import com.parallelarc.jarvis.language.languageOfVoice
-import com.parallelarc.jarvis.language.voiceLanguageName
-import com.parallelarc.jarvis.media.spanWords
 import com.parallelarc.jarvis.notify.NotifyApps
 import com.parallelarc.jarvis.notify.NotifyChoice
-import com.parallelarc.jarvis.outside.DeveloperMode
-import com.parallelarc.jarvis.outside.KitGrants
-import com.parallelarc.jarvis.outside.KitNetwork
-import com.parallelarc.jarvis.outside.NetworkClients
 import com.parallelarc.jarvis.pairs.Looks
 import com.parallelarc.jarvis.stage.Choreography
 import com.parallelarc.jarvis.stage.LocalStage
@@ -175,8 +154,6 @@ class SettingsViewModel @Inject constructor(
     val albums: Albums,
     val notifyChoice: NotifyChoice,
     val apps: NotifyApps,
-    val assistant: AssistantConfigStore,
-    val live: LiveSettingsStore,
     val pins: Pins,
     val toggles: JarvisToggles,
     val backups: Backups,
@@ -185,16 +162,11 @@ class SettingsViewModel @Inject constructor(
     val lastSeen: LastSeen,
     val looks: Looks,
     val hearing: Hearing,
-    val developer: DeveloperMode,
-    val kitGrants: KitGrants,
-    val networkClients: NetworkClients,
-    val kitNetwork: KitNetwork,
     val media: MediaImport,
-    val webApps: WebApps,
     val jarvis: JarvisBridge,
 ) : ViewModel()
 
-/** Settings & My Profile (Tab 3): the lit pair on the stage, personal profile card, search, pinned tiles and topics. */
+/** Device companion settings, search and pinned controls. */
 @Composable
 fun SettingsScreen(
     open: (NavKey) -> Unit,
@@ -205,7 +177,7 @@ fun SettingsScreen(
     // So the pair's pages stay while it is away.
     val product = rememberProduct(model.settings, model.lastSeen)
     var query by rememberSaveable { mutableStateOf("") }
-    val hits = if (query.isBlank()) null else searchHits(query, model, state, product)
+    val hits = if (query.isBlank()) null else searchHits(query, model, product)
     val list = rememberLazyListState()
     val focus = LocalFocusManager.current
     val stage = LocalStage.current
@@ -274,18 +246,14 @@ fun SettingsScreen(
                 item(key = "glasses") {
                     Column(Modifier.padding(top = 18.dp)) {
                         NavRow(JarvisIcons.Glasses, stringResource(R.string.glasses_title), null, onClick = { open(GlassesKey) })
-                        // The VDK's home, up front: the apps, programs and agents that use the glasses.
-                        NavRow(JarvisIcons.Apps, stringResource(R.string.apps_title), appsSummary(model), onClick = { open(AppsKey) })
-                    }
-                }
-                // The Display's own pages, up front rather than inside the Glasses page (Accounts lives in My Profile above).
-                if (isDisplayProduct(product)) item(key = "display") {
-                    Column(Modifier.padding(top = 14.dp)) {
-                        NavRow(JarvisIcons.Wifi, stringResource(R.string.wifi_networks), null, onClick = { open(WifiNetworksKey) })
+                        if (isDisplayProduct(product)) {
+                            NavRow(JarvisIcons.Lines, stringResource(R.string.prompter_title), null, onClick = { open(PrompterKey) })
+                            NavRow(JarvisIcons.Wifi, stringResource(R.string.wifi_networks), null, onClick = { open(WifiNetworksKey) })
+                        }
                     }
                 }
                 for ((i, card) in Topic.CARDS.withIndex()) {
-                    val topics = card.filter { it != Topic.META_AI && it.shownOn(product) }
+                    val topics = card.filter { it.shownOn(product) }
                     if (topics.isEmpty()) continue
                     item(key = "card-$i") {
                         Column(Modifier.padding(top = 14.dp)) {
@@ -296,10 +264,8 @@ fun SettingsScreen(
                     }
                 }
                 item(key = "advanced") {
-                    val all = allKeys(model.settings, state)
-                    val changed = all.count { state.changed(it, model.settings.catalogue[it]) }
                     Column(Modifier.padding(top = 14.dp)) {
-                        NavRow(JarvisIcons.Code, stringResource(R.string.advanced_title), pluralStringResource(R.plurals.advanced_group_sum_changed, all.size, all.size, changed), onClick = { open(AdvancedKey) })
+                        NavRow(JarvisIcons.Pulse, stringResource(R.string.advanced_title), null, onClick = { open(AdvancedKey) })
                         AppLanguageRow()
                         val last by model.backups.last.collectAsStateWithLifecycle()
                         NavRow(
@@ -317,7 +283,7 @@ fun SettingsScreen(
                     }
                 }
             } else {
-                searchResults(hits, model, product) { key ->
+                searchResults(hits) { key ->
                     focus.clearFocus()
                     open(key)
                 }
@@ -350,7 +316,7 @@ fun SettingsScreen(
             )
             val remembered by model.lastSeen.battery.collectAsStateWithLifecycle()
             StatusPill(
-                glasses, mood, remembered, onChangeOwner = { open(OnboardingKey(login = true, address = it)) },
+                glasses, mood, remembered, onRecoverPair = { open(BackupKey()) },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp).graphicsLayer { alpha = 1f - (scrollFold * 2.5f).coerceIn(0f, 1f) },
             )
         }
@@ -361,8 +327,6 @@ fun SettingsScreen(
 /** Where a topic's row leads. */
 fun placeOf(topic: Topic): NavKey = when (topic) {
     Topic.META_AI -> AssistantSettingsKey
-    Topic.LANGUAGE -> LanguageKey
-    Topic.LIVE -> LiveSettingsKey
     Topic.PHONE -> PhoneAccessKey
     else -> TopicKey(topic.name)
 }
@@ -372,13 +336,12 @@ fun placeOf(topic: Topic): NavKey = when (topic) {
 private fun Tiles(model: SettingsViewModel, open: (NavKey) -> Unit) {
     val host = LocalHost.current
     val ids by model.pins.ids.collectAsStateWithLifecycle()
-    // A pin the chosen provider cannot use stays stored and shows again once it can.
-    val unoffered by model.toggles.unoffered.collectAsStateWithLifecycle()
+    // Keep old pins in storage so upgrades and switching devices never erase preferences.
     val shown = ids.filter {
         when (val p = pinOf(it)) {
-            is GlassesPin -> true
-            is TogglePin -> model.toggles.byId(p.id) != null && p.id !in unoffered
-            is FeaturePin -> Feature.byId(p.id) != null
+            is GlassesPin -> host.settings.offeredInSettings(p.key, host.product)
+            is TogglePin -> model.toggles.byId(p.id)?.topic?.shownOn(host.product) == true
+            is FeaturePin -> Feature.byId(p.id)?.let { it.topic.shownOn(host.product) && it.offeredOn(host.product) } == true
             null -> false
         }
     }
@@ -527,7 +490,7 @@ private fun Tile(id: String, model: SettingsViewModel, open: (NavKey) -> Unit, o
             on = if (spec.control == Control.Toggle) value?.let { asBool(it) != spec.invert } else null
             state = value?.let { spec.words(it) } ?: stringResource(if (host.state.unserved) R.string.settings_not_set else R.string.settings_not_read)
             // A slider, number or text opens the page that holds its editor.
-            val place = Topic.of(key)?.takeIf { spec.offeredOn(host.product) }?.let(::placeOf) ?: SettingsGroupKey(spec.group)
+            val place = Topic.of(key)?.let(::placeOf) ?: return
             act = {
                 if (on != null) {
                     if (!host.settings.write(key, boolWire(info, !on != spec.invert))) host.notice.show(refused)
@@ -635,15 +598,6 @@ private fun summary(topic: Topic, model: SettingsViewModel, state: SettingsState
                 else "Mac 未连接 · 手动连接"
             }
         }
-        Topic.LANGUAGE -> {
-            val voice = settings.value(VOICE_KEY)
-            val language = languageOfVoice(voice)
-            listOfNotNull(
-                language?.nativeName() ?: voice?.let(::voiceLanguageName),
-                if (language?.partner == true) stringResource(R.string.ai_voice_phone)
-                else language?.voices?.firstOrNull { it.id == voice }?.label(),
-            ).joinToString(" · ")
-        }
         Topic.NOTIFICATIONS -> {
             val on by model.notifyChoice.enabled.collectAsStateWithLifecycle()
             val muted by model.apps.muted.collectAsStateWithLifecycle()
@@ -657,14 +611,7 @@ private fun summary(topic: Topic, model: SettingsViewModel, state: SettingsState
             shown("capture_mode")?.let { stringResource(R.string.sum_controls_press, it) },
             shown("tap_and_hold_mapping")?.let { stringResource(R.string.sum_controls_hold, it) },
         ).joinToString(" · ")
-        Topic.BAND -> {
-            val vb by model.jarvis.virtualBandState.collectAsStateWithLifecycle()
-            when {
-                vb.ready -> "虚拟手环在线"
-                vb.enabled -> "虚拟手环待机"
-                else -> "虚拟手环调试"
-            }
-        }
+        Topic.BAND -> ""
         Topic.SOUND -> listOfNotNull(
             shown("notification_volume")?.let { stringResource(R.string.sum_sound_volume, it) },
             stringResource(R.string.sum_headphone).takeIf { isOn("sg_headphone_mode_enabled") == true },
@@ -687,49 +634,22 @@ private fun summary(topic: Topic, model: SettingsViewModel, state: SettingsState
             val places by rememberOnResume { placesAllowed(context) }
             listOf(stringResource(R.string.sum_import, stringResource(mode.title).lowercase(LocalLocale.current.platformLocale)), stringResource(if (places) R.string.sum_places_on else R.string.sum_places_off)).joinToString(" · ")
         }
-        Topic.LIVE -> {
-            val live by model.live.settings.collectAsStateWithLifecycle()
-            listOf(
-                if (live.manual) live.quality.label else stringResource(R.string.live_auto),
-                stringResource(R.string.sum_replay, spanWords(live.replaySeconds.toLong())),
-            ).joinToString(" · ")
-        }
         Topic.PRIVACY -> when (isOn("location_global_enabled")) {
             true -> stringResource(R.string.sum_location_on)
             false -> stringResource(R.string.sum_location_off)
             null -> ""
         }
         Topic.PHONE -> {
-            val missing by rememberOnResume { missingNeeds(context).size }
+            val mirrorNotifications by model.notifyChoice.enabled.collectAsStateWithLifecycle()
+            val missing = key(mirrorNotifications) {
+                val count by rememberOnResume { phoneNeeds(mirrorNotifications).count { !it.granted(context) } }
+                count
+            }
             if (missing == 0) stringResource(R.string.sum_access_all) else pluralStringResource(R.plurals.sum_access_missing, missing, missing)
         }
     }
     val words = if (changed > 0) listOf(base, pluralStringResource(R.plurals.sum_changed, changed, changed)).filter { it.isNotEmpty() }.joinToString(" · ") else base
-    // A model id keeps its own case.
     return if (topic == Topic.META_AI) words else words.replaceFirstChar { it.titlecase(LocalLocale.current.platformLocale) }
-}
-
-@Composable
-internal fun assistantWords(config: AssistantConfig): String {
-    val configured = config.hasModel
-    return when {
-        !config.enabled -> stringResource(R.string.sum_ai_off)
-        !configured -> stringResource(R.string.sum_ai_unset)
-        else -> listOfNotNull(
-            modelWords(config.answerModel),
-            modelWords(config.effectiveLiveModel.removePrefix("models/")).takeIf { config.hasLiveModel },
-            stringResource(R.string.sum_ai_glasses_voice).takeIf { config.tts == TtsPath.GLASSES },
-        ).filter { it.isNotEmpty() }.joinToString(" · ")
-    }
-}
-
-/** "claude-sonnet-5-5" as "Sonnet 5.5"; anything else as it is. */
-fun modelWords(id: String): String {
-    if (!id.startsWith("claude-")) return id
-    val parts = id.removePrefix("claude-").split('-')
-    val name = parts.firstOrNull { it.any(Char::isLetter) }?.replaceFirstChar { it.uppercase() } ?: return id
-    val version = parts.filter { p -> p.all(Char::isDigit) && p.length <= 2 }.joinToString(".")
-    return if (version.isEmpty()) name else "$name $version"
 }
 
 /** What a search finds: pages (title, words, place), Jarvis's own switches and glasses settings. */
@@ -745,30 +665,26 @@ internal fun matchesAssistantSettings(query: String): Boolean {
     return term.isNotEmpty() && assistantKeywords.any { term in it || it in term }
 }
 
-/** Search over every page, Jarvis's own switches and every glasses setting. */
+/** Search only settings available in the device cards and the dedicated pages. */
 @Composable
-private fun searchHits(query: String, model: SettingsViewModel, state: SettingsState, product: Int?): SearchHits {
+private fun searchHits(query: String, model: SettingsViewModel, product: Int?): SearchHits {
     val needle = query.trim().lowercase()
     // A word may be a stem, which then also catches the whole word typed out.
     val pages = pageHits(product).filter { (title, words, key) ->
         (key == AssistantSettingsKey && matchesAssistantSettings(needle)) ||
             needle in stringResource(title).lowercase() ||
-            words?.let { stringResource(it).split(',') }.orEmpty().any { needle in it || (it.length >= 4 && it in needle) } ||
-            (key == TopicKey(Topic.BAND.name) && listOf("虚拟手环", "手环", "neuroband", "virtual band").any { needle in it || it in needle })
+            words?.let { stringResource(it).split(',') }.orEmpty().any { needle in it || (it.length >= 4 && it in needle) }
     }
-    val unoffered by model.toggles.unoffered.collectAsStateWithLifecycle()
     val toggles = model.toggles.all.filter { t ->
-        t.id !in unoffered && (needle in stringResource(t.label).lowercase() || (t.note?.let { needle in stringResource(it).lowercase() } ?: false))
+        t.topic.shownOn(product) &&
+            (needle in stringResource(t.label).lowercase() || (t.note?.let { needle in stringResource(it).lowercase() } ?: false))
     }
-    val display = isDisplayProduct(product)
-    val keys = remember(needle, state.stored.keys, product) {
-        // The glasses' camera switches follow Jarvis's own, which the toggles above find.
-        allKeys(model.settings, state).filter { key ->
+    val keys = remember(needle, model.settings, product) {
+        Topic.deviceTopics.flatMap { it.keys }.filter { key ->
+            if (!model.settings.offeredInSettings(key, product)) return@filter false
             val spec = specOf(model.settings, key)
-            key !in GLASSES_CAMERA_KEYS &&
-                (needle in spec.label.lowercase() || needle.replace(' ', '_') in key || needle in spec.note.orEmpty().lowercase() || needle in spec.group.lowercase())
-        }.sortedWith(compareBy({ Topic.of(it) == null || !specOf(model.settings, it).offeredOn(product) }, { specOf(model.settings, it).group in DISPLAY_GROUPS && !display }, { specOf(model.settings, it).label }))
-            .take(MAX_RESULTS)
+            needle in spec.label.lowercase() || needle.replace(' ', '_') in key || needle in spec.note.orEmpty().lowercase()
+        }.sortedBy { specOf(model.settings, it).label }.take(MAX_RESULTS)
     }
     return SearchHits(pages.sortedByDescending { it.third == AssistantSettingsKey }, toggles, keys)
 }
@@ -776,8 +692,6 @@ private fun searchHits(query: String, model: SettingsViewModel, state: SettingsS
 /** The hits as rows, one lazy item each; rows work right where they are found. */
 private fun LazyListScope.searchResults(
     hits: SearchHits,
-    model: SettingsViewModel,
-    product: Int?,
     open: (NavKey) -> Unit,
 ) {
     if (hits.pages.isEmpty() && hits.toggles.isEmpty() && hits.keys.isEmpty()) {
@@ -794,30 +708,28 @@ private fun LazyListScope.searchResults(
     if (hits.keys.isNotEmpty()) {
         if (hits.pages.isNotEmpty() || hits.toggles.isNotEmpty()) item(key = "keys-gap") { Spacer(Modifier.height(14.dp)) }
         cardItems(hits.keys, { "g:$it" }) { key ->
-            // A row the Meta app keeps for other glasses lives in Advanced only.
-            val topic = Topic.of(key)?.takeIf { specOf(model.settings, key).offeredOn(product) }
-            GlassesRow(key, overline = topic?.let { stringResource(it.title) } ?: "${stringResource(R.string.advanced_title)} · ${groupTitle(specOf(model.settings, key).group)}")
+            GlassesRow(key, overline = Topic.of(key)?.let { stringResource(it.title) })
         }
     }
 }
 
-private fun displayPages(product: Int?): List<Triple<Int, Int?, NavKey>> = if (!isDisplayProduct(product)) emptyList() else listOf(
+internal fun displayPages(product: Int?): List<Triple<Int, Int?, NavKey>> = if (!isDisplayProduct(product)) emptyList() else listOf(
+    Triple(R.string.prompter_title, R.string.prompter_script, PrompterKey),
     Triple(R.string.wifi_networks, R.string.search_words_wifi, WifiNetworksKey),
-    Triple(R.string.webapps_row, R.string.search_words_webapps, AppsKey),
-    Triple(R.string.accounts_title, R.string.search_words_accounts, AccountsKey),
 )
 
 /** The pages search can find by name or by the comma-separated words they hold. */
-private fun pageHits(product: Int?): List<Triple<Int, Int?, NavKey>> =
-    Topic.entries.filter { it.shownOn(product) }.map { Triple(it.title, if (it == Topic.HEARING) R.string.search_words_hearing else null, placeOf(it)) } +
+internal fun pageHits(product: Int?): List<Triple<Int, Int?, NavKey>> =
+    listOf(Triple(Topic.META_AI.title, null, AssistantSettingsKey)) +
+        Topic.deviceTopics.filter { it.shownOn(product) }.map {
+            Triple(it.title, if (it == Topic.HEARING) R.string.search_words_hearing else null, placeOf(it))
+        } +
         displayPages(product) + listOf(
             Triple(R.string.glasses_title, R.string.search_words_glasses, GlassesKey),
-            Triple(R.string.apps_title, R.string.search_words_apps, AppsKey),
             Triple(R.string.advanced_title, R.string.search_words_advanced, AdvancedKey),
             Triple(R.string.backup_title, R.string.search_words_backup, BackupKey()),
             Triple(R.string.about_title, R.string.search_words_about, AboutKey),
             Triple(R.string.notify_apps_title, R.string.search_words_notify_apps, NotifyAppsKey),
-            Triple(R.string.settings_flags, R.string.search_words_flags, FlagsKey),
             Triple(R.string.settings_diagnostics, R.string.search_words_diagnostics, DeviceKey),
             Triple(R.string.settings_event_log, R.string.search_words_event_log, EventLogKey),
         )

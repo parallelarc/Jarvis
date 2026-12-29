@@ -50,8 +50,6 @@ import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.connection.GlassesService
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.hasCamera
-import com.parallelarc.jarvis.core.connection.isDisplayBuild
-import com.parallelarc.jarvis.core.connection.isDisplayProduct
 import com.parallelarc.jarvis.core.connection.productId
 import com.parallelarc.jarvis.core.identity.IdentityStore
 import com.parallelarc.jarvis.core.media.Albums
@@ -60,7 +58,6 @@ import com.parallelarc.jarvis.core.media.LiveStream
 import com.parallelarc.jarvis.core.media.MediaImport
 import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.core.transport.LeKeeper
-import com.parallelarc.jarvis.display.DisplayShelf
 import com.parallelarc.jarvis.gallery.rememberImportGate
 import com.parallelarc.jarvis.jarvis.JARVIS_BOTTOM_BAR_HEIGHT
 import com.parallelarc.jarvis.jarvis.JarvisBridge
@@ -198,11 +195,10 @@ class HomeReturn {
 fun HomeScreen(
     returning: HomeReturn,
     onSetUp: () -> Unit,
-    onChangeOwner: (address: String?) -> Unit,
+    onRecoverPair: () -> Unit,
     onMedia: () -> Unit,
     onLive: () -> Unit,
     onJarvisSettings: () -> Unit,
-    onPrompter: () -> Unit = {},
     model: HomeViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -347,7 +343,7 @@ fun HomeScreen(
                     } else {
                         StatusPill(
                             state, mood, lastBattery, paired = paired, allowed = allowed,
-                            onAllow = { ask.launch(Need.NEARBY.ask(context)) }, onSetUp = onSetUp, onChangeOwner = onChangeOwner,
+                            onAllow = { ask.launch(Need.NEARBY.ask(context)) }, onSetUp = onSetUp, onRecoverPair = onRecoverPair,
                         )
                     }
                 }
@@ -372,13 +368,9 @@ fun HomeScreen(
                     )
                 }
             }
-            // The Display's tools, for a Display: known by its build while connected, by what it last said while away.
-            if (isDisplayBuild(state.info?.build) || isDisplayProduct(selectedProduct)) {
-                item(key = "display") { DisplayShelf(onPrompter, Modifier.padding(vertical = 8.dp).appear(entrance, 2)) }
-            }
             item(key = "places") {
                 val camera = hasCamera(productId(state.info?.build) ?: selectedProduct)
-                Places(onMedia, onLive, Modifier.appear(entrance, 3), camera = camera)
+                Places(onMedia, onLive, Modifier.appear(entrance, 2), camera = camera)
             }
         }
     }

@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import com.parallelarc.jarvis.BuildConfig
 import com.parallelarc.jarvis.MainActivity
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.core.identity.token.LinkedAccountType
@@ -42,7 +43,8 @@ class LinkPrompt @Inject constructor(
         val name = PROVIDERS[provider]
         val account = ACCOUNTS[provider]
         val reconnect = request.varint(4) == SCENARIO_RECONNECT
-        val shown = name != null && account != null && show(name, reconnect)
+        // Keep the protocol response truthful when the companion has no account-linking UI.
+        val shown = BuildConfig.DEBUG && name != null && account != null && show(name, reconnect)
         if (shown) _asked.value = account
         log.add("Accounts: the glasses asked to link ${name ?: "provider $provider"} on the phone" + if (shown) "" else "; not shown")
         val answer = Wire.fieldBytes(1, request.bytes(2)) + Wire.fieldVarint(2, if (shown) 1L else 0L)

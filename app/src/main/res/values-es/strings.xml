@@ -20,15 +20,11 @@
     <string name="mood_low_battery">Batería baja</string>
     <string name="home_allow_bluetooth">Permitir Bluetooth</string>
     <string name="home_set_up">Configurar gafas</string>
-    <string name="home_key_refused_meta_ai">Puede que las tenga la app Meta AI</string>
-    <string name="key_refused_meta_ai_title">Puede que la app Meta AI las haya recuperado</string>
-    <string name="key_refused_meta_ai_text">Desinstálala primero o volverá a quedárselas.</string>
-    <string name="key_refused_uninstall_meta_ai">Desinstalar la app Meta AI</string>
-    <string name="key_refused_set_up_again">Volver a configurar</string>
+    <string name="key_refused_set_up_again">Recuperar emparejamiento</string>
     <string name="home_import">Importar</string>
     <string name="home_place_media">Galería</string>
     <string name="home_place_live">Vista en directo</string>
-    <string name="home_place_meta_ai">Jarvis</string>
+    <string name="home_place_history">Historial de chats</string>
     <string name="home_place_settings">Ajustes</string>
     <plurals name="home_photos">
         <item quantity="one">%d foto</item>
@@ -378,7 +374,7 @@
     <string name="settings_title">Ajustes</string>
     <string name="settings_back">Atrás</string>
     <string name="settings_search">Buscar en los ajustes</string>
-    <string name="search_words_glasses">batería,firmware,serie,cuenta,propietario,estuche,renombrar,battery,serial,account,owner,case</string>
+    <string name="search_words_glasses">batería,firmware,serie,estuche,renombrar,battery,serial,case</string>
     <string name="search_words_accounts">cuenta,facebook,instagram,messenger,threads,vincular,account,link</string>
     <string name="search_words_wifi">wifi,wi-fi,red,network</string>
     <string name="search_words_webapps">web,app,aplicación,navegador,browser</string>
@@ -390,7 +386,7 @@
     <string name="search_words_flags">flag,mobileconfig,gate,indicador</string>
     <string name="search_words_diagnostics">diagnós,conexión,veredicto,diagnos,link</string>
     <string name="search_words_event_log">registro,eventos,log,events</string>
-    <string name="search_words_advanced">todo,todos,ingeniería,all,engineering</string>
+    <string name="search_words_advanced">diagnóstico,problemas,registros,informe</string>
     <string name="search_words_about">versión,licen,version</string>
     <string name="settings_filter">Filtrar</string>
     <string name="settings_clear">Borrar</string>
@@ -512,7 +508,7 @@
     <string name="topic_photos">Fotos e importación</string>
     <string name="topic_live">Vista en directo</string>
     <string name="topic_privacy">Privacidad</string>
-    <string name="topic_phone">Acceso al móvil</string>
+    <string name="topic_phone">Permisos del teléfono</string>
     <string name="topic_band">Depurar pulsera virtual</string>
     <string name="band_battery">Batería</string>
 
@@ -589,15 +585,10 @@
     <string name="glasses_link_off">No conectadas</string>
     <string name="glasses_disconnect">Desconectar</string>
     <string name="glasses_connect">Conectar</string>
-    <string name="glasses_section_account">Cuenta de Meta</string>
-    <string name="glasses_logged_in">Sesión iniciada en Meta</string>
-    <string name="glasses_logged_out">Sin sesión en Meta</string>
-    <string name="glasses_log_out">Cerrar sesión</string>
-    <string name="glasses_change_owner">Cambiar propietario</string>
     <string name="glasses_section_setup">Configuración</string>
     <string name="glasses_forget">Olvidar estas gafas</string>
     <string name="glasses_forget_title">¿Olvidar estas gafas?</string>
-    <string name="glasses_forget_text">Jarvis se desconecta y borra su clave. Para usarlas, vuelve a configurarlas.</string>
+    <string name="glasses_forget_text">Esto elimina la clave de emparejamiento. Bluetooth por sí solo no puede restaurarla. Guarda primero una copia de seguridad cifrada del emparejamiento. Para pausar, elige Desconectar.</string>
 
     <string name="ai_answer">Responder con tu modelo</string>
     <string name="ai_answer_sub">Si está desactivado, el asistente propio de las gafas no tiene el móvil detrás.</string>
@@ -713,9 +704,9 @@
     <string name="access_listener_channel">Peticiones de las gafas</string>
     <string name="access_listener_prompt">Permitir acceso a notificaciones</string>
     <string name="access_notify">Notificaciones</string>
-    <string name="access_notify_why">Para las importaciones, la vista en directo y la conexión.</string>
+    <string name="access_notify_why">Mostrar el estado de la conexión y el progreso de la importación.</string>
     <string name="access_mic">Micrófono</string>
-    <string name="access_mic_why">Para las preguntas de seguimiento y Live AI.</string>
+    <string name="access_mic_why">Grabar preguntas de voz para Jarvis.</string>
     <string name="access_contacts">Contactos</string>
     <string name="access_contacts_why">Para que las gafas digan de quién es un mensaje y Jarvis pueda llamar o escribir a las personas que nombres.</string>
     <string name="access_sms">Mensajes de texto</string>
@@ -731,7 +722,7 @@
     <string name="access_location_always">Ubicación, siempre</string>
     <string name="access_location_always_why">Para anotar el lugar aunque Jarvis esté cerrado. Elige «Permitir todo el tiempo».</string>
     <string name="access_wifi">Wi-Fi cercano</string>
-    <string name="access_wifi_why">Para las importaciones y la vista en directo por Wi-Fi Direct.</string>
+    <string name="access_wifi_why">Importar fotos y vídeos de las gafas mediante Wi-Fi Direct.</string>
     <string name="access_companion">Dispositivo complementario</string>
     <string name="access_companion_why">Para que el asistente pueda abrir indicaciones y música en el móvil mientras Jarvis está en segundo plano.</string>
     <string name="texts_photo">Foto</string>
@@ -740,7 +731,7 @@
     <string name="texts_refused_title">SMS no permitidos</string>
     <string name="texts_refused">Permite los SMS para Jarvis en el móvil.</string>
 
-    <string name="advanced_title">Ajustes avanzados</string>
+    <string name="advanced_title">Diagnóstico y registros</string>
     <string name="advanced_read_again">Volver a leer</string>
     <plurals name="advanced_group_sum">
         <item quantity="one">%d ajuste</item>
@@ -883,7 +874,7 @@
     <string name="onboard_ready_sub">Este móvil es ahora el propietario de %1$s.</string>
     <string name="onboard_open">Abrir Jarvis</string>
     <string name="onboard_failed">Sin configurar</string>
-    <string name="onboard_wrong_owner">Estas gafas pertenecen a otra cuenta de Meta. Inicia sesión con la que las configuró en la app Meta AI o restablece las gafas.</string>
+    <string name="onboard_wrong_owner">Estas gafas están vinculadas a otra cuenta. Usa la cuenta con la que se configuraron.</string>
     <string name="onboard_stopped_at">Se detuvo en: %1$s</string>
     <string name="onboard_choose_again">Elegir de nuevo</string>
     <string name="onboard_bond_refused">Se rechazó el emparejamiento. Vuelve a ponerlas en modo de emparejamiento.</string>
@@ -1210,7 +1201,7 @@
     <string name="settings_kit_network_lan_ask">¿Abrir a la red local?</string>
     <string name="settings_kit_network_lan_warning">Cualquier dispositivo de esta Wi-Fi llegará a la puerta. Nada va cifrado: los tokens, las fotos y las transcripciones viajan en claro. Úsalo solo en una red de confianza y desactívalo al terminar.</string>
     <string name="settings_kit_network_lan_confirm">Abrir</string>
-    <string name="glasses_lens_meta">Como las tiene Meta</string>
+    <string name="glasses_lens_original">Lentes originales</string>
     <string name="glasses_lens_blue">Azul</string>
     <string name="glasses_lens_green">Verde G15</string>
     <string name="glasses_lens_graphite">Gris</string>
@@ -1224,7 +1215,7 @@
     <string name="backup_include_keys">Incluir claves y cuentas</string>
     <string name="backup_keys_warn_title">¿Incluir claves y cuentas?</string>
     <string name="backup_keys_warn_intro">Esta copia se cifrará con una frase de contraseña que elijas y contendrá:</string>
-    <string name="backup_keys_warn_items">Claves privadas de las gafas, la Neural Band y el toolkit\nSesión de Meta\nClaves API de la IA y de Live AI, clave de voz en la nube e inicio de sesión de ChatGPT\nCredenciales y tokens OAuth de las integraciones MCP\nClave de emisión RTMP, contraseña Wi-Fi de Live, credenciales de Spotify y tokens de desarrollador / VDK</string>
+    <string name="backup_keys_warn_items">Claves privadas de las gafas, la Neural Band y el toolkit\nSesión de Meta\nClaves API de la IA y de Live AI, clave de voz en la nube e inicio de sesión de ChatGPT\nCredenciales y tokens OAuth de las integraciones MCP\nClave de emisión RTMP, contraseña Wi-Fi de Live, credenciales de Spotify y tokens de desarrollador y de acceso de aplicaciones</string>
     <string name="backup_keys_warn_risk">Cualquiera con el archivo y la frase de contraseña puede controlar tus gafas y usar estas cuentas. Guarda bien el archivo y bórralo después de pasar a otro móvil.</string>
     <string name="backup_keys_warn_confirm">Incluir claves</string>
     <string name="backup_encrypt_title">Cifrar la copia</string>

@@ -26,5 +26,5 @@
     <string name="apps_build">Crea per i tuoi occhiali</string>
     <string name="apps_sheet_none">Ora non può fare nulla.</string>
     <string name="apps_done">Fatto</string>
-    <string name="search_words_apps">vdk,sviluppatori,modalità sviluppatore,kit,rete,mcp,agenti,programmi,permessi,accesso,token</string>
+    <string name="search_words_apps">permessi,accesso,app web</string>
 </resources>

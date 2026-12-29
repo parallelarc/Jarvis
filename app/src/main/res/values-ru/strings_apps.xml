@@ -29,5 +29,5 @@
     <string name="apps_build">Создайте своё для очков</string>
     <string name="apps_sheet_none">Сейчас ему ничего не разрешено.</string>
     <string name="apps_done">Готово</string>
-    <string name="search_words_apps">vdk,разработчики,режим разработчика,kit,сеть,mcp,агенты,программы,разрешения,доступ,токен</string>
+    <string name="search_words_apps">разрешения,доступ,веб-приложения</string>
 </resources>

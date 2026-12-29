@@ -24,15 +24,11 @@
     <string name="mood_low_battery">电量不足</string>
     <string name="home_allow_bluetooth">允许使用蓝牙</string>
     <string name="home_set_up">设置眼镜</string>
-    <string name="home_key_refused_meta_ai">Meta AI 应用可能已接管眼镜</string>
-    <string name="key_refused_meta_ai_title">Meta AI 应用可能已重新接管这副眼镜</string>
-    <string name="key_refused_meta_ai_text">请先卸载它，否则它会再次接管眼镜。</string>
-    <string name="key_refused_uninstall_meta_ai">卸载 Meta AI 应用</string>
-    <string name="key_refused_set_up_again">重新设置</string>
+    <string name="key_refused_set_up_again">恢复配对</string>
     <string name="home_import">导入</string>
     <string name="home_place_media">图库</string>
     <string name="home_place_live">实时画面</string>
-    <string name="home_place_meta_ai">AI 对话</string>
+    <string name="home_place_history">对话记录</string>
     <string name="home_place_settings">设置</string>
     <plurals name="home_photos">
         <item quantity="other">%d 张照片</item>
@@ -369,7 +365,7 @@
     <string name="settings_title">设置</string>
     <string name="settings_back">返回</string>
     <string name="settings_search">搜索设置</string>
-    <string name="search_words_glasses">电池,固件,序列号,账户,机主,充电盒,重命名</string>
+    <string name="search_words_glasses">电池,固件,序列号,充电盒,重命名</string>
     <string name="search_words_accounts">账户,Facebook,Instagram,Messenger,Threads,绑定</string>
     <string name="search_words_wifi">wifi,wi-fi,网络</string>
     <string name="search_words_webapps">网页,应用,浏览器</string>
@@ -381,7 +377,7 @@
     <string name="search_words_flags">标记,mobileconfig,开关</string>
     <string name="search_words_diagnostics">诊断,链接,结论</string>
     <string name="search_words_event_log">日志,事件</string>
-    <string name="search_words_advanced">全部,工程</string>
+    <string name="search_words_advanced">排障,故障,日志,诊断,问题报告</string>
     <string name="search_words_about">版本,许可</string>
     <string name="settings_filter">筛选</string>
     <string name="settings_clear">清除</string>
@@ -504,7 +500,7 @@
     <string name="topic_photos">照片与导入</string>
     <string name="topic_live">实时画面</string>
     <string name="topic_privacy">隐私</string>
-    <string name="topic_phone">手机访问</string>
+    <string name="topic_phone">手机权限</string>
     <string name="topic_band">虚拟手环调试</string>
     <string name="band_battery">电量</string>
     <string name="section_on_glasses">眼镜端</string>
@@ -556,7 +552,7 @@
     <string name="glasses_frame">镜框</string>
     <string name="glasses_color">颜色</string>
     <string name="glasses_lenses">镜片</string>
-    <string name="glasses_lens_meta">按 Meta 记录</string>
+    <string name="glasses_lens_original">原装镜片</string>
     <string name="glasses_lens_blue">蓝色</string>
     <string name="glasses_lens_green">G15 绿色</string>
     <string name="glasses_lens_graphite">灰色</string>
@@ -580,15 +576,10 @@
     <string name="glasses_link_off">未连接</string>
     <string name="glasses_disconnect">断开连接</string>
     <string name="glasses_connect">连接</string>
-    <string name="glasses_section_account">Meta 账户</string>
-    <string name="glasses_logged_in">已登录 Meta</string>
-    <string name="glasses_logged_out">未登录 Meta</string>
-    <string name="glasses_log_out">退出登录</string>
-    <string name="glasses_change_owner">更改所有者</string>
     <string name="glasses_section_setup">设置</string>
     <string name="glasses_forget">忽略这副眼镜</string>
     <string name="glasses_forget_title">忽略这副眼镜？</string>
-    <string name="glasses_forget_text">Jarvis 将断开连接并删除其密钥。如需再次使用，请重新设置。</string>
+    <string name="glasses_forget_text">这会删除配对密钥。仅凭蓝牙无法恢复。请先保存加密的配对备份。若要暂停，请选择“断开连接”。</string>
     <string name="ai_answer">使用你的模型作答</string>
     <string name="ai_answer_sub">关闭后，眼镜自带的助手将没有手机作为后端。</string>
     <string name="ai_section_model">模型</string>
@@ -703,9 +694,9 @@
     <string name="access_listener_channel">眼镜发起的请求</string>
     <string name="access_listener_prompt">允许读取通知</string>
     <string name="access_notify">通知</string>
-    <string name="access_notify_why">用于导入、实时画面和连接。</string>
+    <string name="access_notify_why">显示设备连接状态和照片导入进度。</string>
     <string name="access_mic">麦克风</string>
-    <string name="access_mic_why">用于追问和 Live AI。</string>
+    <string name="access_mic_why">用于 Jarvis 语音提问和追问。</string>
     <string name="access_contacts">通讯录</string>
     <string name="access_contacts_why">用于让眼镜播报消息的发送者，也让 Jarvis 能给你说出的联系人打电话或发短信。</string>
     <string name="access_sms">短信</string>
@@ -721,7 +712,7 @@
     <string name="access_location_always">始终允许位置信息</string>
     <string name="access_location_always_why">这样即使关闭 Jarvis 也会记录地点。请选择“始终允许”。</string>
     <string name="access_wifi">附近的 Wi-Fi</string>
-    <string name="access_wifi_why">用于通过 Wi-Fi Direct 导入和显示实时画面。</string>
+    <string name="access_wifi_why">通过 Wi-Fi 直连从眼镜导入照片和视频。</string>
     <string name="access_companion">配套设备</string>
     <string name="access_companion_why">这样 Jarvis 在后台运行时，助手也能在手机上打开导航和音乐。</string>
     <string name="texts_photo">照片</string>
@@ -729,7 +720,7 @@
     <string name="texts_attachment">附件</string>
     <string name="texts_refused_title">无法使用短信</string>
     <string name="texts_refused">请在手机上允许 Jarvis 使用短信。</string>
-    <string name="advanced_title">高级设置</string>
+    <string name="advanced_title">诊断与日志</string>
     <string name="advanced_read_again">重新读取</string>
     <plurals name="advanced_group_sum">
         <item quantity="other">%d 项设置</item>
@@ -806,7 +797,7 @@
     <string name="backup_include_keys">包含密钥与账号</string>
     <string name="backup_keys_warn_title">包含密钥与账号？</string>
     <string name="backup_keys_warn_intro">此备份将使用您设置的密码短语加密，并包含以下内容：</string>
-    <string name="backup_keys_warn_items">眼镜、Neural Band 和工具包私钥\nMeta 登录会话\nAI 与 Live AI API 密钥、云端语音密钥与 ChatGPT 登录\nMCP 集成凭据与 OAuth 令牌\nRTMP 推流密钥、实时视图 Wi-Fi 密码、Spotify 凭据与开发者 / VDK 令牌</string>
+    <string name="backup_keys_warn_items">眼镜、Neural Band 和工具包私钥\nMeta 登录会话\nAI 与 Live AI API 密钥、云端语音密钥与 ChatGPT 登录\nMCP 集成凭据与 OAuth 令牌\nRTMP 推流密钥、实时视图 Wi-Fi 密码、Spotify 凭据与开发者和应用访问令牌</string>
     <string name="backup_keys_warn_risk">任何同时持有文件和密码短语的人都可以控制您的眼镜并使用这些账号。请妥善保管文件，迁移到新手机后将其删除。</string>
     <string name="backup_keys_warn_confirm">包含密钥</string>
     <string name="backup_encrypt_title">加密备份</string>
@@ -891,7 +882,7 @@
     <string name="onboard_ready_sub">本手机现已成为 %1$s 的主设备。</string>
     <string name="onboard_open">打开 Jarvis</string>
     <string name="onboard_failed">未完成设置</string>
-    <string name="onboard_wrong_owner">这副眼镜属于另一个 Meta 账户。请使用在 Meta AI 应用中完成设置的账户登录，或重置眼镜。</string>
+    <string name="onboard_wrong_owner">这副眼镜已绑定其他账户。请使用最初配对时的账户。</string>
     <string name="onboard_stopped_at">中断于：%1$s</string>
     <string name="onboard_choose_again">重新选择</string>
     <string name="onboard_bond_refused">配对被拒绝。请让眼镜重新进入配对模式。</string>
@@ -1219,7 +1210,7 @@
     <string name="toolkit_allow">设置</string>
     <string name="toolkit_deny">以后再说</string>
     <string name="toolkit_ready">眼镜已准备好</string>
-    <string name="toolkit_login_required">请在 Jarvis 的「我的 → 眼镜 → Meta 账户」检查登录状态，登录后重新请求显示图片。</string>
+    <string name="toolkit_login_required">此扩展工具需要 Meta 账户授权。Jarvis 日常显示图片无需安装它。</string>
     <string name="toolkit_check_network">无法连接 Meta。请检查手机网络后重试。</string>
     <string name="toolkit_unavailable">Meta 未向当前账户和眼镜提供所需的显示组件。</string>
     <string name="toolkit_retry">请确认眼镜已连接并保持佩戴，然后重试。</string>

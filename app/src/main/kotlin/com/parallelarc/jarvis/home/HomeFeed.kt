@@ -1,7 +1,5 @@
 package com.parallelarc.jarvis.home
 
-import android.content.Context
-import android.content.pm.PackageManager
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -34,7 +32,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,9 +51,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.parallelarc.jarvis.R
-import com.parallelarc.jarvis.core.connection.GlassesLink
 import com.parallelarc.jarvis.core.connection.GlassesState
 import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.core.identity.Diagnosis
@@ -70,11 +65,6 @@ import com.parallelarc.jarvis.settings.ActionPill
 import com.parallelarc.jarvis.settings.CARD_RADIUS
 import com.parallelarc.jarvis.settings.NavRow
 import com.parallelarc.jarvis.settings.ProgressBar
-import com.parallelarc.jarvis.settings.SIDE
-import com.parallelarc.jarvis.settings.SheetTitle
-import com.parallelarc.jarvis.settings.JarvisSheet
-import com.parallelarc.jarvis.settings.WidePill
-import com.parallelarc.jarvis.settings.openAppPage
 import com.parallelarc.jarvis.stage.CRITICAL_PERCENT
 import com.parallelarc.jarvis.stage.LocalStage
 import com.parallelarc.jarvis.stage.Mood
@@ -136,14 +126,18 @@ fun StatusPill(
     allowed: Boolean = true,
     onAllow: () -> Unit = {},
     onSetUp: () -> Unit = {},
-    onChangeOwner: (address: String?) -> Unit,
+    onRecoverPair: () -> Unit,
 ) {
     when {
         !allowed -> return ActionPill(stringResource(R.string.home_allow_bluetooth), onAllow, modifier)
         paired == false -> return ActionPill(stringResource(R.string.home_set_up), onSetUp, modifier)
         // Nearby and refusing the key would otherwise look asleep, with nothing to do about it.
         state.diagnosis == Diagnosis.EVICTED && state.link != LinkState.READY ->
-            return RefusedPill({ onChangeOwner((state.target?.link as? GlassesLink.Bluetooth)?.address) }, modifier)
+            return RefusedCapsule(
+                stringResource(R.string.key_refused_set_up_again),
+                onRecoverPair,
+                modifier,
+            )
     }
     val colors = Jarvis.colors
     val shown = shownBattery(mood, state.device?.battery, state.device?.case?.levelPercent(), remembered)
@@ -430,44 +424,6 @@ fun Places(
     }
 }
 
-/** The Meta AI app, the other app the glasses take as their owner. */
-private const val META_AI_PACKAGE = "com.facebook.stella"
-
-private fun metaAiInstalled(context: Context): Boolean = try {
-    context.packageManager.getPackageInfo(META_AI_PACKAGE, 0)
-    true
-} catch (_: PackageManager.NameNotFoundException) {
-    false
-}
-
-/** A refused key; with the Meta AI app installed, the likely cause, its sheet offers to remove it, then set up again. */
-@Composable
-private fun RefusedPill(onChangeOwner: () -> Unit, modifier: Modifier) {
-    val context = LocalContext.current
-    var metaAi by remember { mutableStateOf(metaAiInstalled(context)) }
-    // Checked again on the way back, since uninstalling it happens in the system's own page.
-    LifecycleResumeEffect(Unit) {
-        metaAi = metaAiInstalled(context)
-        onPauseOrDispose { }
-    }
-    // Closed again whenever Meta AI comes or goes, so a reinstall never opens it by itself.
-    var explaining by remember(metaAi) { mutableStateOf(false) }
-    if (!metaAi) return RefusedCapsule(stringResource(R.string.key_refused_set_up_again), onChangeOwner, modifier)
-    RefusedCapsule(stringResource(R.string.home_key_refused_meta_ai), { explaining = true }, modifier)
-    if (explaining) {
-        JarvisSheet({ explaining = false }) {
-            SheetTitle(stringResource(R.string.key_refused_meta_ai_title), stringResource(R.string.key_refused_meta_ai_text))
-            Column(Modifier.padding(horizontal = SIDE), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                WidePill(stringResource(R.string.key_refused_uninstall_meta_ai), { openAppPage(context, META_AI_PACKAGE) }, Modifier.fillMaxWidth())
-                WidePill(stringResource(R.string.key_refused_set_up_again), {
-                    explaining = false
-                    onChangeOwner()
-                }, Modifier.fillMaxWidth(), quiet = true)
-            }
-        }
-    }
-}
-
 /** The status capsule for a refused key: the error dot, what is wrong, and a tap to the fix. */
 @Composable
 private fun RefusedCapsule(text: String, onClick: () -> Unit, modifier: Modifier) {
@@ -501,7 +457,7 @@ fun moodWords(mood: Mood): Int = when (mood) {
 private const val FIRST_MS = 350f
 private const val STEP_MS = 80f
 private const val RISE_MS = 620f
-private const val ENTRANCE_MS = FIRST_MS + 3 * STEP_MS + RISE_MS
+private const val ENTRANCE_MS = FIRST_MS + 2 * STEP_MS + RISE_MS
 private const val THUMB_PX = 320
 private const val SHOT_PX = 720
 private const val MOMENT_WAIT_MS = 3_000L

@@ -11,9 +11,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
@@ -26,21 +24,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.parallelarc.jarvis.R
-import com.parallelarc.jarvis.core.connection.GlassesConnection
-import com.parallelarc.jarvis.core.connection.GlassesLink
 import com.parallelarc.jarvis.core.media.wifiDirectAllowed
 import com.parallelarc.jarvis.core.media.wifiDirectPermissions
 import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.notify.MirrorListener
-import com.parallelarc.jarvis.phone.SpotifySearch
-import com.parallelarc.jarvis.phone.associateCompanion
+import com.parallelarc.jarvis.notify.NotifyChoice
 import com.parallelarc.jarvis.phone.companionAssociated
 import com.parallelarc.jarvis.ui.JarvisIcons
 import com.parallelarc.jarvis.ui.allows
@@ -113,7 +108,14 @@ enum class Need(val title: Int, val why: Int) {
     }
 }
 
-fun missingNeeds(context: Context): List<Need> = Need.entries.filter { !it.granted(context) }
+/** Keep the permission list and the missing count in sync. Photo location is opt-in at import. */
+internal fun phoneNeeds(mirrorNotifications: Boolean): List<Need> = buildList {
+    add(Need.NEARBY)
+    add(Need.MIC)
+    add(Need.NOTIFY)
+    add(Need.WIFI)
+    if (mirrorNotifications) add(Need.LISTENER)
+}
 
 // A browser or a file manager installed it, not a store or adb.
 private fun installedFromFile(context: Context): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -121,19 +123,15 @@ private fun installedFromFile(context: Context): Boolean = Build.VERSION.SDK_INT
         .let { it == PackageInstaller.PACKAGE_SOURCE_DOWNLOADED_FILE || it == PackageInstaller.PACKAGE_SOURCE_LOCAL_FILE }
 
 @HiltViewModel
-class PhoneAccessModel @Inject constructor(private val connection: GlassesConnection, val spotify: SpotifySearch) : ViewModel() {
-    /** The glasses' Bluetooth address, once they are claimed. */
-    fun address(): String? = (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address
-}
+class PhoneAccessModel @Inject constructor(val notifyChoice: NotifyChoice) : ViewModel()
 
-/** Everything Jarvis asks of the phone, in one place: what is given, why each is wanted, one tap for the rest. */
 @Composable
 fun PhoneAccessScreen(model: PhoneAccessModel = hiltViewModel()) {
     val context = LocalContext.current
     val activity = LocalActivity.current
     var tick by remember { mutableIntStateOf(0) }
     var asked by remember { mutableStateOf<Need?>(null) }
-    var sheet by remember { mutableStateOf<String?>(null) }
+    val mirrorNotifications by model.notifyChoice.enabled.collectAsStateWithLifecycle()
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         // Refused for good: only Android's own page can grant it now.
         val need = asked
@@ -142,7 +140,6 @@ fun PhoneAccessScreen(model: PhoneAccessModel = hiltViewModel()) {
         ) openAppPage(context)
         tick++
     }
-    val companion = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { tick++ }
     LifecycleResumeEffect(Unit) {
         tick++
         onPauseOrDispose { }
@@ -151,7 +148,7 @@ fun PhoneAccessScreen(model: PhoneAccessModel = hiltViewModel()) {
     SettingsPage(stringResource(R.string.topic_phone), light = 0.35f) {
         item(key = "needs") {
             Rows(
-                *Need.entries.map { need ->
+                *phoneNeeds(mirrorNotifications).map { need ->
                     @Composable {
                         val granted = remember(tick) { need.granted(context) }
                         val restricted = remember(tick) { !granted && need.restricted(context) }
@@ -163,14 +160,8 @@ fun PhoneAccessScreen(model: PhoneAccessModel = hiltViewModel()) {
                             } else {
                                 ActionPill(stringResource(R.string.allow), {
                                     asked = need
-                                    val ask = need.ask(context)
-                                    when {
-                                        need == Need.COMPANION -> associateCompanion(
-                                            context, model.address(), { companion.launch(IntentSenderRequest.Builder(it).build()) }, { tick++ },
-                                        )
-                                        need == Need.LISTENER -> openListenerPage(context)
-                                        else -> launcher.launch(ask)
-                                    }
+                                    if (need == Need.LISTENER) openListenerPage(context)
+                                    else launcher.launch(need.ask(context))
                                 }, modifier = Modifier.padding(start = 12.dp))
                             }
                         }
@@ -178,29 +169,6 @@ fun PhoneAccessScreen(model: PhoneAccessModel = hiltViewModel()) {
                 }.toTypedArray(),
             )
         }
-        item(key = "spotify") {
-            val id = remember(sheet) { model.spotify.clientId }
-            val secret = remember(sheet) { model.spotify.clientSecret }
-            Column {
-                SectionLabel(stringResource(R.string.spotify_title))
-                Rows(
-                    { ValueRow(stringResource(R.string.spotify_client_id), id.ifEmpty { null }, onClick = { sheet = "id" }) },
-                    { ValueRow(stringResource(R.string.spotify_client_secret), if (secret.isEmpty()) null else "••••••", onClick = { sheet = "secret" }) },
-                )
-            }
-        }
-    }
-
-    when (sheet) {
-        "id" -> TextSheet(
-            stringResource(R.string.spotify_client_id), model.spotify.clientId,
-            onSave = { model.spotify.clientId = it }, onDismiss = { sheet = null },
-        )
-        "secret" -> TextSheet(
-            stringResource(R.string.spotify_client_secret), model.spotify.clientSecret,
-            onSave = { model.spotify.clientSecret = it }, onDismiss = { sheet = null },
-            secret = true, keyboard = KeyboardType.Password,
-        )
     }
 }
 

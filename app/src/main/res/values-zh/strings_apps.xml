@@ -20,5 +20,5 @@
     <string name="apps_build">为你的眼镜开发</string>
     <string name="apps_sheet_none">现在它不能做任何事。</string>
     <string name="apps_done">完成</string>
-    <string name="search_words_apps">vdk,开发者,开发者模式,kit,网络,mcp,代理,程序,权限,访问,令牌</string>
+    <string name="search_words_apps">权限,访问,网页应用,授权</string>
 </resources>

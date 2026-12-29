@@ -71,30 +71,24 @@ import com.parallelarc.jarvis.home.HomeScreen
 import com.parallelarc.jarvis.jarvis.JARVIS_BOTTOM_BAR_HEIGHT
 import com.parallelarc.jarvis.jarvis.JarvisChatScreen
 import com.parallelarc.jarvis.jarvis.JarvisChatViewModel
-import com.parallelarc.jarvis.language.LanguageScreen
 import com.parallelarc.jarvis.log.EventLogScreen
 import com.parallelarc.jarvis.log.RequestLogScreen
 import com.parallelarc.jarvis.login.NativeLoginPage
 import com.parallelarc.jarvis.media.LiveScreen
 import com.parallelarc.jarvis.media.LiveSettingsScreen
-import com.parallelarc.jarvis.metaai.LiveSessionScreen
-import com.parallelarc.jarvis.metaai.MemoriesScreen
-import com.parallelarc.jarvis.metaai.MetaAiScreen
 import com.parallelarc.jarvis.settings.AboutScreen
 import com.parallelarc.jarvis.settings.AccountsScreen
 import com.parallelarc.jarvis.settings.AdvancedScreen
-import com.parallelarc.jarvis.settings.AppsScreen
 import com.parallelarc.jarvis.settings.AssistantSettingsScreen
 import com.parallelarc.jarvis.settings.BackupScreen
 import com.parallelarc.jarvis.settings.FlagsScreen
 import com.parallelarc.jarvis.settings.GlassesPage
-import com.parallelarc.jarvis.settings.IntegrationScreen
-import com.parallelarc.jarvis.settings.IntegrationsScreen
 import com.parallelarc.jarvis.settings.LocalBack
 import com.parallelarc.jarvis.settings.NotifyAppsScreen
 import com.parallelarc.jarvis.settings.PhoneAccessScreen
 import com.parallelarc.jarvis.settings.SettingsGroupScreen
 import com.parallelarc.jarvis.settings.SettingsScreen
+import com.parallelarc.jarvis.settings.Topic
 import com.parallelarc.jarvis.settings.TopicScreen
 import com.parallelarc.jarvis.settings.WakeWordScreen
 import com.parallelarc.jarvis.settings.WifiNetworksScreen
@@ -239,7 +233,7 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
             val key: NavKey = when (place) {
                 MainActivity.OPEN_GALLERY -> MediaKey
                 MainActivity.OPEN_JARVIS_CHAT, MainActivity.OPEN_META_AI -> JarvisChatKey
-                MainActivity.OPEN_ACCOUNTS -> AccountsKey
+                MainActivity.OPEN_ACCOUNTS -> if (BuildConfig.DEBUG) AccountsKey else return@collect
                 MainActivity.OPEN_LIVE -> LiveKey
                 else -> return@collect
             }
@@ -296,14 +290,13 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                         HomeScreen(
                             returning = homeReturn,
                             onSetUp = { backStack.add(OnboardingKey()) },
-                            onChangeOwner = { backStack.add(OnboardingKey(login = true, address = it)) },
+                            onRecoverPair = { backStack.add(BackupKey()) },
                             onMedia = { backStack.add(MediaKey) },
                             onLive = {
                                 homeReturn.toTop = true
                                 backStack.add(LiveKey)
                             },
                             onJarvisSettings = { open(AssistantSettingsKey) },
-                            onPrompter = { backStack.add(PrompterKey) },
                         )
                     }
                     entry<JarvisChatKey>(metadata = crossFade(SETTINGS_FADE_MS)) {
@@ -334,15 +327,22 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                     }
                     entry<LoginKey> { NativeLoginPage(onDone = back) }
                     entry<EventLogKey> { EventLogScreen() }
-                    entry<RequestLogKey> { RequestLogScreen() }
+                    entry<RequestLogKey> {
+                        if (BuildConfig.DEBUG) RequestLogScreen() else LaunchedEffect(Unit) { back() }
+                    }
                     entry<MediaKey> { GalleryScreen() }
                     entry<SettingsKey>(metadata = crossFade(SETTINGS_FADE_MS)) {
                         SettingsScreen(open = open)
                     }
-                    entry<TopicKey> { TopicScreen(it.name, open) }
+                    entry<TopicKey> { key ->
+                        val topic = Topic.entries.firstOrNull { it.name == key.name }
+                        if (topic in Topic.deviceTopics || (BuildConfig.DEBUG && topic == Topic.BAND)) TopicScreen(key.name, open)
+                        else LaunchedEffect(Unit) { back() }
+                    }
                     entry<AdvancedKey> { AdvancedScreen(open) }
-                    entry<AppsKey> { AppsScreen() }
-                    entry<SettingsGroupKey> { SettingsGroupScreen(it.group) }
+                    entry<SettingsGroupKey> {
+                        if (BuildConfig.DEBUG) SettingsGroupScreen(it.group) else LaunchedEffect(Unit) { back() }
+                    }
                     entry<GlassesKey> { GlassesPage(open) }
                     entry<BackupKey> { key ->
                         BackupScreen(
@@ -359,19 +359,17 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                     entry<NotifyAppsKey> { NotifyAppsScreen() }
                     entry<PrompterKey> { PrompterScreen() }
                     // An Android saved back stack may still contain a retired screen.
+                    entry<AppsKey> { LaunchedEffect(Unit) { back() } }
                     entry<GesturesKey> { LaunchedEffect(Unit) { back() } }
                     entry<CaptionsKey> { LaunchedEffect(Unit) { back() } }
                     entry<WifiNetworksKey> { WifiNetworksScreen() }
-                    entry<AccountsKey> { AccountsScreen() }
-                    entry<MetaAiKey> {
-                        MetaAiScreen(
-                            onSettings = { backStack.add(AssistantSettingsKey) },
-                            onMemories = { backStack.add(MemoriesKey) },
-                            onSession = { backStack.add(LiveSessionKey(it)) },
-                        )
+                    entry<AccountsKey> {
+                        if (BuildConfig.DEBUG) AccountsScreen() else LaunchedEffect(Unit) { back() }
                     }
-                    entry<MemoriesKey> { MemoriesScreen() }
-                    entry<LiveSessionKey> { key -> LiveSessionScreen(key.conversation, onMemories = { backStack.add(MemoriesKey) }) }
+                    // Old back stacks can still contain the standalone assistant and its tools.
+                    entry<MetaAiKey> { LaunchedEffect(Unit) { back() } }
+                    entry<MemoriesKey> { LaunchedEffect(Unit) { back() } }
+                    entry<LiveSessionKey> { LaunchedEffect(Unit) { back() } }
                     entry<LiveKey>(metadata = crossFade(LIVE_FADE_MS)) {
                         LiveScreen(
                             onClose = { streamed ->
@@ -384,17 +382,17 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                     }
                     entry<LiveSettingsKey> { LiveSettingsScreen() }
                     entry<MirrorKey> { LaunchedEffect(Unit) { back() } }
-                    entry<LanguageKey> { LanguageScreen() }
-                    entry<FlagsKey> { FlagsScreen() }
+                    entry<LanguageKey> { LaunchedEffect(Unit) { back() } }
+                    entry<FlagsKey> {
+                        if (BuildConfig.DEBUG) FlagsScreen() else LaunchedEffect(Unit) { back() }
+                    }
                     entry<ConversationFocusKey> { ConversationFocusScreen() }
                     entry<HearingCorrectionKey> { HearingCorrectionScreen(open) }
                     entry<HearingTestKey> { HearingTestScreen() }
                     entry<WakeWordKey> { WakeWordScreen() }
                     entry<AssistantSettingsKey> { AssistantSettingsScreen(open) }
-                    entry<IntegrationsKey> { IntegrationsScreen(open) }
-                    entry<IntegrationKey> { key ->
-                        IntegrationScreen(key.id, onGone = { if (backStack.lastOrNull() == key) backStack.removeLastOrNull() })
-                    }
+                    entry<IntegrationsKey> { LaunchedEffect(Unit) { back() } }
+                    entry<IntegrationKey> { LaunchedEffect(Unit) { back() } }
                 },
             )
             AnimatedVisibility(

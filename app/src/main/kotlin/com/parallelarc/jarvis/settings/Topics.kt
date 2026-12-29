@@ -5,31 +5,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.parallelarc.jarvis.R
-import com.parallelarc.jarvis.core.connection.isDisplayProduct
 import com.parallelarc.jarvis.core.settings.GlassesSettings
+import com.parallelarc.jarvis.core.settings.offeredOn
 import com.parallelarc.jarvis.features.Feature
 import com.parallelarc.jarvis.home.LastSeen
 import com.parallelarc.jarvis.ui.JarvisIcons
 
 /** The curated settings, by what they are about, in the sections a topic page shows. */
 enum class Topic(val title: Int, val icon: ImageVector, val sections: List<Pair<Int?, List<String>>> = emptyList()) {
-    META_AI(
-        R.string.topic_meta_ai, JarvisIcons.Voice,
-        listOf(
-            null to listOf(
-                "assistant_enabled", "wakeword_enabled", "wakeword_sound_enabled", "assistant_follow_up_enabled",
-                "natural_invocation_enabled", "live_ai_enabled", "detailed_responses_live_ai_enabled", "live_ai_voice_only",
-                "blv_scene_reader_enabled",
-            ),
-        ),
-    ),
-    LANGUAGE(R.string.topic_language, JarvisIcons.Globe, listOf(null to listOf("tts_speak_speed"))),
+    META_AI(R.string.topic_meta_ai, JarvisIcons.Voice),
     NOTIFICATIONS(
         R.string.topic_notifications, JarvisIcons.Bell,
         listOf(
             R.string.section_on_glasses to listOf("sg_do_not_disturb", "attention_deferral_user_enabled", "notification_led_brightness", "smart_reply_enabled"),
-            R.string.section_calls to listOf("user_setup_ica_toggle_enabled", "enable_calling_with_meta_ai", "mute_announcements_default_duration"),
-            R.string.section_calendar to listOf("enable_calendar_event_alert", "enable_calendar_event_alert_announce_details"),
+            R.string.section_calls to listOf("user_setup_ica_toggle_enabled", "mute_announcements_default_duration"),
         ),
     ),
     CONTROLS(
@@ -37,11 +26,10 @@ enum class Topic(val title: Int, val icon: ImageVector, val sections: List<Pair<
         listOf(
             R.string.section_capture_button to listOf(
                 "capture_button_short_long_press", "capture_mode", "assignable_action_button_short_press_mapping", "assignable_action_button_long_press_mapping",
-                "action_button_assistant_custom_prompt",
             ),
             R.string.section_touchpad to listOf(
                 "captouch_enabled", "tap_and_hold_mapping", "quick_actions", "sg_captouch_invert_swipe_direction_horizontal",
-                "sg_captouch_invert_swipe_direction_vertical", "wake_handedness", "spotify_tap_enabled",
+                "sg_captouch_invert_swipe_direction_vertical", "wake_handedness",
             ),
         ),
     ),
@@ -70,7 +58,6 @@ enum class Topic(val title: Int, val icon: ImageVector, val sections: List<Pair<
         ),
     ),
     PHOTOS(R.string.topic_photos, JarvisIcons.Gallery),
-    LIVE(R.string.topic_live, JarvisIcons.Live),
     PRIVACY(
         R.string.topic_privacy, JarvisIcons.Shield,
         listOf(
@@ -90,26 +77,25 @@ enum class Topic(val title: Int, val icon: ImageVector, val sections: List<Pair<
     val keys: List<String> = sections.flatMap { it.second }
 
     companion object {
-        /** The main page's cards. */
+        /** Settings cards below the dedicated Jarvis assistant row. */
         val CARDS = listOf(
-            listOf(META_AI, LANGUAGE),
-            listOf(NOTIFICATIONS, CONTROLS, BAND, SOUND, HEARING, WEAR),
-            listOf(CAMERA, PHOTOS, LIVE),
+            listOf(NOTIFICATIONS, CONTROLS, SOUND, HEARING, WEAR),
+            listOf(CAMERA, PHOTOS),
             listOf(PRIVACY, PHONE),
         )
 
-        fun of(key: String): Topic? = entries.firstOrNull { key in it.keys }
+        val deviceTopics = CARDS.flatten()
+
+        fun of(key: String): Topic? = deviceTopics.firstOrNull { key in it.keys }
     }
 }
 
 /** A tile's icon: the setting's own where it has one, else its topic's. */
 fun tileIcon(id: String): ImageVector = when (id) {
     "g:sg_do_not_disturb" -> JarvisIcons.Moon
-    "g:wakeword_enabled", "v:audio_input" -> JarvisIcons.Voice
     "v:notifications" -> JarvisIcons.Bell
     "g:battery_saver_mode_enabled" -> JarvisIcons.Battery
     "g:wear_detection_enabled" -> JarvisIcons.Glasses
-    "g:camera_use_enabled", "v:always_photo" -> JarvisIcons.Camera
     "g:sg_headphone_mode_enabled", "g:spatial_media_enabled" -> JarvisIcons.Speaker
     else -> when (val p = pinOf(id)) {
         is GlassesPin -> Topic.of(p.key)?.icon
@@ -129,9 +115,9 @@ internal fun rememberProduct(settings: GlassesSettings, lastSeen: LastSeen): Int
     return state.product ?: seen
 }
 
-/** Whether [product] has anything on this topic: the band is the Display's, and hearing is nothing but features. */
-fun Topic.shownOn(product: Int?): Boolean = when (this) {
-    Topic.BAND -> isDisplayProduct(product)
-    Topic.HEARING -> Feature.entries.any { it.topic == Topic.HEARING && it.offeredOn(product) }
-    else -> true
-}
+/** Only sections in the device cards can supply search results or shortcuts. */
+fun Topic.shownOn(product: Int?): Boolean = this in Topic.deviceTopics &&
+    (this != Topic.HEARING || Feature.entries.any { it.topic == Topic.HEARING && it.offeredOn(product) })
+
+internal fun GlassesSettings.offeredInSettings(key: String, product: Int?): Boolean =
+    Topic.of(key)?.shownOn(product) == true && key in specs && specOf(this, key).offeredOn(product)
