@@ -108,8 +108,8 @@ enum class Need(val title: Int, val why: Int) {
     }
 }
 
-/** Keep the permission list and the missing count in sync. Photo location is opt-in at import. */
-internal fun phoneNeeds(mirrorNotifications: Boolean): List<Need> = buildList {
+/** Keep the permission list and the missing count in sync. Notification mirroring is locked off. */
+internal fun phoneNeeds(mirrorNotifications: Boolean = false): List<Need> = buildList {
     add(Need.NEARBY)
     add(Need.MIC)
     add(Need.NOTIFY)

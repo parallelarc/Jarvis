@@ -7,22 +7,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NeuTtsTest {
-    @Test fun selectedVoiceSurvivesRestartWithoutSubstitution() {
+    @Test fun bundledBuildsLockSpeechToOfflineMeiAcrossUpgrades() {
         assertEquals(listOf("mei", "xiaoai"), SpeechVoice.entries.map { it.id })
         assertEquals("neutts", SpeechVoice.MEI.backend)
         assertEquals("xiaomi", SpeechVoice.XIAO_AI.backend)
-        assertEquals(SpeechVoice.MEI, SpeechVoice.saved(null, bundled = true))
-        assertEquals(SpeechVoice.XIAO_AI, SpeechVoice.saved(null, bundled = false))
-        for (voice in SpeechVoice.entries) {
-            assertEquals(voice, SpeechVoice.saved(voice.id, bundled = true))
-            assertEquals(voice, SpeechVoice.saved(voice.id, bundled = false))
-        }
-    }
-
-    @Test fun retiredLocalVoicesStayLocalOnUpgrade() {
-        for (id in listOf("wei", "hao")) {
-            assertEquals(SpeechVoice.MEI, SpeechVoice.saved(id, bundled = true))
-            assertEquals(SpeechVoice.MEI, SpeechVoice.saved(id, bundled = false))
+        assertEquals(SpeechVoice.MEI, SpeechVoice.resolved(bundled = true))
+        assertEquals(SpeechVoice.XIAO_AI, SpeechVoice.resolved(bundled = false))
+        for (saved in listOf(null, "", "mei", "xiaoai", "wei", "hao")) {
+            assertEquals(SpeechVoice.MEI, SpeechVoice.saved(saved, bundled = true))
+            assertEquals(SpeechVoice.XIAO_AI, SpeechVoice.saved(saved, bundled = false))
         }
     }
 

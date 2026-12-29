@@ -61,10 +61,6 @@ import com.parallelarc.jarvis.core.connection.GlassesTarget
 import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.core.identity.IdentityStore
 import com.parallelarc.jarvis.device.DeviceScreen
-import com.parallelarc.jarvis.display.PrompterScreen
-import com.parallelarc.jarvis.features.ConversationFocusScreen
-import com.parallelarc.jarvis.features.HearingCorrectionScreen
-import com.parallelarc.jarvis.features.HearingTestScreen
 import com.parallelarc.jarvis.gallery.GalleryScreen
 import com.parallelarc.jarvis.home.HomeReturn
 import com.parallelarc.jarvis.home.HomeScreen
@@ -74,8 +70,6 @@ import com.parallelarc.jarvis.jarvis.JarvisChatViewModel
 import com.parallelarc.jarvis.log.EventLogScreen
 import com.parallelarc.jarvis.log.RequestLogScreen
 import com.parallelarc.jarvis.login.NativeLoginPage
-import com.parallelarc.jarvis.media.LiveScreen
-import com.parallelarc.jarvis.media.LiveSettingsScreen
 import com.parallelarc.jarvis.settings.AboutScreen
 import com.parallelarc.jarvis.settings.AccountsScreen
 import com.parallelarc.jarvis.settings.AdvancedScreen
@@ -84,7 +78,6 @@ import com.parallelarc.jarvis.settings.BackupScreen
 import com.parallelarc.jarvis.settings.FlagsScreen
 import com.parallelarc.jarvis.settings.GlassesPage
 import com.parallelarc.jarvis.settings.LocalBack
-import com.parallelarc.jarvis.settings.NotifyAppsScreen
 import com.parallelarc.jarvis.settings.PhoneAccessScreen
 import com.parallelarc.jarvis.settings.SettingsGroupScreen
 import com.parallelarc.jarvis.settings.SettingsScreen
@@ -234,7 +227,6 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                 MainActivity.OPEN_GALLERY -> MediaKey
                 MainActivity.OPEN_JARVIS_CHAT, MainActivity.OPEN_META_AI -> JarvisChatKey
                 MainActivity.OPEN_ACCOUNTS -> if (BuildConfig.DEBUG) AccountsKey else return@collect
-                MainActivity.OPEN_LIVE -> LiveKey
                 else -> return@collect
             }
             if (backStack.lastOrNull() == key) return@collect
@@ -244,7 +236,6 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                 backStack.add(JarvisChatKey)
                 return@collect
             }
-            if (key == LiveKey) homeReturn.toTop = true
             backStack.add(key)
         }
     }
@@ -292,10 +283,6 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                             onSetUp = { backStack.add(OnboardingKey()) },
                             onRecoverPair = { backStack.add(BackupKey()) },
                             onMedia = { backStack.add(MediaKey) },
-                            onLive = {
-                                homeReturn.toTop = true
-                                backStack.add(LiveKey)
-                            },
                             onJarvisSettings = { open(AssistantSettingsKey) },
                         )
                     }
@@ -335,7 +322,7 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                     }
                     entry<TopicKey> { key ->
                         val topic = Topic.entries.firstOrNull { it.name == key.name }
-                        if (topic in Topic.deviceTopics || (BuildConfig.DEBUG && topic == Topic.BAND)) TopicScreen(key.name, open)
+                        if (BuildConfig.DEBUG && topic == Topic.BAND) TopicScreen(key.name, open)
                         else LaunchedEffect(Unit) { back() }
                     }
                     entry<AdvancedKey> { AdvancedScreen(open) }
@@ -355,9 +342,9 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                     }
                     entry<AboutKey> { AboutScreen() }
                     entry<PhoneAccessKey> { PhoneAccessScreen() }
-                    entry<NotifyAppsKey> { NotifyAppsScreen() }
-                    entry<PrompterKey> { PrompterScreen() }
                     // An Android saved back stack may still contain a retired screen.
+                    entry<NotifyAppsKey> { LaunchedEffect(Unit) { back() } }
+                    entry<PrompterKey> { LaunchedEffect(Unit) { back() } }
                     entry<AppsKey> { LaunchedEffect(Unit) { back() } }
                     entry<GesturesKey> { LaunchedEffect(Unit) { back() } }
                     entry<CaptionsKey> { LaunchedEffect(Unit) { back() } }
@@ -369,27 +356,18 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                     entry<MetaAiKey> { LaunchedEffect(Unit) { back() } }
                     entry<MemoriesKey> { LaunchedEffect(Unit) { back() } }
                     entry<LiveSessionKey> { LaunchedEffect(Unit) { back() } }
-                    entry<LiveKey>(metadata = crossFade(LIVE_FADE_MS)) {
-                        LiveScreen(
-                            onClose = { streamed ->
-                                if (streamed) homeReturn.fromLive = true
-                                back()
-                            },
-                            onSettings = { backStack.add(LiveSettingsKey) },
-                            onOpen = { backStack.add(MediaKey) },
-                        )
-                    }
-                    entry<LiveSettingsKey> { LiveSettingsScreen() }
+                    entry<LiveKey> { LaunchedEffect(Unit) { back() } }
+                    entry<LiveSettingsKey> { LaunchedEffect(Unit) { back() } }
                     entry<MirrorKey> { LaunchedEffect(Unit) { back() } }
                     entry<LanguageKey> { LaunchedEffect(Unit) { back() } }
                     entry<FlagsKey> {
                         if (BuildConfig.DEBUG) FlagsScreen() else LaunchedEffect(Unit) { back() }
                     }
-                    entry<ConversationFocusKey> { ConversationFocusScreen() }
-                    entry<HearingCorrectionKey> { HearingCorrectionScreen(open) }
-                    entry<HearingTestKey> { HearingTestScreen() }
+                    entry<ConversationFocusKey> { LaunchedEffect(Unit) { back() } }
+                    entry<HearingCorrectionKey> { LaunchedEffect(Unit) { back() } }
+                    entry<HearingTestKey> { LaunchedEffect(Unit) { back() } }
                     entry<WakeWordKey> { WakeWordScreen() }
-                    entry<AssistantSettingsKey> { AssistantSettingsScreen(open) }
+                    entry<AssistantSettingsKey> { AssistantSettingsScreen() }
                     entry<IntegrationsKey> { LaunchedEffect(Unit) { back() } }
                     entry<IntegrationKey> { LaunchedEffect(Unit) { back() } }
                 },
@@ -508,7 +486,6 @@ private fun BottomTabItem(
     }
 }
 
-private const val LIVE_FADE_MS = 260
 private const val SETTINGS_FADE_MS = 220
 private const val ENTER_MS = 420
 private const val LEAVE_MS = 180

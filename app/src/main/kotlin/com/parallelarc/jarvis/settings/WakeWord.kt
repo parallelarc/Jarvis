@@ -296,9 +296,12 @@ private fun WakeStepContent(step: WakeStep, phrase: String, model: WakeWordModel
             val phase by model.phase.collectAsStateWithLifecycle()
             val state by model.settings.state.collectAsStateWithLifecycle()
             val linked = phase == AssistantPhase.LISTENING || phase == AssistantPhase.THINKING || phase == AssistantPhase.SPEAKING
-            val on = (state.stored[CWW_KEY] ?: model.settings.value(CWW_KEY))?.let { asBool(it) } == true
             val currentVoice = state.stored[VOICE_KEY] ?: model.settings.value(VOICE_KEY)
             val isEnUsWakeEngine = currentVoice?.startsWith("en_US") == true
+            // Automatically ensure the glasses' low-power wake engine is ready without exposing technical switches.
+            LaunchedEffect(linked, isEnUsWakeEngine) {
+                if (linked && !isEnUsWakeEngine) model.enableHardwareWakeEngine()
+            }
             StoryWords(stringResource(R.string.ww_phrase_title), null)
             Box(Modifier.padding(top = 20.dp)) {
                 ChoicePill(phrase.ifEmpty { stringResource(R.string.ww_phrase) }, edit)
@@ -313,28 +316,16 @@ private fun WakeStepContent(step: WakeStep, phrase: String, model: WakeWordModel
                 }
             }
             Text(
-                text = "提示：点击继续并录制 3 遍采样时，请对着眼镜自然说出「嘿 贾维斯」或「Hey Jarvis」。眼镜低功耗离线芯片会自动记住你的声音（不影响贾维斯使用中文音色回复）。",
+                text = "录制 3 遍唤醒语后，眼镜即可离线唤醒 Jarvis（回答仍使用中文语音播报）。",
                 style = Jarvis.type.label,
                 color = Jarvis.colors.textSecondary,
                 modifier = Modifier.padding(top = 10.dp),
             )
-            // The glasses use a custom phrase only in en_US.
-            if (!isEnUsWakeEngine) {
-                Text(stringResource(R.string.ww_english), style = Jarvis.type.label, color = Jarvis.colors.textSecondary, modifier = Modifier.padding(top = 10.dp))
-                Box(Modifier.padding(top = 8.dp)) {
-                    ActionPill("一键切换眼镜离线唤醒引擎至美式音素", model::enableHardwareWakeEngine, quiet = false)
-                }
-            }
-            val host = LocalHost.current
             // The headset fallback records with the phone's microphone permission: ask before the first take (#175).
             val context = LocalContext.current
             val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { model.begin() }
             val begin = { if (Need.MIC.granted(context)) model.begin() else askMic.launch(Manifest.permission.RECORD_AUDIO) }
             Row(Modifier.padding(top = 28.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (on) {
-                    WidePill(stringResource(R.string.ww_turn_off), model::turnOff, quiet = true, enabled = host.ready && CWW_KEY !in state.pending)
-                    Spacer(Modifier.width(12.dp))
-                }
                 WidePill(stringResource(R.string.ww_continue), begin, Modifier.weight(1f), enabled = linked && WakeWordModel.validPhrase(phrase))
             }
             when (phase) {

@@ -38,16 +38,21 @@ internal val AutoImport.title: Int
         AutoImport.OFF -> R.string.import_off
     }
 
-/** The person's choice, kept on the phone. Charging is the default: the glasses are idle and on power then. */
+/** Locked to CHARGING: automatic imports run while glasses are idle on power and never hijack Wi-Fi Direct mid-conversation. */
 @Singleton
 class ImportChoice @Inject constructor(@ApplicationContext context: Context) {
     private val prefs = context.getSharedPreferences("import", Context.MODE_PRIVATE)
-    private val _mode = MutableStateFlow(runCatching { AutoImport.valueOf(prefs.getString(KEY, null) ?: "") }.getOrDefault(AutoImport.CHARGING))
+    private val _mode = MutableStateFlow(AutoImport.CHARGING)
     val mode: StateFlow<AutoImport> = _mode.asStateFlow()
 
+    init {
+        if (prefs.getString(KEY, null) != AutoImport.CHARGING.name) {
+            prefs.edit().putString(KEY, AutoImport.CHARGING.name).apply()
+        }
+    }
+
     fun set(mode: AutoImport) {
-        _mode.value = mode
-        prefs.edit().putString(KEY, mode.name).apply()
+        // Locked to CHARGING by product policy.
     }
 
     private companion object {

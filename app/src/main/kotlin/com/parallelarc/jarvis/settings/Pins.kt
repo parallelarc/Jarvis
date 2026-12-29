@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
 /** The quick tiles, in order: "g:<key>" for a glasses setting, "v:<id>" for one of Jarvis's own, "f:<id>" for a feature. */
@@ -78,39 +78,44 @@ class JarvisToggle(
     val set: (Boolean) -> Unit,
 )
 
-/** Whether the phone steadies the videos the glasses did not: the user's choice, else on for Gen 2 and while the product is unknown. */
+/** Whether the phone steadies videos the glasses did not: automatically enabled for Gen 2 and while the product is unknown. */
 @Singleton
 class PhoneSteady @Inject constructor(@ApplicationContext context: Context, settings: GlassesSettings) {
     private val prefs = context.getSharedPreferences("steady", Context.MODE_PRIVATE)
-    private val choice = MutableStateFlow(if (prefs.contains(KEY)) prefs.getBoolean(KEY, true) else null)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    val on: StateFlow<Boolean> = combine(choice, settings.state) { c, s -> resolve(c, s.product) }
-        .stateIn(scope, SharingStarted.Eagerly, resolve(choice.value, settings.state.value.product))
+    init {
+        if (prefs.contains(KEY)) prefs.edit().remove(KEY).apply()
+    }
+
+    val on: StateFlow<Boolean> = settings.state.map { resolve(it.product) }
+        .stateIn(scope, SharingStarted.Eagerly, resolve(settings.state.value.product))
 
     fun set(on: Boolean) {
-        choice.value = on
-        prefs.edit().putBoolean(KEY, on).apply()
+        // Locked to model-automatic stabilization by product policy.
     }
 
     private companion object {
         const val KEY = "on"
 
         // 266 is the Ray-Ban Meta Gen 2, the one the phone stabilizer was calibrated on.
-        fun resolve(choice: Boolean?, product: Int?) = choice ?: (product == null || product == 266)
+        fun resolve(product: Int?) = product == null || product == 266
     }
 }
 
-/** Whether imported captures stay on the glasses; off by default, as the Meta app deletes them (#153). */
+/** Imported captures are cleared from glasses after transfer to avoid filling device storage. */
 @Singleton
 class KeepOnGlasses @Inject constructor(@ApplicationContext context: Context) {
     private val prefs = context.getSharedPreferences("keep_on_glasses", Context.MODE_PRIVATE)
-    private val choice = MutableStateFlow(prefs.getBoolean(KEY, false))
+    private val choice = MutableStateFlow(false)
     val on: StateFlow<Boolean> = choice
 
+    init {
+        if (prefs.getBoolean(KEY, false)) prefs.edit().putBoolean(KEY, false).apply()
+    }
+
     fun set(on: Boolean) {
-        choice.value = on
-        prefs.edit().putBoolean(KEY, on).apply()
+        // Locked off by product policy.
     }
 
     private companion object {

@@ -16,20 +16,19 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation3.runtime.NavKey
 import com.parallelarc.jarvis.R
-import com.parallelarc.jarvis.WakeWordKey
+import com.parallelarc.jarvis.core.media.localNetworkAllowed
 import com.parallelarc.jarvis.jarvis.JarvisBridge
 import com.parallelarc.jarvis.jarvis.JarvisSettingsSection
-import com.parallelarc.jarvis.core.media.localNetworkAllowed
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 
 @HiltViewModel
 class AssistantViewModel @Inject constructor(val jarvis: JarvisBridge) : ViewModel()
 
+/** Mac connection status and optional fallback address; all voice & display behaviors stay at their optimal defaults. */
 @Composable
-fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = hiltViewModel()) {
+fun AssistantSettingsScreen(model: AssistantViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val activity = LocalActivity.current
     var hearing by rememberOnResume { Need.MIC.granted(context) }
@@ -44,9 +43,9 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
         if (!granted && Build.VERSION.SDK_INT >= 37 && activity?.shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_LOCAL_NETWORK) == false) openAppPage(context)
     }
     val config by model.jarvis.config.collectAsStateWithLifecycle()
-    val needsLan = !lanAllowed && config.enabled && isLocalAddress(config.serverUrl)
+    val needsLan = !lanAllowed && isLocalAddress(config.serverUrl)
 
-    SettingsPage(stringResource(R.string.topic_meta_ai)) {
+    SettingsPage(stringResource(R.string.mac_connection_title)) {
         if (!hearing || needsLan) {
             item(key = "main") {
                 Rows(
@@ -63,6 +62,6 @@ fun AssistantSettingsScreen(open: (NavKey) -> Unit, model: AssistantViewModel = 
                 )
             }
         }
-        item(key = "jarvis_bridge") { JarvisSettingsSection(model.jarvis, onOpenWakeWord = { open(WakeWordKey) }) }
+        item(key = "jarvis_bridge") { JarvisSettingsSection(model.jarvis) }
     }
 }

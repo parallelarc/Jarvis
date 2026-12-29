@@ -77,14 +77,10 @@ enum class Topic(val title: Int, val icon: ImageVector, val sections: List<Pair<
     val keys: List<String> = sections.flatMap { it.second }
 
     companion object {
-        /** Settings cards below the dedicated Jarvis assistant row. */
-        val CARDS = listOf(
-            listOf(NOTIFICATIONS, CONTROLS, SOUND, HEARING, WEAR),
-            listOf(CAMERA, PHOTOS),
-            listOf(PRIVACY, PHONE),
-        )
+        /** Legacy firmware settings topics are retired from the user-facing phone UI. */
+        val CARDS: List<List<Topic>> = emptyList()
 
-        val deviceTopics = CARDS.flatten()
+        val deviceTopics: List<Topic> = emptyList()
 
         fun of(key: String): Topic? = deviceTopics.firstOrNull { key in it.keys }
     }

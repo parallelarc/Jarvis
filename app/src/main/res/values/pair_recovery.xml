@@ -32,4 +32,6 @@
     <string name="pair_keep">Keep current pairing</string>
     <string name="backup_restore_keys_kept">Other saved keys and accounts will be restored. The pairing already on this phone stays unchanged.</string>
     <string name="pair_backup_saved">Encrypted pairing backup saved.</string>
+    <string name="pair_backup_screen_title">Pairing backup</string>
+    <string name="pair_backup_connect_hint">Connect your glasses to export an encrypted pairing backup.</string>
 </resources>

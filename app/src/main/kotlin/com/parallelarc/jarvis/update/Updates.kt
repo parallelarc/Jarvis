@@ -35,8 +35,12 @@ class Updates @Inject constructor(@ApplicationContext private val context: Conte
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loop: Job? = null
 
-    private val _enabled = MutableStateFlow(prefs.getBoolean(KEY_ENABLED, true))
+    private val _enabled = MutableStateFlow(true)
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
+
+    init {
+        if (!prefs.getBoolean(KEY_ENABLED, true)) prefs.edit().putBoolean(KEY_ENABLED, true).apply()
+    }
 
     private val _newer = MutableStateFlow(if (BuildConfig.TAGGED && _enabled.value) saved()?.takeIf { newerThan(it.version, BuildConfig.VERSION_NAME) } else null)
     /** The latest release, when it is newer than this build. */
@@ -53,9 +57,7 @@ class Updates @Inject constructor(@ApplicationContext private val context: Conte
     }
 
     fun setEnabled(on: Boolean) {
-        _enabled.value = on
-        prefs.edit().putBoolean(KEY_ENABLED, on).apply()
-        if (on) scope.launch { check() } else _newer.value = null
+        // Locked on by product policy.
     }
 
     private fun check() {

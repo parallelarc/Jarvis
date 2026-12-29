@@ -502,7 +502,10 @@
     <string name="settings_notifications_locked">Only while the phone is locked</string>
     <string name="settings_notifications_locked_sub">While you use the phone, its notifications stay on it.</string>
 
-    <string name="topic_meta_ai">Jarvis Assistant</string>
+    <string name="topic_meta_ai">Mac connection</string>
+    <string name="mac_connection_title">Mac connection</string>
+    <string name="wake_word_row_title">Wake word</string>
+    <string name="wake_word_unset">Not set</string>
     <string name="topic_language">Language and voice</string>
     <string name="topic_notifications">Notifications and calls</string>
     <string name="topic_controls">Controls</string>
@@ -1081,7 +1084,7 @@
     <string name="ww_done_body">Say “%1$s” to wake the glasses.</string>
     <string name="ww_failed_title">The glasses did not take it</string>
     <string name="ww_failed_body">Try again with the glasses on, in a quiet place.</string>
-    <string name="ww_no_link">Turn on “Answer with your model” first.</string>
+    <string name="ww_no_link">Connect your glasses first.</string>
     <string name="ww_turn_off">Turn off</string>
     <string name="feature_gc">Group conversations</string>
     <string name="feature_gc_about">Talk with a few people nearby who wear Meta glasses, glasses to glasses. Without Meta\'s key the group is not encrypted: anyone nearby with the right equipment can listen.</string>

@@ -32,4 +32,6 @@
     <string name="pair_keep">保留当前配对</string>
     <string name="backup_restore_keys_kept">将恢复其他已保存的密钥和账号。此手机现有的配对保持不变。</string>
     <string name="pair_backup_saved">已保存加密配对备份。</string>
+    <string name="pair_backup_screen_title">配对备份与恢复</string>
+    <string name="pair_backup_connect_hint">连接眼镜后可导出加密配对备份。</string>
 </resources>

@@ -35,11 +35,10 @@ internal enum class SpeechVoice(val id: String, val backend: String, val title: 
     }
 
     companion object {
-        fun saved(id: String?, bundled: Boolean): SpeechVoice = when (id) {
-            XIAO_AI.id -> XIAO_AI
-            MEI.id, "wei", "hao" -> MEI
-            else -> if (bundled) MEI else XIAO_AI
-        }
+        /** Bundled builds always use offline Mei; builds without local weights fall back to XiaoAi. */
+        fun resolved(bundled: Boolean): SpeechVoice = if (bundled) MEI else XIAO_AI
+
+        fun saved(id: String?, bundled: Boolean): SpeechVoice = resolved(bundled)
     }
 }
 
