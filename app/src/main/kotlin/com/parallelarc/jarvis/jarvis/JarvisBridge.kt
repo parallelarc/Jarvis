@@ -1135,9 +1135,16 @@ class JarvisBridge @Inject constructor(
         val route = checkNotNull(connectedRoute?.takeIf { it.base == connectedUrl })
         val req = route.request("${route.base}/api/v1/status").build()
         val t0 = SystemClock.elapsedRealtime()
-        val probeClient = route.client.newBuilder().readTimeout(5, TimeUnit.SECONDS).build()
-        probeClient.newCall(req).execute().use { resp ->
-            check(resp.isSuccessful) { "HTTP_${resp.code}" }
+        val probeClient = route.connectionClient().newBuilder()
+            .callTimeout(route.welcomeTimeoutMs, TimeUnit.MILLISECONDS).build()
+        try {
+            probeClient.newCall(req).execute().use { resp ->
+                check(resp.isSuccessful) { "HTTP_${resp.code}" }
+            }
+        } catch (failure: java.io.IOException) {
+            // A failed HTTP probe asks the socket to prove liveness, never tears down a healthy turn.
+            if (connectedRoute === route) networkHints?.notifyChange()
+            throw failure
         }
         check(connectedRoute === route)
         SystemClock.elapsedRealtime() - t0
@@ -1242,8 +1249,11 @@ class JarvisBridge @Inject constructor(
         }
     }
 
+    private enum class Handshake { READY, FAILED, DENIED, TIMEOUT }
+
     private suspend fun reconnectLoop(linkSignals: BridgeSignals) {
         var backoffMs = 1_000L
+        var recovering = false
         var candidates = emptyList<BridgeRoute>()
         val owner = kotlinx.coroutines.currentCoroutineContext()[Job]!!
         while (owner.isActive) {
@@ -1252,10 +1262,14 @@ class JarvisBridge @Inject constructor(
             if (candidates.isEmpty()) {
                 val started = SystemClock.uptimeMillis()
                 val discovery = if (cfg.autoDiscover) {
-                    linkSignals.untilChange { discoverTailnet(context, http, voiceDestination) }
+                    linkSignals.untilChange { discoverTailnet(context, http, voiceDestination, recovering) }
                         ?: continue
                 } else DiscoveryResult()
                 owner.ensureActive()
+                if (discovery.lastHostUnreachable && !recovering) {
+                    eventLog.add("Bridge: last Mac unreachable, retrying with longer timeout")
+                }
+                recovering = discovery.lastHostUnreachable
                 _state.update { it.copy(discoveryHint = discovery.hint) }
                 candidates = discovery.candidates { manualRoutes(cfg) }
                 if (candidates.isEmpty()) {
@@ -1276,12 +1290,12 @@ class JarvisBridge @Inject constructor(
                 base.startsWith("http://127.0.0.1:") -> "loopback"
                 else -> "configured"
             }
-            val hello = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            val hello = kotlinx.coroutines.CompletableDeferred<Handshake>()
             val closed = kotlinx.coroutines.CompletableDeferred<Unit>()
             // A VPN can still look connected to Android while the relay has stopped delivering packets.
             val health = BridgeHealth(monitorIdle = route.discovered)
             val req = route.request(normalizeBridgeWsUrl(base)).build()
-            val ws = route.client.newWebSocket(req, object : WebSocketListener() {
+            val ws = route.connectionClient().newWebSocket(req, object : WebSocketListener() {
                 // Only a welcome from jarvisd authorizes flushing pending voice turns.
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     if (!owner.isActive || closed.isCompleted) return
@@ -1312,7 +1326,7 @@ class JarvisBridge @Inject constructor(
                             prefs.edit().putString("last_voice_host", host).apply()
                             connectedRoute = route
                             socket = webSocket
-                            hello.complete(true)
+                            hello.complete(Handshake.READY)
                             internetProbes.forEach { it.online(webSocket, msg.optBoolean("lensPortal")) }
                             _state.update { it.withRoute(route).copy(discoveryHint = "", lastError = "") }
                         }
@@ -1332,8 +1346,8 @@ class JarvisBridge @Inject constructor(
                     }
                 }
 
-                private fun finish() {
-                    hello.complete(false)
+                private fun finish(result: Handshake = Handshake.FAILED) {
+                    hello.complete(result)
                     if (closed.complete(Unit) && owner.isActive && socket != null) linkSignals.notifyChange()
                 }
 
@@ -1345,29 +1359,33 @@ class JarvisBridge @Inject constructor(
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finish()
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (owner.isActive && !closed.isCompleted && (response?.code == 401 || response?.code == 403)) {
-                        _state.update {
-                            if (route.discovered) it.copy(discoveryHint = "Mac 未能核实手机的 Tailscale 身份")
-                            else it.copy(lastError = "Token 校验失败")
-                        }
-                    }
-                    finish()
+                    val denied = response?.code == 401 || response?.code == 403
+                    finish(if (denied) Handshake.DENIED else Handshake.FAILED)
                 }
             })
             var opened = false
             var interrupted = false
             try {
-                if (cfg.autoDiscover) {
-                    // An unfinished fallback must also yield when Tailscale becomes available.
-                    interrupted = linkSignals.untilChange {
-                        withTimeoutOrNull(9_000L) { hello.await() } ?: false
-                    } == null
-                } else {
-                    withTimeoutOrNull(9_000L) { hello.await() }
-                }
+                suspend fun awaitWelcome() = withTimeoutOrNull(route.welcomeTimeoutMs) { hello.await() } ?: Handshake.TIMEOUT
+                // An unfinished fallback must also yield when Tailscale becomes available.
+                val result = if (cfg.autoDiscover) linkSignals.untilChange { awaitWelcome() } else awaitWelcome()
+                interrupted = result == null
+                owner.ensureActive()
                 synchronized(this) {
                     opened = socket === ws
                     if (!opened) closed.complete(Unit)
+                }
+                if (!opened && result != null) {
+                    if (route.discovered) recovering = route.base == voiceDestination && result != Handshake.DENIED
+                    _state.update {
+                        when {
+                            !route.discovered && result == Handshake.DENIED -> it.copy(lastError = "Token 校验失败")
+                            !route.discovered -> it
+                            result == Handshake.DENIED -> it.copy(discoveryHint = "Mac 未能核实手机的 Tailscale 身份")
+                            result == Handshake.TIMEOUT -> it.copy(discoveryHint = "Mac 握手超时，正在自动重连")
+                            else -> it.copy(discoveryHint = "已找到 Mac，连接未就绪，正在自动重试")
+                        }
+                    }
                 }
                 while (opened && !closed.isCompleted && owner.isActive) {
                     val changed = linkSignals.await(health.delayMs())
@@ -1411,13 +1429,15 @@ class JarvisBridge @Inject constructor(
             }
             if (opened) {
                 backoffMs = 1_000L
+                recovering = false
                 candidates = emptyList()
                 delay(300L)
             } else if (interrupted) {
                 backoffMs = 1_000L
                 candidates = emptyList()
             } else if (candidates.isEmpty()) {
-                if (linkSignals.await(backoffMs)) backoffMs = 1_000L
+                val pause = if (recovering) minOf(backoffMs, 2_000L) else backoffMs
+                if (linkSignals.await(pause)) backoffMs = 1_000L
                 else backoffMs = minOf(backoffMs * 2, 6_000L)
             }
         }

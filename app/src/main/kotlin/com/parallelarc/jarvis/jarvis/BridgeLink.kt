@@ -125,7 +125,7 @@ internal fun discoveryPauseMs(backoffMs: Long, elapsedMs: Long, recovering: Bool
     if (recovering) (backoffMs - elapsedMs).coerceIn(500L, 2_000L)
     else (backoffMs - elapsedMs).coerceAtLeast(1_000L)
 
-/** Allow two missed application-level replies before giving up. Do not count time asleep as a failed probe. */
+/** Keep short probes for brief stalls, with a final grace period for a congested relay. */
 internal class BridgeHealth(
     private val monitorIdle: Boolean = false,
     private val now: () -> Long = SystemClock::uptimeMillis,
@@ -154,9 +154,14 @@ internal class BridgeHealth(
             if (!changed && time - lastRx < quietMs) return Action.WAIT
         } else {
             if (time < replyDue) return Action.WAIT
-            if (attempts >= (if (uploading) 4 else 2)) return Action.RECONNECT
+            val limit = when {
+                uploading -> 4
+                monitorIdle -> 3
+                else -> 2
+            }
+            if (attempts >= limit) return Action.RECONNECT
         }
-        replyDue = time + if (monitorIdle && !uploading) 3_000L else 8_000L
+        replyDue = time + if (monitorIdle && !uploading && attempts < 2) 3_000L else 8_000L
         attempts++
         return Action.PING
     }

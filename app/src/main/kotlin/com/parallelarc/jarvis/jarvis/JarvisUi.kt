@@ -144,6 +144,8 @@ private fun CurrentMac(bridge: JarvisBridge, cfg: JarvisConfig, st: JarvisState)
                         result = "往返 ${bridge.probe(url)} ms"
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
+                    } catch (_: java.io.IOException) {
+                        problem = "网络测试未通过，正在检查当前连接。断开后会自动重连"
                     } catch (_: Exception) {
                         problem = "测试失败，请检查网络后重试"
                     } finally {

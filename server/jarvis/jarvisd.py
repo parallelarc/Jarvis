@@ -3064,6 +3064,11 @@ def create_app(state: JarvisHubState) -> Starlette:
 
     # ---------------- Persistent Multiplexed Android WebSocket ----------------
 
+    async def retire_bridge(ws: WebSocket) -> None:
+        # The old tunnel may never acknowledge the closing handshake.
+        with contextlib.suppress(Exception):
+            await asyncio.wait_for(ws.close(code=1000), timeout=3)
+
     async def ws_bridge(ws: WebSocket) -> None:
         if not state.online():
             await ws.close(code=1013)
@@ -3093,14 +3098,14 @@ def create_app(state: JarvisHubState) -> Starlette:
                     pending.set_exception(ConnectionError("Android bridge replaced"))
             if state.phase in ("thinking", "speaking"):
                 await state.stop_presentation(notify=False)
+        # Serialize writes per socket. A blocked write on the retired connection must
+        # not hold up the welcome, and queued writers still check socket identity.
+        state.ws_send_lock = asyncio.Lock()
         state.bridge_ws = ws
         state.device["phoneConnected"] = True
         state.device["updatedAt"] = time.time()
         if old_ws is not None and old_ws is not ws:
-            with contextlib.suppress(Exception):
-                await old_ws.close(code=1000)
-
-        await state.send_json("bridge.welcome", state=state.snapshot(), lensPortal=True)
+            state._track(retire_bridge(old_ws))
 
         async def probe_reply(kind: str, **fields: Any) -> bool:
             if ws is not state.bridge_ws:
@@ -3109,6 +3114,8 @@ def create_app(state: JarvisHubState) -> Starlette:
 
         portal = PortalProbe(probe_reply)
         try:
+            if not await state.send_json("bridge.welcome", state=state.snapshot(), lensPortal=True):
+                return
             while True:
                 message = await ws.receive()
                 if message.get("type") == "websocket.disconnect" or state.bridge_ws is not ws:
