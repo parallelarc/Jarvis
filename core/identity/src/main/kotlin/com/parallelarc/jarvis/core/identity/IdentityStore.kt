@@ -2,11 +2,14 @@ package com.parallelarc.jarvis.core.identity
 
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Where the single paired glasses' identity bundle lives. */
 class IdentityStore(directory: File, private val sealer: Sealer) {
 
     private val directory: File = directory.absoluteFile
+
+    private val firstPairing = AtomicBoolean(false)
 
     private val path: File get() = File(directory, STORE_FILE)
 
@@ -14,6 +17,42 @@ class IdentityStore(directory: File, private val sealer: Sealer) {
     private fun readRaw(): List<IdentityBundle> {
         if (!path.exists()) return emptyList()
         return bundlesFromJson(String(sealer.unseal(path.readBytes()), Charsets.UTF_8))
+    }
+
+    /** Whether a pair record, an unreadable store or a stale selector must be protected. */
+    @Synchronized
+    fun hasPairRecord(): Boolean = try {
+        currentPath.exists() || readRaw().isNotEmpty()
+    } catch (_: Exception) {
+        true
+    }
+
+    /** Reserve first pairing, run [block] without holding a lock, and commit only while the store stays empty. */
+    suspend fun provisionFirst(block: suspend () -> IdentityBundle): IdentityBundle? {
+        if (!reserveFirstPairing()) return null
+        return try {
+            val bundle = block()
+            synchronized(this) {
+                if (hasPairRecord()) null else {
+                    write(listOf(bundle))
+                    writeChoice(bundle.serial)
+                    bundle
+                }
+            }
+        } finally {
+            firstPairing.set(false)
+        }
+    }
+
+    @Synchronized
+    private fun reserveFirstPairing(): Boolean {
+        if (firstPairing.get() || hasPairRecord()) return false
+        firstPairing.set(true)
+        return true
+    }
+
+    private fun rejectDuringFirstPairing() {
+        check(!firstPairing.get()) { "first pairing is in progress" }
     }
 
     /** At most one active pair (even when migrating from a legacy multi-pair file). */
@@ -38,6 +77,11 @@ class IdentityStore(directory: File, private val sealer: Sealer) {
 
     @Synchronized
     fun choose(serial: String) {
+        rejectDuringFirstPairing()
+        writeChoice(serial)
+    }
+
+    private fun writeChoice(serial: String) {
         if (serial == currentSerial()) return
         directory.mkdirs()
         currentPath.writeText(serial)
@@ -48,9 +92,19 @@ class IdentityStore(directory: File, private val sealer: Sealer) {
     /** The one owner key this account uses, or null before the first setup. */
     fun ownerKeyPem(): ByteArray? = chosen()?.privateKeyPem
 
+    /** Store [bundle] only while no pair record exists; false when pairing or an existing record protects it. */
+    @Synchronized
+    fun saveIfEmpty(bundle: IdentityBundle): Boolean {
+        if (firstPairing.get() || hasPairRecord()) return false
+        write(listOf(bundle))
+        choose(bundle.serial)
+        return true
+    }
+
     /** Store [bundle] as the sole paired glasses, replacing any previous pair. */
     @Synchronized
     fun save(bundle: IdentityBundle) {
+        rejectDuringFirstPairing()
         write(listOf(bundle))
         choose(bundle.serial)
     }
@@ -77,6 +131,7 @@ class IdentityStore(directory: File, private val sealer: Sealer) {
     /** Restore a single pair from [bundles] (picking [current] or the newest) and reseal under this phone's keystore. */
     @Synchronized
     fun importAll(bundles: List<IdentityBundle>, current: String? = null) {
+        rejectDuringFirstPairing()
         if (bundles.isEmpty()) return
         val chosen = current?.takeIf { it.isNotEmpty() }?.let { s -> bundles.firstOrNull { it.serial == s } }
             ?: bundles.maxByOrNull { it.createdAt }

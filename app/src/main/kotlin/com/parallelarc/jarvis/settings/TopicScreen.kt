@@ -22,7 +22,6 @@ import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.core.media.Albums
 import com.parallelarc.jarvis.core.media.wifiIsOn
 import com.parallelarc.jarvis.core.design.Jarvis
-import com.parallelarc.jarvis.core.settings.offeredOn
 import com.parallelarc.jarvis.features.featureSection
 import com.parallelarc.jarvis.gallery.AutoImport
 import com.parallelarc.jarvis.gallery.rememberPlacesAsk
@@ -33,11 +32,10 @@ import com.parallelarc.jarvis.ui.JarvisIcons
 @Composable
 fun TopicScreen(name: String, open: (NavKey) -> Unit, model: SettingsViewModel = hiltViewModel()) {
     val topic = Topic.valueOf(name)
-    val known = model.settings.specs.keys
     val product = rememberProduct(model.settings, model.lastSeen)
     SettingsPage(stringResource(topic.title)) {
         when (topic) {
-            Topic.NOTIFICATIONS -> item(key = "visor") {
+            Topic.NOTIFICATIONS -> item(key = "device") {
                 val on by model.notifyChoice.enabled.collectAsStateWithLifecycle()
                 val muted by model.apps.muted.collectAsStateWithLifecycle()
                 Rows(
@@ -52,16 +50,15 @@ fun TopicScreen(name: String, open: (NavKey) -> Unit, model: SettingsViewModel =
                     } else null,
                 )
             }
-            Topic.CAMERA -> item(key = "visor") { Rows({ JarvisToggleRow(model.toggles.byId("phone_steady")!!) }) }
-            Topic.PHOTOS -> item(key = "visor") { PhotosPart(model) }
-            Topic.BAND -> item(key = "visor") { BandPart(model) }
+            Topic.CAMERA -> item(key = "device") { Rows({ JarvisToggleRow(model.toggles.byId("phone_steady")!!) }) }
+            Topic.PHOTOS -> item(key = "device") { PhotosPart(model) }
+            Topic.BAND -> item(key = "device") { BandPart(model) }
             else -> Unit
         }
         // Hearing is nothing but features, so they need no heading of their own there.
         featureSection(topic, open, heading = topic != Topic.HEARING)
         for ((i, section) in topic.sections.withIndex()) {
-            // Rows the Meta app keeps for other glasses are left to Advanced.
-            val keys = section.second.filter { it in known && specOf(model.settings, it).offeredOn(product) }
+            val keys = section.second.filter { model.settings.offeredInSettings(it, product) }
             if (keys.isEmpty()) continue
             item(key = "section-$i") {
                 Column {

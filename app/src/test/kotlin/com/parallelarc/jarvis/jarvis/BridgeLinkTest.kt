@@ -1,6 +1,11 @@
 package com.parallelarc.jarvis.jarvis
 
 import com.parallelarc.jarvis.jarvis.BridgeHealth.Action
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -40,6 +45,82 @@ class BridgeLinkTest {
         health.received()
         time += 9_000
         assertEquals(Action.WAIT, health.check(false, true, false))
+    }
+
+    @Test fun idleTailnetSessionChecksForAStalledRelayWithoutNetworkCallbacks() {
+        val tailnet = BridgeHealth(monitorIdle = true) { time }
+        assertEquals(5_000L, tailnet.delayMs())
+        time += tailnet.delayMs()
+        assertEquals(Action.PING, tailnet.check(false, false, false))
+        repeat(2) {
+            time += 1_000
+            assertEquals(Action.WAIT, tailnet.check(true, false, false))
+        }
+        time += tailnet.delayMs()
+        assertEquals(Action.PING, tailnet.check(false, false, false))
+        time += tailnet.delayMs()
+        assertEquals(Action.RECONNECT, tailnet.check(false, false, false))
+        assertEquals(11_000L, time)
+    }
+
+    @Test fun idleTailnetSessionKeepsASocketWithRecentTrafficOrALateReply() {
+        val tailnet = BridgeHealth(monitorIdle = true) { time }
+        time = 9_000
+        tailnet.received()
+        time = 12_000
+        assertEquals(Action.WAIT, tailnet.check(false, false, false))
+        assertEquals(2_000L, tailnet.delayMs())
+        time += tailnet.delayMs()
+        assertEquals(Action.PING, tailnet.check(false, false, false))
+        time += tailnet.delayMs()
+        assertEquals(Action.PING, tailnet.check(false, false, false))
+        time += 2_999
+        tailnet.received()
+        time += 1_000
+        assertEquals(Action.WAIT, tailnet.check(false, false, false))
+    }
+
+    @Test fun aWakeStartsCheckingTheOldSocketImmediatelyAndProtectsUploads() {
+        val tailnet = BridgeHealth(monitorIdle = true) { time }
+        assertEquals(Action.PING, tailnet.check(true, true, false))
+        assertEquals(3_000L, tailnet.delayMs())
+        time += tailnet.delayMs()
+        assertEquals(Action.PING, tailnet.check(false, true, false))
+        time += tailnet.delayMs()
+        assertEquals(Action.RECONNECT, tailnet.check(false, true, false))
+        assertEquals(6_000L, time)
+        tailnet.received()
+        repeat(4) {
+            assertEquals(Action.PING, tailnet.check(true, true, true))
+            assertEquals(8_000L, tailnet.delayMs())
+            time += tailnet.delayMs()
+        }
+        assertEquals(Action.RECONNECT, tailnet.check(false, true, true))
+    }
+
+    @Test fun slowDiscoveryCountsTowardsBackoffAndNeverSpins() {
+        assertEquals(6_000L, discoveryPauseMs(6_000, 0, recovering = false))
+        assertEquals(4_000L, discoveryPauseMs(6_000, 2_000, recovering = false))
+        assertEquals(2_000L, discoveryPauseMs(6_000, 0, recovering = true))
+        assertEquals(1_000L, discoveryPauseMs(6_000, 5_000, recovering = true))
+        assertEquals(500L, discoveryPauseMs(1_000, 12_000, recovering = true))
+    }
+
+    @Test fun newRouteAbandonsPendingWelcomeButDoesNotCancelTheNextHandshake() = runBlocking {
+        val changes = Channel<Unit>(Channel.CONFLATED)
+        val pending = CompletableDeferred<Boolean>()
+        val started = CompletableDeferred<Unit>()
+        val waiting = async {
+            changes.untilChange {
+                started.complete(Unit)
+                pending.await()
+            }
+        }
+        started.await()
+        changes.send(Unit)
+        assertEquals(null, withTimeout(1_000) { waiting.await() })
+        pending.complete(true)
+        assertEquals(true, changes.untilChange { true })
     }
 
     @Test fun missingRepliesCauseOneRetryBeforeReconnecting() {

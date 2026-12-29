@@ -40,7 +40,11 @@ private fun exchangeCode(code: String): String {
 }
 
 /** Browser login to FRLA to ARAe, with the FRLA cached between runs. */
-class WebLoginSource(private val cacheFile: File, private val sealer: KeystoreSealer) {
+class WebLoginSource(
+    private val cacheFile: File,
+    private val sealer: KeystoreSealer,
+    private val appToken: () -> String = { arAppToken() },
+) {
 
     /** True when an FRLA is cached. Says nothing about whether Meta still accepts it. */
     val hasCachedLogin: Boolean get() = loggedIn ?: (readCache() != null).also { loggedIn = it }
@@ -57,7 +61,7 @@ class WebLoginSource(private val cacheFile: File, private val sealer: KeystoreSe
             token?.let { return it }
             val cached = readCache() ?: throw TokenError("not logged in to Meta")
             try {
-                return exchangeFrla(cached).also { token = it }
+                return exchangeFrla(cached, appToken()).also { token = it }
             } catch (error: TokenError) {
                 // Only an FRLA Meta turned down means log in again.
                 if (error is LoginRefused) throw TokenError("the saved Meta login no longer works (${error.message}); log in again")

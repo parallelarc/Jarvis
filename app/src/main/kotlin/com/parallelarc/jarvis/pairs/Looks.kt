@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import com.parallelarc.jarvis.BuildConfig
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.identity.look.GlassesLook
@@ -35,7 +36,7 @@ import org.json.JSONObject
 /** Why the look is not known. */
 enum class LookProblem { LOGGED_OUT, NO_RECORD, FAILED }
 
-/** Each pair's look from Meta's records, asked for once and kept; a failure is tried again, no record a day later. */
+/** The companion uses saved frame and lens details. Cloud lookups are retained for debug builds. */
 @Singleton
 class Looks @Inject constructor(
     @ApplicationContext private val appContext: Context,
@@ -100,11 +101,19 @@ class Looks @Inject constructor(
     private val picturing = Mutex()
     private val askedPictures = mutableSetOf<String>()
 
-    // The first connection emission may call wantPicture immediately on another thread.
     init {
         scope.launch {
-            combine(connection.pair, connection.state.map { it.info?.serial }.distinctUntilChanged(), login.status) { pair, told, _ -> pair ?: told }
-                .collect { serial -> if (serial != null) ensure(serial, force = false) }
+            val current = combine(connection.pair, connection.state.map { it.info?.serial }) { pair, told -> pair ?: told }
+                .distinctUntilChanged()
+            if (BuildConfig.DEBUG) {
+                combine(current, login.status) { selected, _ -> selected }
+                    .collect { selected -> if (selected != null) ensure(selected, force = false) }
+            } else {
+                current.collect { selected ->
+                    serial = selected
+                    _look.value = selected?.let { _all.value[it] }
+                }
+            }
         }
     }
 

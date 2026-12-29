@@ -2,7 +2,7 @@
 
 > **本文维护规则（Agent）**　验收、构建、测试、提交流程或版本派生变化时，对照产品规格、构建脚本、持续集成和实际钩子更新步骤与示例。可由代码查询的完整清单保留在对应实现中。（[项目总纲](AGENTS.md)）
 
-以下命令从仓库根目录执行。先核对已有改动，按[产品体验规格](docs/SPEC.md)确定验收场景。涉及系统边界时查[架构说明](docs/ARCHITECTURE.md)，修改设备和桥接代码前按 [SDK 索引](docs/sdk/README.md) 阅读分册。
+以下命令从仓库根目录执行。先核对已有改动，按[产品体验规格](docs/SPEC.md)确定验收场景，组件名称沿用[项目术语](docs/SPEC.md#项目术语)。涉及系统边界时查[架构说明](docs/ARCHITECTURE.md)，修改设备和桥接代码前按 [SDK 索引](docs/sdk/README.md) 阅读分册。
 
 ## 选择验证范围
 
@@ -29,13 +29,21 @@ export JAVA_HOME="$HOME/Library/Caches/jarvis-build/jdk21/Contents/Home"
 ./gradlew :core:assistant:testDebugUnitTest :core:settings:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
 ```
 
-Android 构建无需下载或打包语音模型。真机播报依赖手机已安装的小爱语音引擎及离线中文音色，服务与音色要求见[合成、播放与翻页](docs/sdk/03-voice-wake-and-audio.md#合成播放与翻页)。
+**手机语音合成**　要在 arm64 手机上使用 NeuTTS，首次构建前准备含子模块的 [NeuTTS 源码](https://github.com/neuphonic/neutts) 和 [Mini 1 模型](https://huggingface.co/neuphonic/neutts-mini-1)，遵守随附许可。将两个目录分别设为 `NEUTTS_SRC` 和 `NEUTTS_MODELS`。模型目录保留 `neutts-backbone-q8_0.gguf`、`neutts-decoder-q8_0.gguf`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 和 `licenses/`。配置 `ANDROID_HOME`、`ANDROID_NDK`（r28 以上），确保 JDK、CMake 和 Python 3 可用。
 
-[小爱合成测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/XiaoAiTtsTest.kt)覆盖服务和音色筛选、音频完整性。真机验证时，先用固定合成文本静默核对分句首尾，再由佩戴者主动试听和验证插话。旧的[语音合成测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/PhoneNeuralTtsTest.kt)包含在线服务连通性检查，不能证明小爱或眼镜的实测表现。
+```sh
+NEUTTS_TELEMETRY_DEFAULT=0 NEUTTS_TELEMETRY_URL="" "$NEUTTS_SRC/runtime/scripts/build_android.sh"
+bash app/prepare-neutts.sh "$NEUTTS_SRC" "$NEUTTS_MODELS"
+./gradlew :app:assembleRelease
+```
+
+[准备脚本](app/prepare-neutts.sh)校验两个权重的 SHA-256，把原生库、模型、Mei 音色和许可放到本地 `.gradle/neutts`。改动 JNI、更换运行库或从多音色包升级时重新运行准备脚本。权重与生成物不入库。未准备模型的构建只提供小爱，需要手机已安装小爱语音引擎及离线中文音色。已有本地音色选择不会因缺少模型而自动切换为小爱。详见[合成、播放与翻页](docs/sdk/03-voice-wake-and-audio.md#合成播放与翻页)。
+
+[NeuTTS 测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/NeuTtsTest.kt)覆盖音色选择与迁移、时间与缩写读法、长句切分和失败或取消时不切换引擎。[小爱合成测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/XiaoAiTtsTest.kt)覆盖服务和音色筛选、音频完整性。真机验证时，先用固定合成文本静默核对分句首尾，再由佩戴者主动试听和验证插话。旧的[语音合成测试](app/src/test/kotlin/com/parallelarc/jarvis/jarvis/PhoneNeuralTtsTest.kt)包含在线服务连通性检查，不能证明所选音色或眼镜的实测表现。
 
 改动镜片全屏显示时，分别用[桌面原型](prototypes/lens/README.md)检查布局，按[镜片测试说明](app/src/webProbe/README.md#本机验证)运行页面测试和工具包构建。真机验收时分开核对[前台显示交接](docs/sdk/05-display-hud-and-virtual-band.md#手动打开全屏应用)、[长连接](app/src/webProbe/README.md#通过已连接的-mac-验证联网)和 Codex 的实际回答。
 
-Mac 服务测试在独立进程中运行。首次准备环境或依赖变更时执行第一行，会[注册当前用户的命令](server/jarvis/README.md#命令和-python-环境)。日常回归只需第二行，从仓库运行可确保测试当前检出的代码。常驻服务加载新代码的方法见[服务手册](server/jarvis/README.md)。
+Jarvis Connector 测试在独立进程中运行。首次准备环境或依赖变更时执行第一行，会[注册当前用户的命令](server/jarvis/README.md#命令和-python-环境)。日常回归只需第二行，从仓库运行可确保测试当前检出的代码。常驻服务加载新代码的方法见[服务手册](server/jarvis/README.md)。
 
 ```sh
 ./install.sh

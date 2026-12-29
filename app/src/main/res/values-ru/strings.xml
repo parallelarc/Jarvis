@@ -20,15 +20,11 @@
     <string name="mood_low_battery">Низкий заряд батареи</string>
     <string name="home_allow_bluetooth">Разрешить Bluetooth</string>
     <string name="home_set_up">Настроить очки</string>
-    <string name="home_key_refused_meta_ai">Возможно, они у приложения Meta AI</string>
-    <string name="key_refused_meta_ai_title">Возможно, приложение Meta AI снова забрало очки</string>
-    <string name="key_refused_meta_ai_text">Сначала удалите его, иначе оно снова заберёт очки.</string>
-    <string name="key_refused_uninstall_meta_ai">Удалить приложение Meta AI</string>
-    <string name="key_refused_set_up_again">Настроить заново</string>
+    <string name="key_refused_set_up_again">Восстановить сопряжение</string>
     <string name="home_import">Импортировать</string>
     <string name="home_place_media">Галерея</string>
     <string name="home_place_live">Вид с камеры</string>
-    <string name="home_place_meta_ai">Jarvis</string>
+    <string name="home_place_history">История чатов</string>
     <string name="home_place_settings">Настройки</string>
     <plurals name="home_photos">
         <item quantity="one">%d фото</item>
@@ -48,16 +44,9 @@
     <string name="greeting_morning_named">Доброе утро, %s</string>
     <string name="greeting_afternoon_named">Добрый день, %s</string>
     <string name="greeting_evening_named">Добрый вечер, %s</string>
-    <string name="fact_free">Свободное место</string>
-    <string name="fact_volume">Громкость</string>
     <string name="fact_temperature">Температура</string>
-    <string name="fact_last_capture">Последний снимок</string>
     <string name="shutter_take_photo">Сделать фото</string>
     <string name="shutter_record_video">Снять видео</string>
-    <string name="ago_now">только что</string>
-    <string name="ago_minutes">%d мин назад</string>
-    <string name="ago_hours">%d ч назад</string>
-    <string name="ago_days">%d д назад</string>
     <string name="pill_importing">Импорт %d%%</string>
     <string name="mood_importing">Импорт</string>
     <string name="mood_asleep">В спящем режиме</string>
@@ -403,7 +392,7 @@
     <string name="settings_title">Настройки</string>
     <string name="settings_back">Назад</string>
     <string name="settings_search">Поиск по настройкам</string>
-    <string name="search_words_glasses">battery,firmware,serial,account,owner,case,rename,батаре,прошивк,серийн,аккаунт,владел,футляр,кейс,имя</string>
+    <string name="search_words_glasses">battery,firmware,serial,case,rename,батаре,прошивк,серийн,футляр,кейс,имя</string>
     <string name="search_words_accounts">account,facebook,instagram,messenger,threads,link,аккаунт,связ</string>
     <string name="search_words_wifi">wifi,wi-fi,network,сеть,сети</string>
     <string name="search_words_webapps">web,app,browser,веб,приложени,браузер</string>
@@ -415,7 +404,7 @@
     <string name="search_words_flags">flag,mobileconfig,gate,флаг</string>
     <string name="search_words_diagnostics">diagnos,link,verdict,диагност,связь</string>
     <string name="search_words_event_log">log,events,журнал,событи</string>
-    <string name="search_words_advanced">all,engineering,все,инженер</string>
+    <string name="search_words_advanced">диагностика,неполадки,журналы,отчёт</string>
     <string name="search_words_about">version,licen,верси,лиценз</string>
     <string name="settings_filter">Фильтр</string>
     <string name="settings_clear">Очистить</string>
@@ -542,7 +531,7 @@
     <string name="topic_photos">Фото и импорт</string>
     <string name="topic_live">Вид с камеры</string>
     <string name="topic_privacy">Конфиденциальность</string>
-    <string name="topic_phone">Доступ к телефону</string>
+    <string name="topic_phone">Разрешения телефона</string>
     <string name="topic_band">Отладка виртуального браслета</string>
     <string name="band_battery">Заряд</string>
 
@@ -606,7 +595,7 @@
     <string name="glasses_frame">Оправа</string>
     <string name="glasses_color">Цвет</string>
     <string name="glasses_lenses">Линзы</string>
-    <string name="glasses_lens_meta">Как у Meta</string>
+    <string name="glasses_lens_original">Исходные линзы</string>
     <string name="glasses_lens_blue">Синие</string>
     <string name="glasses_lens_green">Зелёные G15</string>
     <string name="glasses_lens_graphite">Серые</string>
@@ -630,15 +619,10 @@
     <string name="glasses_link_off">Не подключены</string>
     <string name="glasses_disconnect">Отключить</string>
     <string name="glasses_connect">Подключить</string>
-    <string name="glasses_section_account">Аккаунт Meta</string>
-    <string name="glasses_logged_in">Вход в Meta выполнен</string>
-    <string name="glasses_logged_out">Вход в Meta не выполнен</string>
-    <string name="glasses_log_out">Выйти</string>
-    <string name="glasses_change_owner">Сменить владельца</string>
     <string name="glasses_section_setup">Настройка</string>
     <string name="glasses_forget">Забыть эти очки</string>
     <string name="glasses_forget_title">Забыть эти очки?</string>
-    <string name="glasses_forget_text">Jarvis отключится и удалит их ключ. Чтобы пользоваться очками, настройте их заново.</string>
+    <string name="glasses_forget_text">Это удалит ключ сопряжения. Один Bluetooth не сможет его восстановить. Сначала сохраните зашифрованную резервную копию сопряжения. Для паузы выберите «Отключить».</string>
 
     <string name="ai_answer">Отвечать вашей моделью</string>
     <string name="ai_answer_sub">Если выключено, собственный ассистент очков работает сам по себе, без телефона.</string>
@@ -763,9 +747,9 @@
     <string name="access_listener_channel">Запросы от очков</string>
     <string name="access_listener_prompt">Разрешите доступ к уведомлениям</string>
     <string name="access_notify">Уведомления</string>
-    <string name="access_notify_why">Для импорта, вида с камеры и связи.</string>
+    <string name="access_notify_why">Показывать состояние подключения и ход импорта фотографий.</string>
     <string name="access_mic">Микрофон</string>
-    <string name="access_mic_why">Для уточняющих вопросов и Live AI.</string>
+    <string name="access_mic_why">Записывать голосовые вопросы для Jarvis.</string>
     <string name="access_contacts">Контакты</string>
     <string name="access_contacts_why">Чтобы очки могли сказать, от кого сообщение, а Jarvis мог позвонить или написать тем, кого вы назовёте.</string>
     <string name="access_sms">SMS</string>
@@ -781,7 +765,7 @@
     <string name="access_location_always">Местоположение всегда</string>
     <string name="access_location_always_why">Чтобы место отмечалось и при закрытом Jarvis. Выберите «Разрешить всегда».</string>
     <string name="access_wifi">Wi-Fi поблизости</string>
-    <string name="access_wifi_why">Для импорта и вида с камеры по Wi-Fi Direct.</string>
+    <string name="access_wifi_why">Импортировать фото и видео с очков через Wi-Fi Direct.</string>
     <string name="access_companion">Сопутствующее устройство</string>
     <string name="access_companion_why">Чтобы ассистент мог открывать маршруты и музыку на телефоне, пока Jarvis работает в фоне.</string>
     <string name="texts_photo">Фото</string>
@@ -790,7 +774,7 @@
     <string name="texts_refused_title">SMS запрещены</string>
     <string name="texts_refused">Разрешите Jarvis доступ к SMS на телефоне.</string>
 
-    <string name="advanced_title">Дополнительные настройки</string>
+    <string name="advanced_title">Диагностика и журналы</string>
     <string name="advanced_read_again">Считать снова</string>
     <plurals name="advanced_group_sum">
         <item quantity="one">%d настройка</item>
@@ -880,7 +864,7 @@
     <string name="backup_include_keys">Включить ключи и аккаунты</string>
     <string name="backup_keys_warn_title">Включить ключи и аккаунты?</string>
     <string name="backup_keys_warn_intro">Копия будет зашифрована выбранной вами парольной фразой и будет содержать:</string>
-    <string name="backup_keys_warn_items">Приватные ключи очков, Neural Band и toolkit\nСессию входа в Meta\nAPI-ключи ИИ и Live AI, облачного голоса и вход ChatGPT\nУчётные данные и OAuth-токены MCP-интеграций\nКлюч RTMP-потока, пароль Wi-Fi для Live, учётные данные Spotify и токены разработчика / VDK</string>
+    <string name="backup_keys_warn_items">Приватные ключи очков, Neural Band и toolkit\nСессию входа в Meta\nAPI-ключи ИИ и Live AI, облачного голоса и вход ChatGPT\nУчётные данные и OAuth-токены MCP-интеграций\nКлюч RTMP-потока, пароль Wi-Fi для Live, учётные данные Spotify и токены разработчика и доступа приложений</string>
     <string name="backup_keys_warn_risk">Любой, у кого есть файл и парольная фраза, сможет управлять очками и использовать эти аккаунты. Храните файл бережно и удалите его после переноса на другой телефон.</string>
     <string name="backup_keys_warn_confirm">Включить ключи</string>
     <string name="backup_encrypt_title">Зашифровать копию</string>
@@ -972,7 +956,7 @@
     <string name="onboard_ready_sub">Теперь этот телефон владеет очками %1$s.</string>
     <string name="onboard_open">Открыть Jarvis</string>
     <string name="onboard_failed">Не настроены</string>
-    <string name="onboard_wrong_owner">Эти очки принадлежат другому аккаунту Meta. Войдите в тот, через который их настраивали в приложении Meta AI, или сбросьте очки.</string>
+    <string name="onboard_wrong_owner">Очки связаны с другой учётной записью. Используйте учётную запись, с которой их настраивали.</string>
     <string name="onboard_stopped_at">Остановлено на шаге: %1$s</string>
     <string name="onboard_choose_again">Выбрать снова</string>
     <string name="onboard_bond_refused">В сопряжении отказано. Снова переведите очки в режим сопряжения.</string>

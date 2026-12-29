@@ -1,6 +1,8 @@
-# Jarvis 的 Mac 服务
+# Jarvis Connector 运行手册
 
 > **本文维护规则（Agent）**　运行依赖、启动方式或服务行为变化时，对照[安装入口](jarvis.sh)、[服务管理](manage.py)、[更新与卸载](maintenance.py)、[终端界面](terminal.py)、[主机登记](hosts.py)、[迁移工具](migration.py)和[服务入口](jarvisd.py)更新步骤及验证边界。只记录可复用的操作，不记录特定机器的配置或运行结果。（[项目总纲](../../AGENTS.md)）
+
+本手册介绍如何在 Mac 上安装、启动和维护 Jarvis Connector。Jarvis App 和设备的名称见[项目术语](../../docs/SPEC.md#项目术语)。
 
 ## 运行条件
 
@@ -8,15 +10,15 @@
 
 ### 新电脑一行安装
 
-先打开并登录本机 Codex。Jarvis 使用私有仓库，请先用有读取权限的账号登录 GitHub CLI。确认[安装脚本](../../install.sh)来源后，在 Mac 终端执行下列命令即可安装并手动上线。
+先打开并登录本机 Codex。Jarvis 使用私有仓库，请先用有读取权限的账号登录 GitHub CLI。确认[安装脚本](../../install.sh)来源后，在 Mac 终端执行下列命令即可安装并启动 Jarvis Connector。
 
 ```sh
 gh api repos/parallelarc/Jarvis/contents/install.sh -H 'Accept: application/vnd.github.raw+json' | bash -s -- --start
 ```
 
-首次启动[自动登记和接管](#主机登记与手动上线)。启动成功后，将终端显示的地址填入手机「我的 → Jarvis 语音助手 → Mac 服务地址」。以后只需 `jarvis start`。
+首次启动[自动登记和接管](#主机登记与手动上线)。在同一私人 Tailscale 账号下，Jarvis App 会自动连接在线的 Jarvis Connector。打开「我的 → Jarvis 语音助手」，在「当前 Mac 地址」核对终端显示的地址。以后只需 `jarvis start`。
 
-已有本地代码时，在仓库根目录运行 `./install.sh --start`。如果只想安装，去掉本地命令的 `--start` 或把管道末尾换成 `| bash`。默认安装不启动桥接。[换机](#迁移到另一台-mac)时若要迁移媒体，先安装并恢复资料，再手动上线。
+已有本地代码时，在仓库根目录运行 `./install.sh --start`。如果只想安装，去掉本地命令的 `--start` 或把管道末尾换成 `| bash`。默认安装后 Jarvis Connector 保持离线。[换机](#迁移到另一台-mac)时若要迁移媒体，先安装并恢复资料，再手动上线。
 
 <details>
 <summary>其他安装方式与目录</summary>
@@ -43,9 +45,9 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 在要使用的 Mac 上执行 `jarvis start`。第一次启动自动完成本机登记，无需选角色、填别名或配置 SSH。以后换机也只需在目标 Mac 上执行同一条命令。重复执行会检查其他主机并显示本机地址，已运行的本机桥接不会重启。
 
-**Mac mini 和 MacBook 轮流用。** 两台 Mac 都更新 Jarvis 并登录同一 Tailscale 账号。在 Mac mini 上执行 `jarvis start` 后，MacBook 上的 Jarvis 会下线。Mac mini 就绪后，终端提示「本机已接管 Jarvis，其他主机已下线」。切回来时在 MacBook 上执行同一命令。手机默认在原连接断开后重新发现并连接新主机，无需改填 IP。
+**Mac mini 和 MacBook 轮流用。** 在两台 Mac 上更新 Jarvis Connector 并登录同一 Tailscale 账号。在 Mac mini 上执行 `jarvis start` 后，MacBook 上的 Jarvis Connector 会下线。Mac mini 就绪后，终端提示「本机已接管 Jarvis，其他主机已下线」。切回来时在 MacBook 上执行同一命令。Jarvis App 默认在原连接断开后重新发现并连接新主机，无需改填 IP。
 
-**切换的影响。** 旧机立即停止接收新指令，录音、播报、传输和待确认的语音交互可能中断。Jarvis 不退出 Codex，也不向旧机发送任务取消指令。对话和文件留在各自的 Mac 上。若启动失败，请检查本机提示和 `jarvis status`，必要时手动启动原机。
+**切换的影响。** 旧机立即停止接收新指令，录音、播报、传输和待确认的语音交互可能中断。Jarvis Connector 不退出 Codex，也不向旧机发送任务取消指令。对话和文件留在各自的 Mac 上。若启动失败，请检查本机提示和 `jarvis status`，必要时手动启动原机。
 
 **连接条件。** [自动接管](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)要求本人名下的在线 Mac 能通过 Tailscale IPv4 互访 TCP 18769。无需开放公网端口。连接被拒绝表示没有接管监听，超时或未收到有效确认时停止本次启动。未运行 Tailscale 的独立安装只能在本机使用。旧版、离线、被网络策略隐藏的 Mac 无法自动交接，网络隔离时无法保证跨机互斥。恢复连接后在目标机再次执行 `jarvis start`。
 
@@ -64,7 +66,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 首次上线创建本机令牌，按需注册[眼镜工具](../../docs/MCP.md)。每台 Mac 只使用本机的 `master_thread.json` 绑定主对话。没有绑定时新建对话，不按标题查找同名会话。如果本机绑定损坏、对话已归档或无法读取，Jarvis 会拒绝启动。请检查本机数据和 Codex 访问权限。
 
-交互终端优先显示 Tailscale 地址，其次显示局域网地址。重定向输出时省略地址。同一私人 Tailscale 账号下，手机自动查找默认端口上的在线 Jarvis。局域网和 USB 可填写备用地址与令牌。自定义端口或多人共用网络可关闭自动跟随并手动指定地址。可用地址与认证条件见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。
+交互终端优先显示 Tailscale 地址，其次显示局域网地址。重定向输出时省略地址。同一私人 Tailscale 账号下，Jarvis App 自动查找默认端口上的在线 Jarvis Connector。局域网和 USB 可填写备用地址与令牌。自定义端口或多人共用网络可关闭自动跟随并手动指定地址。可用地址与认证条件见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。
 
 ## 操作及影响
 
@@ -132,9 +134,9 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 2. **仅旧版未登记的桥接需要手动停用。** 在旧机空闲时执行 `jarvis disable`。未注册命令时在仓库根目录用 `server/jarvis/jarvis.sh disable`。同一中心的主机会自动交接。
 3. 在目标机[一行安装并启动](#新电脑一行安装)，已安装时直接运行 `jarvis start`。[自动接管](#主机登记与手动上线)完成后核对终端提示。
 
-在手机「我的 → Jarvis 语音助手」确认「通过 Tailscale 自动跟随 Mac」显示已自动连接目标机。先做一次只读问答，再拔掉手机 USB、关闭 Wi-Fi，用移动网络和 Tailscale 复测。若登记中心在 Mac mini，可在 MacBook 断网后验证 Mac mini 能否独立使用。
+在 Jarvis App 的「我的 → Jarvis 语音助手」中核对「当前 Mac 地址」，确认已通过 Tailscale 自动连接目标机。先做一次只读问答，再拔掉手机 USB、关闭 Wi-Fi，用移动网络和 Tailscale 复测。若登记中心在 Mac mini，可在 MacBook 断网后验证 Mac mini 能否独立使用。
 
-**切回旧机。** 确认旧机已加入同一登记中心，在旧机执行 `jarvis start`，将手机切回对应地址和凭据。两台 Mac 的历史不会合并。
+**切回旧机。** 使用 SSH 登记时，先确认旧机已加入同一登记中心。在旧机执行 `jarvis start`，开启自动跟随的 Jarvis App 会重新连接旧机。手动连接时需切回旧机的地址和凭据。两台 Mac 的历史不会合并。
 
 ### 可选资料迁移
 

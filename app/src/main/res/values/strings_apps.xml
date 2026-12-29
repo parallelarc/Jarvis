@@ -23,5 +23,5 @@
     <string name="apps_build">Build for your glasses</string>
     <string name="apps_sheet_none">It may do nothing now.</string>
     <string name="apps_done">Done</string>
-    <string name="search_words_apps">vdk,developers,developer mode,kit,network,mcp,agents,programs,permissions,access,token</string>
+    <string name="search_words_apps">permissions,access,web apps</string>
 </resources>

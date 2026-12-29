@@ -14,65 +14,75 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
+import com.parallelarc.jarvis.BuildConfig
 import com.parallelarc.jarvis.DeviceKey
 import com.parallelarc.jarvis.EventLogKey
 import com.parallelarc.jarvis.FlagsKey
-import com.parallelarc.jarvis.MetaAiKey
+import com.parallelarc.jarvis.TopicKey
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.RequestLogKey
 import com.parallelarc.jarvis.SettingsGroupKey
 import com.parallelarc.jarvis.core.connection.isDisplayBuild
 import com.parallelarc.jarvis.core.connection.isDisplayProduct
-import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.core.settings.GROUPS
 import com.parallelarc.jarvis.core.settings.GlassesSettings
 import com.parallelarc.jarvis.core.settings.SettingsState
 import com.parallelarc.jarvis.ui.JarvisIcons
 
-/** Every setting by firmware group, other models' groups last and dimmed, then the tools. */
+/** Device troubleshooting is available on all builds. Raw firmware editors are for debugging. */
 @Composable
 fun AdvancedScreen(open: (NavKey) -> Unit, model: SettingsViewModel = hiltViewModel()) {
     val glasses by model.connection.state.collectAsStateWithLifecycle()
     val state by model.settings.state.collectAsStateWithLifecycle()
     val display = isDisplayProduct(rememberProduct(model.settings, model.lastSeen))
-    val byGroup = allKeys(model.settings, state).groupBy { specOf(model.settings, it).group }
-    val (own, others) = ALL_GROUPS.filter { byGroup[it] != null }.partition { display || it !in DISPLAY_GROUPS }
 
     SettingsPage(
         stringResource(R.string.advanced_title),
         light = 0.3f,
         actions = {
-            if (state.reading) Spinner(Modifier.padding(horizontal = 13.dp))
-            else if (glasses.link == LinkState.READY) RoundIcon(JarvisIcons.Refresh, stringResource(R.string.advanced_read_again), { model.settings.read(full = true) })
+            if (BuildConfig.DEBUG) {
+                if (state.reading) Spinner(Modifier.padding(horizontal = 13.dp))
+                else if (glasses.link == LinkState.READY) RoundIcon(JarvisIcons.Refresh, stringResource(R.string.advanced_read_again), { model.settings.read(full = true) })
+            }
         },
     ) {
-        item(key = "groups") {
-            Rows(own) { group -> GroupRow(group, byGroup[group].orEmpty(), state, model, open) }
-        }
-        if (others.isNotEmpty()) {
-            item(key = "others") {
-                Column {
-                    SectionLabel(stringResource(R.string.advanced_other_models))
-                    Rows(others) { group -> GroupRow(group, byGroup[group].orEmpty(), state, model, open, dim = true) }
-                }
-            }
-        }
         item(key = "tools") {
             Column {
-                SectionLabel(stringResource(R.string.advanced_tools))
                 Rows(
-                    { NavRow(JarvisIcons.Camera, "实验室归档 · Live AI 历史会话", "实时视频流对话与逐帧归档记录", onClick = { open(MetaAiKey) }, onCard = true) },
-                    { NavRow(JarvisIcons.Flag, stringResource(R.string.settings_flags), null, onClick = { open(FlagsKey) }, onCard = true) },
                     { NavRow(JarvisIcons.Pulse, stringResource(R.string.settings_diagnostics), null, onClick = { open(DeviceKey) }, onCard = true) },
                     { NavRow(JarvisIcons.Lines, stringResource(R.string.settings_event_log), null, onClick = { open(EventLogKey) }, onCard = true) },
-                    { NavRow(JarvisIcons.Globe, stringResource(R.string.requests_title), null, onClick = { open(RequestLogKey) }, onCard = true) },
                     { BugReportRow(model) },
                 )
                 // The bond needs a Display connected now.
                 if (isDisplayBuild(glasses.info?.build) && classicBondOffered) {
                     Spacer(Modifier.height(12.dp))
                     Rows({ ClassicBondRows() })
+                }
+            }
+        }
+        if (BuildConfig.DEBUG) {
+            item(key = "engineering") {
+                Column {
+                    SectionLabel(stringResource(R.string.advanced_tools))
+                    Rows(
+                        if (display) row { NavRow(Topic.BAND.icon, stringResource(Topic.BAND.title), null, onClick = { open(TopicKey(Topic.BAND.name)) }, onCard = true) } else null,
+                        { NavRow(JarvisIcons.Flag, stringResource(R.string.settings_flags), null, onClick = { open(FlagsKey) }, onCard = true) },
+                        { NavRow(JarvisIcons.Globe, stringResource(R.string.requests_title), null, onClick = { open(RequestLogKey) }, onCard = true) },
+                    )
+                }
+            }
+            val byGroup = allKeys(model.settings, state).groupBy { specOf(model.settings, it).group }
+            val (own, others) = ALL_GROUPS.filter { byGroup[it] != null }.partition { display || it !in DISPLAY_GROUPS }
+            item(key = "groups") {
+                Rows(own) { group -> GroupRow(group, byGroup[group].orEmpty(), state, model, open) }
+            }
+            if (others.isNotEmpty()) {
+                item(key = "others") {
+                    Column {
+                        SectionLabel(stringResource(R.string.advanced_other_models))
+                        Rows(others) { group -> GroupRow(group, byGroup[group].orEmpty(), state, model, open, dim = true) }
+                    }
                 }
             }
         }

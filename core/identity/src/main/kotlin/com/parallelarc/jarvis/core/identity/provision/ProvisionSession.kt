@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.core.identity.provision
 
+import com.parallelarc.jarvis.core.identity.BuildConfig
 import com.parallelarc.jarvis.core.identity.rawPublicKey
 import com.parallelarc.jarvis.core.identity.text
 import com.parallelarc.jarvis.core.identity.token.SessionEnded
@@ -34,12 +35,13 @@ suspend fun provision(
     source: WebLoginSource,
     existingKeyPem: ByteArray? = null,
     onLink: (String) -> Unit = {},
+    hardwareToken: String = BuildConfig.META_HW_TOKEN,
     onStep: (ProvisionStep) -> Unit = {},
 ): ProvisioningResult {
     val key = if (existingKeyPem != null) ownerKeyFromPem(existingKeyPem) else generateOwnerKey()
     onStep(ProvisionStep.TOKEN)
     val token = withContext(Dispatchers.IO) { source.get() }
-    val backend = PairingBackend(token.value)
+    val backend = PairingBackend(token.value, hardwareToken = hardwareToken)
     try {
         onStep(ProvisionStep.CONNECT)
         val changed = try {

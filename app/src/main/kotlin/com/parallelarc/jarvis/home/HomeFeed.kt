@@ -1,7 +1,5 @@
 package com.parallelarc.jarvis.home
 
-import android.content.Context
-import android.content.pm.PackageManager
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
@@ -27,8 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,7 +32,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,10 +51,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.parallelarc.jarvis.R
-import com.parallelarc.jarvis.core.connection.GlassesLink
 import com.parallelarc.jarvis.core.connection.GlassesState
 import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.core.identity.Diagnosis
@@ -73,18 +65,11 @@ import com.parallelarc.jarvis.settings.ActionPill
 import com.parallelarc.jarvis.settings.CARD_RADIUS
 import com.parallelarc.jarvis.settings.NavRow
 import com.parallelarc.jarvis.settings.ProgressBar
-import com.parallelarc.jarvis.settings.SIDE
-import com.parallelarc.jarvis.settings.SheetTitle
-import com.parallelarc.jarvis.settings.JarvisSheet
-import com.parallelarc.jarvis.settings.WidePill
-import com.parallelarc.jarvis.settings.openAppPage
 import com.parallelarc.jarvis.stage.CRITICAL_PERCENT
 import com.parallelarc.jarvis.stage.LocalStage
 import com.parallelarc.jarvis.stage.Mood
 import com.parallelarc.jarvis.stage.SETTLE_EASE
 import com.parallelarc.jarvis.ui.JarvisIcons
-import com.parallelarc.jarvis.ui.sizeWords
-import com.parallelarc.jarvis.ui.temperatureWords
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -141,14 +126,18 @@ fun StatusPill(
     allowed: Boolean = true,
     onAllow: () -> Unit = {},
     onSetUp: () -> Unit = {},
-    onChangeOwner: (address: String?) -> Unit,
+    onRecoverPair: () -> Unit,
 ) {
     when {
         !allowed -> return ActionPill(stringResource(R.string.home_allow_bluetooth), onAllow, modifier)
         paired == false -> return ActionPill(stringResource(R.string.home_set_up), onSetUp, modifier)
         // Nearby and refusing the key would otherwise look asleep, with nothing to do about it.
         state.diagnosis == Diagnosis.EVICTED && state.link != LinkState.READY ->
-            return RefusedPill({ onChangeOwner((state.target?.link as? GlassesLink.Bluetooth)?.address) }, modifier)
+            return RefusedCapsule(
+                stringResource(R.string.key_refused_set_up_again),
+                onRecoverPair,
+                modifier,
+            )
     }
     val colors = Jarvis.colors
     val shown = shownBattery(mood, state.device?.battery, state.device?.case?.levelPercent(), remembered)
@@ -220,18 +209,6 @@ fun rememberNow(): Long {
         }
     }
     return now
-}
-
-/** How long ago, in one short unit: "just now", "35 min ago", "2 h ago", "3 d ago". */
-@Composable
-private fun shortAgo(at: Long): String {
-    val minutes = ((rememberNow() - at) / 60_000).coerceAtLeast(0)
-    return when {
-        minutes < 1 -> stringResource(R.string.ago_now)
-        minutes < 60 -> stringResource(R.string.ago_minutes, minutes)
-        minutes < 24 * 60 -> stringResource(R.string.ago_hours, minutes / 60)
-        else -> stringResource(R.string.ago_days, minutes / (24 * 60))
-    }
 }
 
 /** An icon and a percentage that counts to its value rather than jumping. */
@@ -434,44 +411,6 @@ fun Memories(
     }
 }
 
-/** Four numbers: free space, volume, temperature and time since the last capture, dimmed while not connected. */
-@Composable
-fun Facts(facts: GlassesFacts, live: Boolean, lastCapture: Long?, modifier: Modifier) {
-    val context = LocalContext.current
-    val dash = "\u2014"
-    Column(modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Fact(stringResource(R.string.fact_free), facts.freeMb?.let { sizeWords(context, it * 1_048_576L) } ?: dash, dim = !live, Modifier.weight(1f))
-            Fact(stringResource(R.string.fact_volume), facts.volume?.let { "$it%" } ?: dash, dim = !live, Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Fact(stringResource(R.string.fact_last_capture), lastCapture?.let { shortAgo(it) } ?: dash, dim = !live, Modifier.weight(1f))
-            Fact(stringResource(R.string.fact_temperature), facts.temperatureC?.let { temperatureWords(it) } ?: dash, dim = !live, Modifier.weight(1f))
-        }
-    }
-}
-
-@Composable
-private fun Fact(label: String, value: String, dim: Boolean, modifier: Modifier) {
-    Column(
-        modifier
-            .clip(RoundedCornerShape(CARD_RADIUS))
-            .background(Jarvis.colors.raised)
-            .padding(18.dp),
-    ) {
-        Text(label, style = Jarvis.type.label, color = Jarvis.colors.textSecondary)
-        Spacer(Modifier.height(10.dp))
-        // A large font shrinks the number to fit rather than cutting it short.
-        BasicText(
-            value,
-            // Away, only the number dims: enough to read as old, still 4.5:1 on the card.
-            style = Jarvis.type.readoutSmall.copy(color = Jarvis.colors.textPrimary.copy(alpha = if (dim) 0.6f else 1f)),
-            maxLines = 1,
-            autoSize = TextAutoSize.StepBased(minFontSize = 12.sp, maxFontSize = Jarvis.type.readoutSmall.fontSize, stepSize = 1.sp),
-        )
-    }
-}
-
 @Composable
 fun Places(
     onMedia: () -> Unit,
@@ -482,44 +421,6 @@ fun Places(
     Column(modifier) {
         NavRow(JarvisIcons.Gallery, stringResource(R.string.home_place_media), null, onMedia)
         if (camera) NavRow(JarvisIcons.Live, stringResource(R.string.home_place_live), null, onLive)
-    }
-}
-
-/** The Meta AI app, the other app the glasses take as their owner. */
-private const val META_AI_PACKAGE = "com.facebook.stella"
-
-private fun metaAiInstalled(context: Context): Boolean = try {
-    context.packageManager.getPackageInfo(META_AI_PACKAGE, 0)
-    true
-} catch (_: PackageManager.NameNotFoundException) {
-    false
-}
-
-/** A refused key; with the Meta AI app installed, the likely cause, its sheet offers to remove it, then set up again. */
-@Composable
-private fun RefusedPill(onChangeOwner: () -> Unit, modifier: Modifier) {
-    val context = LocalContext.current
-    var metaAi by remember { mutableStateOf(metaAiInstalled(context)) }
-    // Checked again on the way back, since uninstalling it happens in the system's own page.
-    LifecycleResumeEffect(Unit) {
-        metaAi = metaAiInstalled(context)
-        onPauseOrDispose { }
-    }
-    // Closed again whenever Meta AI comes or goes, so a reinstall never opens it by itself.
-    var explaining by remember(metaAi) { mutableStateOf(false) }
-    if (!metaAi) return RefusedCapsule(stringResource(R.string.key_refused_set_up_again), onChangeOwner, modifier)
-    RefusedCapsule(stringResource(R.string.home_key_refused_meta_ai), { explaining = true }, modifier)
-    if (explaining) {
-        JarvisSheet({ explaining = false }) {
-            SheetTitle(stringResource(R.string.key_refused_meta_ai_title), stringResource(R.string.key_refused_meta_ai_text))
-            Column(Modifier.padding(horizontal = SIDE), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                WidePill(stringResource(R.string.key_refused_uninstall_meta_ai), { openAppPage(context, META_AI_PACKAGE) }, Modifier.fillMaxWidth())
-                WidePill(stringResource(R.string.key_refused_set_up_again), {
-                    explaining = false
-                    onChangeOwner()
-                }, Modifier.fillMaxWidth(), quiet = true)
-            }
-        }
     }
 }
 
@@ -556,7 +457,7 @@ fun moodWords(mood: Mood): Int = when (mood) {
 private const val FIRST_MS = 350f
 private const val STEP_MS = 80f
 private const val RISE_MS = 620f
-private const val ENTRANCE_MS = 2200f
+private const val ENTRANCE_MS = FIRST_MS + 2 * STEP_MS + RISE_MS
 private const val THUMB_PX = 320
 private const val SHOT_PX = 720
 private const val MOMENT_WAIT_MS = 3_000L

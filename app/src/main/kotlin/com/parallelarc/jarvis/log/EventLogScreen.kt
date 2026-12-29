@@ -75,7 +75,7 @@ fun EventLogScreen(model: EventLogViewModel = hiltViewModel()) {
         light = 0.3f,
         list = list,
         actions = {
-            RoundIcon(JarvisIcons.Download, stringResource(R.string.event_log_save), { create.launch("visor-log-${LocalDateTime.now().format(FILE_TIME)}.txt") })
+            RoundIcon(JarvisIcons.Download, stringResource(R.string.event_log_save), { create.launch("jarvis-log-${LocalDateTime.now().format(FILE_TIME)}.txt") })
             RoundIcon(JarvisIcons.Share, stringResource(R.string.event_log_share), {
                 scope.launch {
                     runCatching { share(context, model.log.text()) }.onFailure { model.log.add("Could not share the log: ${it.message}") }
@@ -132,7 +132,7 @@ private fun report(context: Context, text: String): String {
 /** The log for mail or chat. */
 private suspend fun share(context: Context, text: String) {
     val file = withContext(Dispatchers.IO) {
-        File(context.cacheDir, "log/visor-log.txt").apply {
+        File(context.cacheDir, "log/jarvis-log.txt").apply {
             parentFile?.mkdirs()
             writeText(report(context, text))
         }

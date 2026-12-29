@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,6 +101,9 @@ sealed interface BackupFile {
     data class Encrypted(val envelope: JSONObject, val savedAt: Long?) : BackupFile
 }
 
+/** An unlocked full backup, or the one pair extracted from a pairing-only file. */
+internal data class UnlockedBackup(val backup: JSONObject?, val pair: IdentityBundle?)
+
 /** Every setting in one file and back. Keys and credentials stay out unless explicitly encrypted with a passphrase. */
 @Singleton
 class Backups @Inject constructor(
@@ -150,6 +154,8 @@ class Backups @Inject constructor(
         val credentialsRestored: Boolean = false,
         val identitiesRestored: Int = 0,
         val pairingOnly: Boolean = false,
+        val pairSerial: String? = null,
+        val freshPair: Boolean = false,
     )
 
     fun build(includeKeys: Boolean = false): JSONObject {
@@ -331,6 +337,28 @@ class Backups @Inject constructor(
         }
     }
 
+    /** Saves only the connected pair, encrypted with [passphrase]. Never writes settings or accounts. Clears [passphrase]. */
+    internal suspend fun savePairing(uri: Uri, passphrase: CharArray) {
+        try {
+            val payload = withContext(Dispatchers.IO) {
+                val target = connection.state.value.target
+                require(connection.state.value.link == LinkState.READY && target != null)
+                val current = requireNotNull(identities.chosen())
+                require(current.serial == target.serial)
+                pairingBackup(current)
+            }
+            val envelope = withContext(Dispatchers.Default) { BackupCrypto.encrypt(payload, passphrase) }
+            withContext(Dispatchers.IO) {
+                (context.contentResolver.openOutputStream(uri, "wt") ?: error("no stream")).use {
+                    it.write(envelope.toString(2).toByteArray(Charsets.UTF_8))
+                }
+            }
+            log.add("Backup: saved pairing-only backup")
+        } finally {
+            passphrase.fill('\u0000')
+        }
+    }
+
     suspend fun read(uri: Uri): BackupFile? = withContext(Dispatchers.IO) {
         val json = JSONObject((context.contentResolver.openInputStream(uri) ?: error("no stream")).use { it.readBytes().decodeToString() })
         if (!json.has("visor")) return@withContext null
@@ -356,6 +384,34 @@ class Backups @Inject constructor(
         restore(backup, encrypted)
     }
 
+    internal suspend fun hasPairRecord(): Boolean = withContext(Dispatchers.IO) { identities.hasPairRecord() }
+
+    /** Extracts the single authorized pair from an encrypted pairing-only or legacy backup. */
+    internal suspend fun unlockInitialPair(file: BackupFile.Encrypted, phrase: CharArray): IdentityBundle {
+        val data = decrypt(file.envelope, phrase)
+        return withContext(Dispatchers.IO) { initialPair(data) }
+    }
+
+    /** Keeps a pairing-only file out of the full restore path. */
+    internal suspend fun unlockBackup(file: BackupFile.Encrypted, phrase: CharArray): UnlockedBackup {
+        val data = decrypt(file.envelope, phrase)
+        return if (data.optBoolean("pairingOnly", false)) {
+            UnlockedBackup(null, withContext(Dispatchers.IO) { initialPair(data) })
+        } else {
+            UnlockedBackup(data, null)
+        }
+    }
+
+    /** Installs a first pair only while the store is empty, then starts its connection. */
+    internal fun restoreInitialPair(pair: IdentityBundle) = launchRestore {
+        withContext(Dispatchers.IO) {
+            check(connection.state.value.link != LinkState.READY)
+            check(identities.saveIfEmpty(pair))
+        }
+        GlassesService.reload(context, GlassesTarget(GlassesLink.Bluetooth(pair.glassesAddress), pair.serial))
+        Restored(0, voiceChecked = true, identitiesRestored = 1, pairingOnly = true, pairSerial = pair.serial, freshPair = true)
+    }
+
     /** A separate path. Only a matched pair reaches the confirmation sheet. */
     internal suspend fun unlockPair(file: BackupFile.Encrypted, phrase: CharArray, serial: String): PairUpdate {
         val data = decrypt(file.envelope, phrase)
@@ -377,7 +433,7 @@ class Backups @Inject constructor(
             check(identities.load(pair.serial) == pair)
         }
         GlassesService.reload(context, GlassesTarget(GlassesLink.Bluetooth(pair.glassesAddress), pair.serial))
-        Restored(0, voiceChecked = true, identitiesRestored = 1, pairingOnly = true)
+        Restored(0, voiceChecked = true, identitiesRestored = 1, pairingOnly = true, pairSerial = pair.serial)
     }
 
     private fun launchRestore(work: suspend () -> Restored) {
@@ -398,6 +454,7 @@ class Backups @Inject constructor(
 
     /** Puts Jarvis's part back at once, and the glasses' part one write at a time; the glasses' part needs them connected. */
     private suspend fun restore(backup: JSONObject, encrypted: Boolean): Restored {
+        require(!backup.optBoolean("pairingOnly", false))
         backup.optJSONObject("assistant")?.let { o ->
             assistant.update {
                 it.copy(
@@ -596,11 +653,10 @@ class Backups @Inject constructor(
             }
         }
         val currentSerial = creds.optString("currentSerial").takeIf { it.isNotBlank() }
-        if (parsedBundles.isNotEmpty()) {
-            identities.importAll(parsedBundles, currentSerial)
-        }
-        val afterBundle = runCatching { identities.chosen() }.getOrNull()
-        val restoredCount = if (parsedBundles.isNotEmpty() && afterBundle != null) 1 else 0
+        val candidate = parsedBundles.firstOrNull { it.serial == currentSerial }
+            ?: parsedBundles.maxByOrNull { it.createdAt }
+        val afterBundle = candidate?.takeIf { identities.saveIfEmpty(it) }
+        val restoredCount = if (afterBundle != null) 1 else 0
         val activeChanged = restoredCount > 0 && (beforeBundle == null || beforeBundle != afterBundle)
 
         creds.optJSONObject("metaLogin")?.let { m ->
@@ -669,7 +725,7 @@ class Backups @Inject constructor(
 class BackupModel @Inject constructor(val backups: Backups, val connection: GlassesConnection, val settings: GlassesSettings) : ViewModel()
 
 /** A backup waiting for the person's confirmation before restore starts. */
-private data class PendingRestore(val data: JSONObject, val encrypted: Boolean)
+private data class PendingRestore(val data: JSONObject, val encrypted: Boolean, val keepPair: Boolean = false)
 
 /** Save every setting to a file, or put a saved file back. */
 @Composable
@@ -690,6 +746,13 @@ fun BackupScreen(
     var showKeysWarning by remember { mutableStateOf(false) }
     var askingCreatePassphrase by remember { mutableStateOf(false) }
     var pendingSavePassphrase by remember { mutableStateOf<CharArray?>(null) }
+    var pendingPairPassphrase by remember { mutableStateOf<CharArray?>(null) }
+    var pairExported by remember { mutableStateOf(false) }
+    var askingPairPassphrase by remember { mutableStateOf(false) }
+    var hasPair by remember { mutableStateOf<Boolean?>(null) }
+    var initialPairFile by remember { mutableStateOf<BackupFile.Encrypted?>(null) }
+    var pendingInitialPair by remember { mutableStateOf<IdentityBundle?>(null) }
+    var pairBlocked by remember { mutableStateOf(false) }
     var locked by remember { mutableStateOf<BackupFile.Encrypted?>(null) }
     var pairingFile by remember { mutableStateOf<Pair<BackupFile.Encrypted, String>?>(null) }
     var pairingUpdate by remember { mutableStateOf<PairUpdate?>(null) }
@@ -703,11 +766,16 @@ fun BackupScreen(
     // The last restore's outcome, until this page says something newer.
     val outcome = restored?.takeIf { !busy && problem == null }
     val done = outcome?.getOrNull()
+    val pairConnected = ready && done?.pairSerial?.equals(glasses.target?.serial) == true
+
+    LaunchedEffect(restored, ready, selectedSerial) { hasPair = model.backups.hasPairRecord() }
 
     DisposableEffect(Unit) {
         onDispose {
             pendingSavePassphrase?.fill('\u0000')
             pendingSavePassphrase = null
+            pendingPairPassphrase?.fill('\u0000')
+            pendingPairPassphrase = null
         }
     }
 
@@ -734,6 +802,31 @@ fun BackupScreen(
                 problem = resources.getString(R.string.backup_save_failed)
             } finally {
                 passphrase?.fill('\u0000')
+                saving = false
+            }
+        }
+    }
+    // Pairing export has its own launcher and passphrase: cancellation or recreation can never fall back to a full or plain save.
+    val createPair = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val passphrase = pendingPairPassphrase
+        pendingPairPassphrase = null
+        if (uri == null) {
+            passphrase?.fill('\u0000')
+            return@rememberLauncherForActivityResult
+        }
+        if (passphrase == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            saving = true
+            try {
+                model.backups.savePairing(uri, passphrase)
+                pairExported = true
+                problem = null
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                problem = resources.getString(R.string.pair_backup_failed)
+            } finally {
+                passphrase.fill('\u0000')
                 saving = false
             }
         }
@@ -780,8 +873,42 @@ fun BackupScreen(
         }
     }
 
+    // Initial pairing has its own launcher so its result can never enter the full restore callback.
+    val selectInitialPairFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val file = try {
+                model.backups.read(uri) as? BackupFile.Encrypted
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            }
+            if (file == null) {
+                problem = resources.getString(R.string.pair_file_required)
+            } else {
+                problem = null
+                initialPairFile = file
+            }
+        }
+    }
+
     SettingsPage(stringResource(R.string.backup_title), light = 0.35f) {
-        if (!selectedSerial.isNullOrBlank() && !ready) item(key = "pair") {
+        if (ready && hasPair == true) item(key = "pair_backup") {
+            ValueRow(
+                stringResource(R.string.pair_backup_only), null,
+                onClick = if (busy || saving) null else ({ pairExported = false; askingPairPassphrase = true }),
+                busy = saving,
+                sub = stringResource(if (pairExported) R.string.pair_backup_saved else R.string.pair_backup_hint),
+            )
+        }
+        if (hasPair == false && !ready) item(key = "pair_restore") {
+            ValueRow(
+                stringResource(R.string.pair_restore_only), null,
+                onClick = if (busy || saving) null else ({ selectInitialPairFile.launch(arrayOf("application/json", "text/plain", "*/*")) }),
+                sub = stringResource(R.string.pair_restore_hint),
+            )
+        }
+        if (hasPair == true && !selectedSerial.isNullOrBlank() && !ready) item(key = "pair") {
             ValueRow(
                 stringResource(R.string.pair_refresh), null,
                 onClick = if (busy || saving) null else ({ selectPairFile.launch(arrayOf("application/json", "text/plain", "*/*")) }),
@@ -813,7 +940,7 @@ fun BackupScreen(
                                 if (includeKeys) {
                                     askingCreatePassphrase = true
                                 } else {
-                                    create.launch("visor-settings-${LocalDate.now()}.json")
+                                    create.launch("jarvis-settings-${LocalDate.now()}.json")
                                 }
                             }),
                             busy = saving,
@@ -826,7 +953,8 @@ fun BackupScreen(
                             onClick = if (busy) null else ({ openFile.launch(arrayOf("application/json", "text/plain", "*/*")) }),
                             sub = when {
                                 busy -> steps
-                                done?.pairingOnly == true -> stringResource(if (ready) R.string.pair_connected else R.string.pair_updated)
+                                done?.pairingOnly == true && done.freshPair -> stringResource(if (pairConnected) R.string.pair_restore_connected else R.string.pair_restore_waiting)
+                                done?.pairingOnly == true -> stringResource(if (pairConnected) R.string.pair_connected else R.string.pair_updated)
                                 done?.credentialsRestored == true -> stringResource(R.string.backup_restored_with_keys)
                                 done?.notWritten == 0 -> stringResource(R.string.backup_restored)
                                 else -> null
@@ -870,9 +998,61 @@ fun BackupScreen(
                 askingCreatePassphrase = false
                 pendingSavePassphrase?.fill('\u0000')
                 pendingSavePassphrase = passphrase
-                create.launch("visor-backup-${LocalDate.now()}.json")
+                create.launch("jarvis-backup-${LocalDate.now()}.json")
             },
             onDismiss = { askingCreatePassphrase = false },
+        )
+    }
+
+    if (askingPairPassphrase) {
+        PassphraseCreateSheet(
+            pairing = true,
+            onConfirm = { passphrase ->
+                askingPairPassphrase = false
+                pendingPairPassphrase?.fill('\u0000')
+                pendingPairPassphrase = passphrase
+                createPair.launch("jarvis-pairing-${LocalDate.now()}.json")
+            },
+            onDismiss = { askingPairPassphrase = false },
+        )
+    }
+
+    initialPairFile?.let { file ->
+        PassphraseUnlockSheet(
+            savedAt = file.savedAt,
+            onUnlock = { phrase -> model.backups.unlockInitialPair(file, phrase) },
+            onUnlocked = { pair ->
+                initialPairFile = null
+                scope.launch {
+                    val existing = model.backups.hasPairRecord()
+                    hasPair = existing
+                    if (existing) pairBlocked = true else pendingInitialPair = pair
+                }
+            },
+            onDismiss = { initialPairFile = null },
+            invalidMessage = stringResource(R.string.pair_mismatch),
+        )
+    }
+    pendingInitialPair?.let { pair ->
+        ConfirmSheet(
+            stringResource(R.string.pair_restore_title),
+            stringResource(R.string.pair_restore_confirm),
+            stringResource(R.string.pair_restore_action),
+            onConfirm = {
+                pendingInitialPair = null
+                problem = null
+                model.backups.restoreInitialPair(pair)
+            },
+            onDismiss = { pendingInitialPair = null },
+        )
+    }
+    if (pairBlocked) {
+        ConfirmSheet(
+            stringResource(R.string.pair_exists_title),
+            stringResource(R.string.pair_exists_message),
+            stringResource(R.string.pair_keep),
+            onConfirm = { pairBlocked = false },
+            onDismiss = { pairBlocked = false },
         )
     }
 
@@ -904,10 +1084,18 @@ fun BackupScreen(
     locked?.let { file ->
         PassphraseUnlockSheet(
             savedAt = file.savedAt,
-            onUnlock = { passphrase -> model.backups.decrypt(file.envelope, passphrase) },
-            onUnlocked = { data ->
+            onUnlock = { passphrase -> model.backups.unlockBackup(file, passphrase) },
+            onUnlocked = { unlocked ->
                 locked = null
-                pending = PendingRestore(data, encrypted = true)
+                scope.launch {
+                    val existing = model.backups.hasPairRecord()
+                    hasPair = existing
+                    when {
+                        unlocked.pair != null && existing -> pairBlocked = true
+                        unlocked.pair != null -> pendingInitialPair = unlocked.pair
+                        unlocked.backup != null -> pending = PendingRestore(unlocked.backup, encrypted = true, keepPair = existing)
+                    }
+                }
             },
             onDismiss = { locked = null },
         )
@@ -926,7 +1114,9 @@ fun BackupScreen(
             }
         } else {
             val parts = mutableListOf<String>()
-            parts += if (pairsCount > 0) {
+            parts += if (item.keepPair) {
+                stringResource(R.string.backup_restore_keys_kept)
+            } else if (pairsCount > 0) {
                 pluralStringResource(R.plurals.backup_restore_keys_pairs, pairsCount, pairsCount)
             } else {
                 stringResource(R.string.backup_restore_keys_only)
@@ -971,7 +1161,7 @@ private fun KeysWarningSheet(onConfirm: () -> Unit, onDismiss: () -> Unit) {
 
 /** Prompts for a new passphrase and confirmation before encrypting a backup with credentials. */
 @Composable
-private fun PassphraseCreateSheet(onConfirm: (CharArray) -> Unit, onDismiss: () -> Unit) {
+private fun PassphraseCreateSheet(pairing: Boolean = false, onConfirm: (CharArray) -> Unit, onDismiss: () -> Unit) {
     var passphrase by remember { mutableStateOf("") }
     var confirm by remember { mutableStateOf("") }
     var reveal by remember { mutableStateOf(false) }
@@ -981,7 +1171,10 @@ private fun PassphraseCreateSheet(onConfirm: (CharArray) -> Unit, onDismiss: () 
 
     JarvisSheet(onDismiss) {
         SheetBody {
-            SheetTitle(stringResource(R.string.backup_encrypt_title), stringResource(R.string.backup_encrypt_text))
+            SheetTitle(
+                stringResource(if (pairing) R.string.pair_backup_title else R.string.backup_encrypt_title),
+                stringResource(if (pairing) R.string.pair_backup_text else R.string.backup_encrypt_text),
+            )
             SheetField(
                 value = passphrase,
                 onValue = { passphrase = it },

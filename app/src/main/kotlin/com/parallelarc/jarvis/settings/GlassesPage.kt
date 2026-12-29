@@ -28,7 +28,6 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.navigation3.runtime.NavKey
-import com.parallelarc.jarvis.LoginKey
 import com.parallelarc.jarvis.OnboardingKey
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.connection.GlassesService
@@ -44,9 +43,7 @@ import com.parallelarc.jarvis.core.settings.GlassesSettings
 import com.parallelarc.jarvis.home.LastSeen
 import com.parallelarc.jarvis.home.levelPercent
 import com.parallelarc.jarvis.home.pairName
-import com.parallelarc.jarvis.login.MetaLogin
 import com.parallelarc.jarvis.media.thermalWords
-import com.parallelarc.jarvis.pairs.LookProblem
 import com.parallelarc.jarvis.pairs.Looks
 import com.parallelarc.jarvis.ui.JarvisIcons
 import com.parallelarc.jarvis.ui.sizeWords
@@ -63,7 +60,6 @@ import kotlinx.coroutines.withContext
 class GlassesPageModel @Inject constructor(
     val connection: GlassesConnection,
     val settings: GlassesSettings,
-    val login: MetaLogin,
     val kind: LinkKind,
     private val store: IdentityStore,
     val looks: Looks,
@@ -75,9 +71,6 @@ class GlassesPageModel @Inject constructor(
     val paired: StateFlow<IdentityBundle?> = _paired.asStateFlow()
 
     fun refresh() {
-        login.refresh()
-        // The page asks Meta again for a look it does not have yet.
-        if (looks.look.value == null && !looks.asking.value) looks.retry()
         viewModelScope.launch(Dispatchers.IO) { reload() }
     }
 
@@ -95,7 +88,7 @@ class GlassesPageModel @Inject constructor(
     }
 }
 
-/** The glasses themselves: how charged, what they are, how they are linked, whose they are. */
+/** Local device information, Bluetooth connection and pairing controls. */
 @Composable
 fun GlassesPage(open: (NavKey) -> Unit, model: GlassesPageModel = hiltViewModel()) {
     val context = LocalContext.current
@@ -104,7 +97,6 @@ fun GlassesPage(open: (NavKey) -> Unit, model: GlassesPageModel = hiltViewModel(
     val running by model.connection.running.collectAsStateWithLifecycle()
     val paired by model.paired.collectAsStateWithLifecycle()
     val seen by model.lastSeen.seen.collectAsStateWithLifecycle()
-    val login by model.login.status.collectAsStateWithLifecycle()
     val le by model.kind.overLe.collectAsStateWithLifecycle()
     LifecycleResumeEffect(Unit) {
         model.refresh()
@@ -112,8 +104,6 @@ fun GlassesPage(open: (NavKey) -> Unit, model: GlassesPageModel = hiltViewModel(
     }
     val state by model.settings.state.collectAsStateWithLifecycle()
     val look by model.looks.look.collectAsStateWithLifecycle()
-    val lookAsking by model.looks.asking.collectAsStateWithLifecycle()
-    val lookProblem by model.looks.problem.collectAsStateWithLifecycle()
     val ready = glasses.link == LinkState.READY
     val searching = running && !ready && glasses.link != LinkState.DISCONNECTED && glasses.link != LinkState.LOST
     val device = glasses.device
@@ -131,7 +121,7 @@ fun GlassesPage(open: (NavKey) -> Unit, model: GlassesPageModel = hiltViewModel(
                 val chosen = remember { model.looks.lensChoice(serial) ?: "" }
                 ChoiceSheet(
                     stringResource(R.string.glasses_lenses),
-                    listOf(Triple("", stringResource(R.string.glasses_lens_meta), null)) +
+                    listOf(Triple("", stringResource(R.string.glasses_lens_original), null)) +
                         Looks.LENS_NAMES.map { (code, name) -> Triple(code, stringResource(name), null) },
                     chosen,
                     onPick = { model.looks.setLens(serial, it.ifEmpty { null }) },
@@ -196,20 +186,10 @@ fun GlassesPage(open: (NavKey) -> Unit, model: GlassesPageModel = hiltViewModel(
                             problem = if (LastSeen.NAME_KEY in state.kept && LastSeen.NAME_KEY !in state.quiet) stringResource(R.string.settings_kept) else null,
                         )
                     },
-                    // As Meta's records have them; nothing on the glasses says.
-                    {
-                        RowFrame(
-                            stringResource(R.string.glasses_frame), onClick = null,
-                            value = look?.let { it.styleName ?: it.style } ?: if (lookAsking) null else stringResource(R.string.settings_unknown),
-                            busy = lookAsking,
-                        ) {
-                            if (look == null && !lookAsking && lookProblem == LookProblem.FAILED) {
-                                ActionPill(stringResource(R.string.try_again), model.looks::retry, quiet = true, modifier = Modifier.padding(start = 12.dp))
-                            }
-                        }
+                    look?.let { l -> l.styleName ?: l.style }?.let { v ->
+                        @Composable { ValueRow(stringResource(R.string.glasses_frame), v, onClick = null) }
                     },
                     look?.let { l -> l.colorName ?: l.color }?.let { v -> @Composable { ValueRow(stringResource(R.string.glasses_color), v, onClick = null) } },
-                    // Meta knows the lenses the pair was made with; the person may have others put in.
                     look?.let { l -> l.lensName ?: l.lens }?.let { v ->
                         @Composable { ValueRow(stringResource(R.string.glasses_lenses), v, onClick = serial?.let { { pickingLens = true } }) }
                     },
@@ -249,30 +229,6 @@ fun GlassesPage(open: (NavKey) -> Unit, model: GlassesPageModel = hiltViewModel(
                             }
                         }
                     },
-                )
-            }
-        }
-        item(key = "account") {
-            Column {
-                SectionLabel(stringResource(R.string.glasses_section_account))
-                Rows(
-                    {
-                        RowFrame(
-                            stringResource(if (login == MetaLogin.Status.LoggedIn) R.string.glasses_logged_in else R.string.glasses_logged_out),
-                            onClick = null, busy = login == MetaLogin.Status.Working,
-                        ) {
-                            if (login == MetaLogin.Status.LoggedIn) {
-                                ActionPill(stringResource(R.string.glasses_log_out), { model.login.logOut() }, quiet = true, modifier = Modifier.padding(start = 12.dp))
-                            } else {
-                                // The login page reads the request begin() leaves pending.
-                                ActionPill(
-                                    stringResource(R.string.onboard_login_button), { model.login.begin(); open(LoginKey) },
-                                    modifier = Modifier.padding(start = 12.dp), enabled = login != MetaLogin.Status.Working,
-                                )
-                            }
-                        }
-                    },
-                    { ValueRow(stringResource(R.string.glasses_change_owner), null, onClick = { open(OnboardingKey(login = true, address = (glasses.target?.link as? GlassesLink.Bluetooth)?.address)) }) },
                 )
             }
         }

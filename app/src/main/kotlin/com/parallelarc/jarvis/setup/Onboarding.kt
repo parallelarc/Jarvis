@@ -5,6 +5,7 @@ import android.app.Activity
 import android.bluetooth.BluetoothAdapter
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -82,7 +83,9 @@ import com.parallelarc.jarvis.log.EventLog
 import com.parallelarc.jarvis.login.MetaLogin
 import com.parallelarc.jarvis.settings.CARD_RADIUS
 import com.parallelarc.jarvis.settings.Hairline
+import com.parallelarc.jarvis.notify.NotifyChoice
 import com.parallelarc.jarvis.settings.Need
+import com.parallelarc.jarvis.settings.phoneNeeds
 import com.parallelarc.jarvis.settings.ProgressBar
 import com.parallelarc.jarvis.settings.Spinner
 import com.parallelarc.jarvis.settings.WidePill
@@ -108,12 +111,10 @@ import kotlinx.coroutines.withContext
 /** The setup's pages, in order. */
 enum class Page { WELCOME, ACCESS, LOGIN, PAIRING, LINKING }
 
-/** What the setup asks of the phone, in order. Nearby Wi-Fi goes with nearby devices: Android asks for both at once. */
-private val ASKED = listOf(Need.NEARBY, Need.NOTIFY, Need.LISTENER, Need.CONTACTS, Need.MIC, Need.LOCATION, Need.LOCATION_ALWAYS)
-
 @HiltViewModel
 class OnboardingViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
+    notifyChoice: NotifyChoice,
     val login: MetaLogin,
     val provisioner: Provisioner,
     private val nearby: NearbyGlasses,
@@ -123,6 +124,9 @@ class OnboardingViewModel @Inject constructor(
     var page by mutableStateOf(Page.WELCOME)
         private set
     private val history = mutableListOf<Page>()
+
+    // Nearby Wi-Fi is bundled with nearby devices in the Android dialog.
+    val needs = phoneNeeds(notifyChoice.enabled.value) - Need.WIFI
 
     /** Needs already asked for once on the access page: the walk moves past them, granted or not. */
     var asked by mutableStateOf(emptySet<Need>())
@@ -142,52 +146,103 @@ class OnboardingViewModel @Inject constructor(
         private set
     /** Meta's login page was opened from here: once logged in, the setup goes on by itself. */
     var loginOpened by mutableStateOf(false)
+    var checkingPair by mutableStateOf(true)
+        private set
+    var protectedPair by mutableStateOf(false)
+        private set
+    var importing by mutableStateOf(false)
+        private set
+    var importFailed by mutableStateOf(false)
+        private set
+    var configRevision by mutableIntStateOf(0)
+        private set
     private var watching: Job? = null
     private var firstRun = false
-    // Setting a known pair up again: it is taken as soon as it is found, bonded or heard, with nothing to pick.
-    private var wanted: String? = null
+    private var pairCheckJob: Job? = null
+    private var guardJob: Job? = null
 
     /** True once [begin] has run on this model. */
     var begun = false
         private set
 
+    init {
+        provisioner.reset()
+        viewModelScope.launch {
+            provisioner.status.collect { state ->
+                if (state is Provisioner.Status.Failed && state.protectedPair) protect()
+            }
+        }
+    }
+
+    private fun checkPair() {
+        pairCheckJob?.cancel()
+        pairCheckJob = viewModelScope.launch {
+            if (pairExists()) protect()
+            checkingPair = false
+        }
+    }
+
+    private suspend fun pairExists(): Boolean = withContext(Dispatchers.IO) {
+        try {
+            store.hasPairRecord()
+        } catch (stop: CancellationException) {
+            throw stop
+        } catch (_: Exception) {
+            true
+        }
+    }
+
+    private fun guarded(action: () -> Unit) {
+        if (protectedPair || importing) return
+        guardJob?.cancel()
+        guardJob = viewModelScope.launch {
+            if (pairExists()) protect() else if (!protectedPair) action()
+        }
+    }
+
+    private fun protect() {
+        checkingPair = false
+        protectedPair = true
+        guardJob?.cancel()
+        pairCheckJob?.cancel()
+        watching?.cancel()
+        watching = null
+    }
+
     /** A fresh setup: from the welcome on the first run, otherwise from the first page with something to do. */
-    fun begin(welcome: Boolean, changeOwner: Boolean, address: String? = null) {
+    fun begin(welcome: Boolean, changeOwner: Boolean) {
         begun = true
-        wanted = address
         history.clear()
         asked = emptySet()
         loginOpened = false
         chosen = null
         bondFailure = null
-        provisioner.reset()
         login.refresh()
         firstRun = welcome
         page = when {
             welcome -> Page.WELCOME
-            // Changing owner starts at the login, whoever is logged in now.
+            // An old navigation stack may still ask to open the login step.
             changeOwner -> Page.LOGIN
             else -> after(Page.WELCOME)
         }
+        checkPair()
     }
 
     fun next() = go(after(page))
 
     fun go(to: Page) {
         if (to == page) return
-        // A known pair this phone is bonded to needs no pairing page: straight to linking it.
-        val known = if (to == Page.PAIRING && chosen == null) wanted?.let { a ->
-            nearby.bonded().firstOrNull { it.address.equals(a, ignoreCase = true) }
-        } else null
-        history += page
-        if (known != null) {
-            history += Page.PAIRING
-            chosen = known
-            page = Page.LINKING
-            link()
-            return
+        guarded {
+            val allowed = when (to) {
+                Page.PAIRING -> login.canProvision()
+                Page.LINKING -> chosen != null
+                else -> true
+            }
+            if (allowed) {
+                history += page
+                page = to
+            }
         }
-        page = to
     }
 
     /** One page back; false when there is none, and the setup should close. */
@@ -198,18 +253,22 @@ class OnboardingViewModel @Inject constructor(
 
     private fun after(from: Page): Page = when {
         from == Page.WELCOME -> if (firstRun || !Need.NEARBY.granted(context)) Page.ACCESS else after(Page.ACCESS)
-        from == Page.ACCESS && (!pairingConfigured || login.status.value != MetaLogin.Status.LoggedIn) -> Page.LOGIN
+        from == Page.ACCESS && !login.canProvision() -> Page.LOGIN
         from.ordinal < Page.PAIRING.ordinal -> Page.PAIRING
         else -> Page.LINKING
     }
 
     /** Listens for glasses while the pairing page is up. */
     fun watch() {
+        if (protectedPair) return
         watching?.cancel()
         watching = viewModelScope.launch {
+            if (pairExists()) {
+                protect()
+                return@launch
+            }
             bonded = withContext(Dispatchers.IO) { nearby.bonded() }
             setUpHere = withContext(Dispatchers.IO) { runCatching { listOfNotNull(store.chosen()?.glassesAddress?.uppercase()).toSet() }.getOrDefault(emptySet()) }
-            takeWanted(bonded)
             var lastError: String? = null
             while (true) {
                 if (!nearby.enabled) {
@@ -223,24 +282,18 @@ class OnboardingViewModel @Inject constructor(
                 try {
                     nearby.scan().collect { found ->
                         heard.value = found
-                        takeWanted(found)
                     }
                 } catch (stop: CancellationException) {
                     throw stop
                 } catch (failed: Exception) {
                     if (failed.message != lastError) {
                         lastError = failed.message
-                        log.add("Setup: scan failed: ${failed.message}")
+                        log.add("Setup: Bluetooth scan failed")
                     }
                     if (nearby.enabled) delay(3_000)
                 }
             }
         }
-    }
-
-    private fun takeWanted(found: List<NearbyPair>) {
-        val known = wanted?.let { a -> found.firstOrNull { it.address.equals(a, ignoreCase = true) } } ?: return
-        if (chosen == null && page == Page.PAIRING) choose(known)
     }
 
     fun stopWatching() {
@@ -249,29 +302,96 @@ class OnboardingViewModel @Inject constructor(
     }
 
     fun choose(pair: NearbyPair) {
+        if (bondJob?.isActive == true || provisioner.status.value is Provisioner.Status.Running) return
         chosen = pair
-        go(Page.LINKING)
-        link()
+        guarded {
+            if (chosen == pair) {
+                if (page != Page.LINKING) {
+                    history += page
+                    page = Page.LINKING
+                }
+                linkNow(pair)
+            }
+        }
     }
 
     /** The pair is owned by another account: log out and back to the login, with back going to the pairing page. */
     fun otherAccount() {
-        provisioner.reset()
-        login.logOut()
-        chosen = null
-        page = Page.LOGIN
+        guarded {
+            provisioner.reset()
+            login.logOut()
+            chosen = null
+            page = Page.LOGIN
+        }
     }
 
     fun connect(target: GlassesTarget) = GlassesService.start(context, target)
 
+    fun openLogin(onLogin: () -> Unit) {
+        guarded {
+            loginOpened = true
+            login.begin()
+            onLogin()
+        }
+    }
+
+    fun switchAccount(onLogin: () -> Unit) {
+        guarded {
+            login.logOut()
+            loginOpened = true
+            login.begin()
+            onLogin()
+        }
+    }
+
+    fun importConfig(uri: Uri) {
+        if (importing || protectedPair) return
+        importing = true
+        importFailed = false
+        viewModelScope.launch {
+            try {
+                if (pairExists()) {
+                    protect()
+                    return@launch
+                }
+                withContext(Dispatchers.IO) {
+                    val input = context.contentResolver.openInputStream(uri) ?: throw IllegalStateException()
+                    input.use { login.importPairingConfig(it) }
+                }
+                login.refresh()
+                configRevision++
+            } catch (stop: CancellationException) {
+                throw stop
+            } catch (_: Exception) {
+                importFailed = true
+            } finally {
+                importing = false
+            }
+        }
+    }
+
     /** Bond the chosen pair if it is not, then make this phone its owner. */
     fun link() {
         val pair = chosen ?: return
+        if (bondJob?.isActive == true || provisioner.status.value is Provisioner.Status.Running) return
+        guarded { if (chosen == pair) linkNow(pair) }
+    }
+
+    private fun linkNow(pair: NearbyPair) {
+        if (!login.canProvision()) {
+            page = Page.LOGIN
+            return
+        }
+        if (bondJob?.isActive == true || provisioner.status.value is Provisioner.Status.Running) return
         bondFailure = null
-        provisioner.reset()
         bondJob = viewModelScope.launch {
             bonding = true
             val address = try {
+                if (pairExists()) {
+                    protect()
+                    return@launch
+                }
+                provisioner.reset()
                 nearby.bond(pair.address, newLink = true)
             } catch (failed: BondFailed) {
                 bondFailure = failed.why
@@ -285,9 +405,18 @@ class OnboardingViewModel @Inject constructor(
 
     /** Gives up a bond still waiting on the glasses. */
     fun stopBond() {
+        guardJob?.cancel()
         if (!bonding) return
         bondJob?.cancel()
         chosen?.let { nearby.cancelBond(it.address) }
+    }
+
+    override fun onCleared() {
+        try {
+            login.clearPairingConfig()
+        } finally {
+            super.onCleared()
+        }
     }
 }
 
@@ -296,7 +425,6 @@ class OnboardingViewModel @Inject constructor(
 fun OnboardingScreen(
     welcome: Boolean,
     login: Boolean,
-    address: String? = null,
     onLogin: () -> Unit,
     onRestore: () -> Unit = {},
     onEventLog: () -> Unit,
@@ -305,7 +433,7 @@ fun OnboardingScreen(
     model: OnboardingViewModel = hiltViewModel(),
 ) {
     // Once per model: back from the login page it goes on where it was.
-    if (!model.begun) model.begin(welcome, login, address)
+    if (!model.begun) model.begin(welcome, login)
     val debugPage by StageDebug.onboardingPage.collectAsStateWithLifecycle()
     LaunchedEffect(debugPage) { debugPage?.let { p -> Page.entries.firstOrNull { it.name == p }?.let(model::go) } }
 
@@ -318,6 +446,7 @@ fun OnboardingScreen(
     // Back does nothing mid-handover, which it would cut half done; once the pair is owned it finishes, as Open does.
     BackHandler {
         when {
+            model.protectedPair -> onLeave()
             busy -> Unit
             done != null && page == Page.LINKING -> {
                 model.provisioner.reset()
@@ -341,7 +470,7 @@ fun OnboardingScreen(
         accessTick++
         onPauseOrDispose { }
     }
-    val granted = remember(accessTick) { ASKED.count { it.granted(context) } }
+    val granted = remember(accessTick) { model.needs.count { it.granted(context) } }
     val failed = page == Page.LINKING && (model.bondFailure != null || status is Provisioner.Status.Failed)
     LaunchedEffect(done != null) { if (done != null) haptics.connected() }
     LaunchedEffect(failed) { if (failed) haptics.error() }
@@ -352,21 +481,27 @@ fun OnboardingScreen(
     Box(Modifier.fillMaxSize()) {
         val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        AnimatedContent(
-            targetState = page,
-            transitionSpec = {
-                (fadeIn(tween(520, delayMillis = 160)) + slideInVertically(tween(620, delayMillis = 160, easing = SETTLE_EASE)) { it / 14 })
-                    .togetherWith(fadeOut(tween(200)))
-            },
-            label = "page",
-        ) { shown ->
-            val frame = Modifier.fillMaxSize().padding(top = top + 24.dp, bottom = bottom + 20.dp).padding(horizontal = 24.dp)
-            when (shown) {
-                Page.WELCOME -> WelcomePage(welcome, frame, before = { if (withMark) intro.awaitLetGo() }, onBegin = { model.next() }, onRestore = onRestore)
-                Page.ACCESS -> AccessPage(model, accessTick, { accessTick++ }, frame)
-                Page.LOGIN -> LoginPage(model, onLogin, onEventLog, onRestore, frame)
-                Page.PAIRING -> PairingPage(model, frame)
-                Page.LINKING -> LinkingPage(model, status, onDone, frame)
+        val frame = Modifier.fillMaxSize().padding(top = top + 24.dp, bottom = bottom + 20.dp).padding(horizontal = 24.dp)
+        if (model.checkingPair) {
+            Box(frame, contentAlignment = Alignment.Center) { Spinner() }
+        } else if (model.protectedPair) {
+            ProtectedPage(onRestore, frame)
+        } else {
+            AnimatedContent(
+                targetState = page,
+                transitionSpec = {
+                    (fadeIn(tween(520, delayMillis = 160)) + slideInVertically(tween(620, delayMillis = 160, easing = SETTLE_EASE)) { it / 14 })
+                        .togetherWith(fadeOut(tween(200)))
+                },
+                label = "page",
+            ) { shown ->
+                when (shown) {
+                    Page.WELCOME -> WelcomePage(welcome, frame, before = { if (withMark) intro.awaitLetGo() }, onBegin = { model.next() }, onRestore = onRestore)
+                    Page.ACCESS -> AccessPage(model, accessTick, { accessTick++ }, frame)
+                    Page.LOGIN -> LoginPage(model, onLogin, onEventLog, onRestore, frame)
+                    Page.PAIRING -> PairingPage(model, frame)
+                    Page.LINKING -> LinkingPage(model, status, onDone, frame)
+                }
             }
         }
     }
@@ -391,15 +526,26 @@ private fun WelcomePage(firstRun: Boolean, modifier: Modifier, before: suspend (
     }
 }
 
+/** An existing or unreadable pair record belongs to another setup. */
+@Composable
+private fun ProtectedPage(onRestore: () -> Unit, modifier: Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.Center) {
+        Text(stringResource(R.string.pair_protected_title), style = Jarvis.type.title, color = Jarvis.colors.textPrimary, modifier = Modifier.asHeading())
+        Text(stringResource(R.string.pair_protected_message), style = Jarvis.type.body, color = Jarvis.colors.textSecondary, modifier = Modifier.padding(top = 10.dp))
+        Spacer(Modifier.height(32.dp))
+        WidePill(stringResource(R.string.pair_protected_restore), onRestore, Modifier.fillMaxWidth())
+    }
+}
+
 /** What the phone is asked for, one at a time, each with its reason. */
 @Composable
 private fun AccessPage(model: OnboardingViewModel, tick: Int, onAnswered: () -> Unit, modifier: Modifier) {
     val context = LocalContext.current
     val activity = LocalActivity.current
-    val given = remember(tick) { ASKED.filter { it.granted(context) }.toSet() }
-    // Nearby devices stays first until it is given: nothing works without it. All the time comes after location, or not at all.
-    val next = ASKED.firstOrNull {
-        it !in given && (it == Need.NEARBY || it !in model.asked) && (it != Need.LOCATION_ALWAYS || Need.LOCATION in given)
+    val given = remember(tick) { model.needs.filter { it.granted(context) }.toSet() }
+    // Nearby devices stays first until it is given.
+    val next = model.needs.firstOrNull {
+        it !in given && (it == Need.NEARBY || it !in model.asked)
     }
     var asking by remember { mutableStateOf<Need?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -419,7 +565,7 @@ private fun AccessPage(model: OnboardingViewModel, tick: Int, onAnswered: () -> 
     Column(modifier) {
         Text(stringResource(R.string.onboard_access_title), style = Jarvis.type.title, color = Jarvis.colors.textPrimary, modifier = Modifier.asHeading())
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 20.dp)) {
-            for (need in ASKED) AccessRow(need, need in given, need == next, onClick = { ask(need) })
+            for (need in model.needs) AccessRow(need, need in given, need == next, onClick = { ask(need) })
         }
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             // "Not now" slides in beside Allow for what can wait, and out again when only Continue is left.
@@ -472,21 +618,32 @@ private fun AccessRow(need: Need, given: Boolean, current: Boolean, onClick: () 
     }
 }
 
-private val pairingConfigured: Boolean
-    get() = com.parallelarc.jarvis.core.identity.BuildConfig.META_HW_TOKEN.isNotBlank() &&
-        com.parallelarc.jarvis.core.identity.BuildConfig.META_AR_TOKEN.isNotBlank()
-
 /** The Meta login, on Meta's own page; back here it goes on by itself. */
 @Composable
 private fun LoginPage(model: OnboardingViewModel, onLogin: () -> Unit, onEventLog: () -> Unit, onRestore: () -> Unit, modifier: Modifier) {
     val status by model.login.status.collectAsStateWithLifecycle()
-    val canLogin = com.parallelarc.jarvis.core.identity.BuildConfig.META_FRL_TOKEN.isNotBlank()
-    if (!pairingConfigured || (!canLogin && status != MetaLogin.Status.LoggedIn)) {
+    val configured = remember(model.configRevision, status) {
+        model.login.canSignIn() || model.login.canProvision()
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) model.importConfig(uri)
+    }
+    if (!configured) {
         Column(modifier) {
             Text(stringResource(R.string.pair_config_title), style = Jarvis.type.title, color = Jarvis.colors.textPrimary, modifier = Modifier.asHeading())
             Text(stringResource(R.string.pair_config_message), style = Jarvis.type.body, color = Jarvis.colors.textPrimary, modifier = Modifier.padding(top = 20.dp))
+            if (model.importFailed) {
+                Text(stringResource(R.string.pair_config_failed), style = Jarvis.type.label, color = Jarvis.colors.textSecondary, modifier = Modifier.padding(top = 12.dp))
+            }
             Spacer(Modifier.weight(1f))
-            WidePill(stringResource(R.string.onboard_restore), onRestore, Modifier.fillMaxWidth())
+            WidePill(
+                stringResource(if (model.importing) R.string.pair_config_importing else R.string.pair_config_import),
+                { picker.launch(arrayOf("text/plain", "application/x-java-properties", "application/octet-stream")) },
+                Modifier.fillMaxWidth(),
+                busy = model.importing,
+            )
+            Spacer(Modifier.height(12.dp))
+            WidePill(stringResource(R.string.onboard_restore), onRestore, Modifier.fillMaxWidth(), quiet = true)
         }
         return
     }
@@ -497,11 +654,7 @@ private fun LoginPage(model: OnboardingViewModel, onLogin: () -> Unit, onEventLo
             model.next()
         }
     }
-    val open = {
-        model.loginOpened = true
-        model.login.begin()
-        onLogin()
-    }
+    val open = { model.openLogin(onLogin) }
     Column(modifier) {
         Text(stringResource(R.string.onboard_login_title), style = Jarvis.type.title, color = Jarvis.colors.textPrimary, modifier = Modifier.asHeading())
         val line = when (status) {
@@ -513,11 +666,10 @@ private fun LoginPage(model: OnboardingViewModel, onLogin: () -> Unit, onEventLo
         Spacer(Modifier.weight(1f))
         if (status == MetaLogin.Status.LoggedIn) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (canLogin) WidePill(stringResource(R.string.onboard_login_other), {
-                    model.login.logOut()
-                    open()
-                }, quiet = true)
-                Spacer(Modifier.width(12.dp))
+                if (model.login.canSignIn()) {
+                    WidePill(stringResource(R.string.onboard_login_other), { model.switchAccount(onLogin) }, quiet = true)
+                    Spacer(Modifier.width(12.dp))
+                }
                 WidePill(stringResource(R.string.onboard_continue), { model.next() }, Modifier.weight(1f))
             }
         } else {

@@ -6,6 +6,21 @@
 
 [场景 12](../SPEC.md#设备与连接)保留手机管理设备的能力。离开眼镜后能访问设置页面，不能据此断言离线写入已经作用于设备。固件实验参数和现有开关也不决定面向用户开放的功能。
 
+## 设置入口
+
+- [设备设置目录](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/Topics.kt)限定「我的」里可见的设备设置。列表、搜索与已固定的快捷方式都按机型筛选。旧的固定项只隐藏，仍保存在本机。固件返回的新键不会自动出现在搜索中。
+- 正式版只从[本地缓存](../../app/src/main/kotlin/com/parallelarc/jarvis/pairs/Looks.kt)读取镜框和镜片资料，缺失时省略，不会为了显示外观向 Meta 提交设备序列号。正式版也不弹出社交账号绑定提示。
+- [语音助手页](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/AssistantSettings.kt)只加载 Jarvis 的连接和语音配置。[手机权限](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/PhoneAccess.kt)和眼镜设置向导共用权限清单，开启通知转发时才列出通知使用权。向导合并申请附近设备和 Wi-Fi 权限，照片位置由用户在导入设置中单独开启。
+- [Jarvis App 开发者模式](../../app/src/main/kotlin/com/parallelarc/jarvis/outside/DeveloperMode.kt)控制手机端外部调用、实时帧和调试接口。正式版启动或恢复备份时关闭该模式，调试版保留底层开关。眼镜端的 `developer_mode` 由[网页应用登记](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WebApps.kt)单独处理。关闭手机端模式不改写此项，也不移除已登记的应用。可用[镜片检查工具](../../app/src/webProbe/README.md#真机准备)在设置回读完成后核对 `live-status` 的 `dev` 和 `entry`。
+- [诊断与日志](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/AdvancedScreen.kt)提供设备诊断、事件日志和眼镜问题报告。调试版额外提供固件分组、实验开关、请求日志以及带屏设备的虚拟手环调试。
+
+## 眼镜配对与恢复
+
+- **新眼镜**　[设置向导](../../app/src/main/kotlin/com/parallelarc/jarvis/setup/Onboarding.kt)使用 Meta 机主授权，用户选择一副已由 Android 配对或在附近发现的眼镜。蓝牙配对只负责建立连接。[建立配对](../../app/src/main/kotlin/com/parallelarc/jarvis/setup/Provisioner.kt)还需 Meta 签发配对凭据并由眼镜接受。写入后先标为待验证，验收时需确认真实连接和再次启动后均可用。
+- **应用配置**　与 [Visor 的构建说明](https://github.com/macedonga/visor#build-from-source)相同，仓库不附带 Meta 应用配置。可由[构建环境](../../core/identity/build.gradle.kts)提供，或在向导中选择自有、获授权的专用 `.properties` 文件。[配置读取器](../../app/src/main/kotlin/com/parallelarc/jarvis/login/PairingClients.kt)只接收一套完整的 `JARVIS_META_HW_TOKEN`、`JARVIS_META_AR_TOKEN`、`JARVIS_META_FRL_TOKEN`，也兼容同一组旧前缀 `VISOR_`。文件最多 8 KiB，不能混入其他配置。导入值只在本次向导中使用。配置齐全仅表示可以发起授权，不能代替 Meta 的验证。
+- **已有眼镜**　临时停用选「断开连接」。「忽略这副眼镜」会删除手机保存的配对密钥。提前在「备份与恢复」单独导出加密配对备份并妥善保存密码。普通设置备份不包含密钥。密钥被拒绝时，先检查是否有同一副眼镜的有效备份，避免再次换绑。
+- **配对恢复**　[配对专用恢复](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/PairRecovery.kt)只从加密备份中读取单副眼镜的身份，不导入登录会话或其他设置。无本地记录时，文件需包含唯一一副眼镜或明确的当前设备。已有记录时只允许在断开状态确认同一副眼镜的密钥更新。换机后可能还需要在 Android 中完成蓝牙配对。眼镜已重置或更换机主时，旧备份可能失效。
+
 ---
 
 ## 1. 运行时设备设置（`svc31` 与 `svc33`）

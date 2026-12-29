@@ -271,6 +271,6 @@ internal class McpConnection(
         fun initializeParams(version: String): JSONObject = JSONObject()
             .put("protocolVersion", LATEST)
             .put("capabilities", JSONObject())
-            .put("clientInfo", JSONObject().put("name", "visor").put("title", "Jarvis").put("version", version))
+            .put("clientInfo", JSONObject().put("name", "jarvis").put("title", "Jarvis").put("version", version))
     }
 }

@@ -2,10 +2,6 @@ package com.parallelarc.jarvis.settings
 
 import android.content.Context
 import com.parallelarc.jarvis.R
-import com.parallelarc.jarvis.core.assistant.AssistantConfig
-import com.parallelarc.jarvis.core.assistant.AssistantConfigStore
-import com.parallelarc.jarvis.core.assistant.TtsPath
-import com.parallelarc.jarvis.core.media.LiveSettingsStore
 import com.parallelarc.jarvis.core.settings.GlassesSettings
 import com.parallelarc.jarvis.notify.NotifyChoice
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -19,7 +15,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
 /** The quick tiles, in order: "g:<key>" for a glasses setting, "v:<id>" for one of Jarvis's own, "f:<id>" for a feature. */
@@ -161,81 +156,17 @@ class CardsOnDisplay @Inject constructor(@ApplicationContext context: Context) {
 @Singleton
 class JarvisToggles @Inject constructor(
     notify: NotifyChoice,
-    assistant: AssistantConfigStore,
-    live: LiveSettingsStore,
     steady: PhoneSteady,
     keep: KeepOnGlasses,
-    confirm: ConfirmOnDisplay,
-    cards: CardsOnDisplay,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-
-    private fun <A> StateFlow<A>.on(read: (A) -> Boolean): StateFlow<Boolean> = map(read).stateIn(scope, SharingStarted.Eagerly, read(value))
-
     val all: List<JarvisToggle> = listOf(
         JarvisToggle("notifications", R.string.settings_notifications, R.string.settings_notifications_sub, Topic.NOTIFICATIONS, notify.enabled, notify::set),
         JarvisToggle(
             "notifications_locked", R.string.settings_notifications_locked, R.string.settings_notifications_locked_sub, Topic.NOTIFICATIONS,
             notify.onlyLocked, notify::setOnlyLocked,
         ),
-        JarvisToggle(
-            "assistant", R.string.ai_answer, R.string.ai_answer_sub, Topic.META_AI,
-            assistant.config.on { it.enabled }, { on -> assistant.update { it.copy(enabled = on) } },
-        ),
-        JarvisToggle(
-            "audio_input", R.string.ai_audio_input, null, Topic.META_AI,
-            assistant.config.on { it.audioInput }, { on -> assistant.update { it.copy(audioInput = on) } },
-        ),
-        JarvisToggle(
-            "vision", R.string.ai_vision, null, Topic.META_AI,
-            assistant.config.on { it.vision }, { on -> assistant.update { it.copy(vision = on) } },
-        ),
-        JarvisToggle(
-            "always_photo", R.string.ai_always_photo, null, Topic.META_AI,
-            assistant.config.on { it.alwaysPhoto }, { on -> assistant.update { it.copy(alwaysPhoto = on) } },
-        ),
-        JarvisToggle(
-            "voice_photos", R.string.ai_voice_photos, null, Topic.META_AI,
-            assistant.config.on { it.voicePhotos }, { on -> assistant.update { it.copy(voicePhotos = on) } },
-        ),
-        JarvisToggle(
-            "glasses_voice", R.string.ai_glasses_voice, R.string.ai_glasses_voice_sub, Topic.META_AI,
-            assistant.config.on { it.tts == TtsPath.GLASSES },
-            { on -> assistant.update { it.copy(tts = if (on) TtsPath.GLASSES else if (it.tts == TtsPath.GLASSES) TtsPath.PHONE else it.tts) } },
-        ),
-        JarvisToggle(
-            "quiet_actions", R.string.ai_quiet_actions, null, Topic.META_AI,
-            assistant.config.on { it.quietAfterActions }, { on -> assistant.update { it.copy(quietAfterActions = on) } },
-        ),
-        JarvisToggle(
-            "web", R.string.ai_web, null, Topic.META_AI,
-            assistant.config.on { it.webSearch }, { on -> assistant.update { it.copy(webSearch = on) } },
-        ),
-        JarvisToggle(
-            "live_auto", R.string.live_auto_quality, null, Topic.LIVE,
-            live.settings.on { !it.manual }, { auto -> live.update { it.copy(manual = !auto) } },
-        ),
         JarvisToggle("phone_steady", R.string.phone_steady, null, Topic.CAMERA, steady.on, steady::set),
         JarvisToggle("keep_on_glasses", R.string.keep_on_glasses, null, Topic.PHOTOS, keep.on, keep::set),
-        JarvisToggle("confirm_on_display", R.string.confirm_on_display, R.string.confirm_on_display_sub, Topic.META_AI, confirm.on, confirm::set),
-        JarvisToggle("cards_on_display", R.string.cards_on_display, R.string.cards_on_display_sub, Topic.META_AI, cards.on, cards::set),
-    )
-
-    /** The switches the chosen provider or camera setting has no use for. */
-    val unoffered: StateFlow<Set<String>> = assistant.config.map(::unofferedOf).stateIn(scope, SharingStarted.Eagerly, unofferedOf(assistant.config.value))
-
-    private fun unofferedOf(@Suppress("UNUSED_PARAMETER") c: AssistantConfig): Set<String> = setOf(
-        // Pure Jarvis architecture: retire all legacy built-in Meta AI cloud LLM toggles from search & pinned tiles
-        "assistant",
-        "audio_input",
-        "vision",
-        "always_photo",
-        "voice_photos",
-        "glasses_voice",
-        "quiet_actions",
-        "web",
-        "confirm_on_display",
-        "cards_on_display",
     )
 
     fun byId(id: String): JarvisToggle? = all.firstOrNull { it.id == id }

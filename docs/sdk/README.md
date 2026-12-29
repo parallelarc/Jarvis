@@ -2,7 +2,7 @@
 
 > **本文维护规则（Agent）**　分册、场景编号、模块或调用入口变化时，对照产品规格和仓库路径更新阅读导航和跨模块指引。系统分工由架构文档维护，具体约束由对应分册维护。（[项目总纲](../../AGENTS.md)）
 
-先用[产品体验规格](../SPEC.md)定位场景，用[系统架构](../ARCHITECTURE.md)确认两端分工。修改下列模块前，按工作范围阅读涉及的分册。分册号与 SPEC 场景号独立。分册记录现有技术能力、限制与兼容路径。固件有某项服务、工具已注册或界面存在入口，均不代表产品要求开放这项功能。
+先用[产品体验规格](../SPEC.md)定位场景，用[系统架构](../ARCHITECTURE.md)确认各组件的分工，名称沿用[项目术语](../SPEC.md#项目术语)。修改下列模块前，按工作范围阅读涉及的分册。分册号与 SPEC 场景号独立。分册记录现有技术能力、限制与兼容路径。固件有某项服务、工具已注册或界面存在入口，均不代表产品要求开放这项功能。
 
 ## 按改动查分册
 
@@ -15,7 +15,7 @@
 | 镜片全屏网页与联网验证 | [对话页面](../../app/src/main/assets/live/)、[手机配对服务](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/PairedLens.kt)、[配置和验收](../../app/src/webProbe/README.md) | [05 显示交接](05-display-hud-and-virtual-band.md#手动打开全屏应用)、[07 联网验证](07-jarvisd-bridge-and-mcp-api.md#镜片联网验证)、[08 故障排查](08-pitfalls-and-troubleshooting.md) |
 | 镜片排版、翻页、显示工具与虚拟手环 | [Teleprompter](../../core/connection/src/main/kotlin/com/parallelarc/jarvis/core/connection/Teleprompter.kt)、[band](../../app/src/main/kotlin/com/parallelarc/jarvis/band/) | [05 镜片与虚拟手环](05-display-hud-and-virtual-band.md) |
 | 设备设置和固件参数 | [settings](../../core/settings/)、[GlassesConfig](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/GlassesConfig.kt) | [06 设置与 MobileConfig](06-settings-and-mobileconfig.md) |
-| 手机与 Mac 桥接、历史、接口与工具 | [Android 桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/)、[Mac 服务](../../server/jarvis/) | [07 桥接与 MCP](07-jarvisd-bridge-and-mcp-api.md)、[MCP 工具契约](../MCP.md) |
+| Jarvis App 与 Jarvis Connector 的通信、历史、接口与工具 | [Jarvis App 桥接模块](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/)、[Jarvis Connector](../../server/jarvis/) | [07 桥接与 MCP](07-jarvisd-bridge-and-mcp-api.md)、[MCP 工具契约](../MCP.md) |
 | 排查跨模块异常 | 先确认设备、触发入口及实际走过的分支 | [08 故障排查](08-pitfalls-and-troubleshooting.md) 和涉及的分册 |
 
 ## 按产品场景交叉检查

@@ -133,12 +133,16 @@ data class JarvisConfig(
     val fullDuplexBargeIn: Boolean = false,
     val continuousFollowUp: Boolean = true,
 ) {
+    internal fun requiresReconnect(next: JarvisConfig, autoConnected: Boolean): Boolean =
+        enabled != next.enabled || autoDiscover != next.autoDiscover ||
+            (!autoConnected && (serverUrl.trim() != next.serverUrl.trim() || token.trim() != next.token.trim()))
+
     val isTailscaleTarget: Boolean get() = isTailscaleServerUrl(serverUrl)
     val configured: Boolean get() = isValidJarvisServerUrl(serverUrl) && (token.isNotBlank() || isTailscaleTarget)
 }
 
 data class JarvisState(
-    val connected: Boolean = false,
+    val connectedUrl: String = "",
     val discoveryHint: String = "",
     val autoConnected: Boolean = false,
     val phase: JarvisPhase = JarvisPhase.IDLE,
@@ -160,7 +164,16 @@ data class JarvisState(
     val hudPageIndex: Int = 0,
     val hudPageCount: Int = 0,
 ) {
-    val voiceLabel: String get() = "小爱语音引擎"
+    val connected: Boolean get() = connectedUrl.isNotEmpty()
+
+    // Only publish the accepted socket's address. Advertised shortcuts belong to that socket too.
+    internal fun withRoute(route: BridgeRoute?): JarvisState = copy(
+        connectedUrl = route?.base.orEmpty(),
+        autoConnected = route?.discovered == true,
+        macLanUrl = "",
+        macTailscaleUrl = "",
+    )
+
     val playbackError: String? get() = lastError.takeIf { it.startsWith("语音播报") || it.startsWith("语音播放") }
     val active: Boolean get() = phase != JarvisPhase.IDLE
     val hasMultiPageHud: Boolean get() = hudShowingDeck && hudPageCount > 1
@@ -291,6 +304,8 @@ class JarvisBridge @Inject constructor(
     private val _history = MutableStateFlow<List<JarvisChatTurn>>(emptyList())
     val history: StateFlow<List<JarvisChatTurn>> = _history.asStateFlow()
 
+    private val _historyRefreshFailed = MutableStateFlow(false)
+    val historyRefreshFailed: StateFlow<Boolean> = _historyRefreshFailed.asStateFlow()
     private val _historyLoading = MutableStateFlow(false)
     val historyLoading: StateFlow<Boolean> = _historyLoading.asStateFlow()
 
@@ -302,7 +317,33 @@ class JarvisBridge @Inject constructor(
     @Volatile private var localHudPageOffsets: List<Int> = listOf(0)
 
     private val thinkingHud = ThinkingHud()
-    private val phoneTts = XiaoAiTts(context)
+    private val xiaoAi = XiaoAiTts(context)
+    internal val neuAvailable = BuildConfig.HAS_NEUTTS && android.os.Process.is64Bit() &&
+        "arm64-v8a" in android.os.Build.SUPPORTED_ABIS
+    private val _speechVoice = MutableStateFlow(restoreSpeechVoice())
+    internal val speechVoice = _speechVoice.asStateFlow()
+
+    private fun restoreSpeechVoice(): SpeechVoice {
+        val saved = prefs.getString("speech_voice", null)
+        val voice = SpeechVoice.saved(saved, neuAvailable)
+        if (saved == "wei" || saved == "hao") prefs.edit().putString("speech_voice", voice.id).apply()
+        return voice
+    }
+
+    internal fun selectVoice(voice: SpeechVoice) {
+        if (_state.value.active || voice == _speechVoice.value) return
+        if (!neuAvailable && voice != SpeechVoice.XIAO_AI) return
+        prefs.edit().putString("speech_voice", voice.id).apply()
+        _speechVoice.value = voice
+        _state.update { if (it.playbackError != null) it.copy(lastError = "") else it }
+        prepareVoice()
+        scope.launch { pushDeviceState() }
+    }
+
+    private fun prepareVoice() {
+        if (_speechVoice.value == SpeechVoice.XIAO_AI) xiaoAi.prepare(scope)
+        else if (neuAvailable) NeuTts.prepare(context, scope)
+    }
 
     // The phone segments glasses input locally. Only the finished file crosses the tunnel.
     @Volatile private var activeTurnAutoEndpoint: Boolean = true
@@ -477,6 +518,7 @@ class JarvisBridge @Inject constructor(
                     }
                     val cfg = _config.value
                     val host = voiceDestination
+                    var refreshed = false
                     for (route in httpRoutes(cfg)) {
                         val client = route.client.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
                         val req = route.request("${route.base}/api/v1/history?limit=$limit").build()
@@ -487,6 +529,7 @@ class JarvisBridge @Inject constructor(
                         }.getOrNull() ?: continue
                         if (!root.optBoolean("ok") || _config.value != cfg || host != voiceDestination) continue
                         applyHistory(root)
+                        refreshed = true
                         root.remove("activeTurn")
                         root.put("_localHost", host)
                         runCatching {
@@ -501,6 +544,7 @@ class JarvisBridge @Inject constructor(
                         }
                         break
                     }
+                    if (host == voiceDestination && _config.value == cfg) _historyRefreshFailed.value = !refreshed
                 } finally {
                     _historyLoading.value = false
                 }
@@ -819,9 +863,10 @@ class JarvisBridge @Inject constructor(
             .apply()
         val prevDisableMeta = _config.value.disableNativeHeyMeta
         val prevFollowUp = _config.value.continuousFollowUp
-        val reconnectNeeded = next.enabled != _config.value.enabled || next.autoDiscover != _config.value.autoDiscover ||
-            next.serverUrl.trim() != _config.value.serverUrl.trim() ||
-            next.token.trim() != _config.value.token.trim()
+        val reconnectNeeded = _config.value.requiresReconnect(next, connectedRoute?.discovered == true)
+        if (reconnectNeeded || next.serverUrl != _config.value.serverUrl || next.token != _config.value.token) {
+            prefs.edit().remove("last_lan_url").remove("last_tailscale_url").apply()
+        }
         _config.value = next
         if (!next.fullDuplexBargeIn && bargePromotedTurnId.isEmpty()) stopBargeInMonitor()
         if (!next.continuousFollowUp) cancelScheduledFollowUp()
@@ -835,8 +880,7 @@ class JarvisBridge @Inject constructor(
             pendingVoiceUpload = null
             stopLocalMic()
             stopLocalSpeaker()
-            _state.update { it.copy(phase = JarvisPhase.IDLE, turnId = "", connected = false) }
-            prefs.edit().remove("last_lan_url").remove("last_tailscale_url").apply()
+            _state.update { it.withRoute(null).copy(phase = JarvisPhase.IDLE, turnId = "") }
             restartConnection()
         } else if (next.continuousFollowUp != prevFollowUp) {
             pushDeviceState()
@@ -948,7 +992,7 @@ class JarvisBridge @Inject constructor(
         }
         if (!watchingDevice) {
             watchingDevice = true
-            phoneTts.prepare(scope)
+            prepareVoice()
             assistant.setBridgeActive(true)
             assistant.wakeWord.onSessionStateChanged = { sid, isOpen ->
                 recordWakeSessionOpenState(sid, isOpen)
@@ -1054,24 +1098,38 @@ class JarvisBridge @Inject constructor(
         socket?.cancel()
         socket = null
         connectedRoute = null
-        _state.update { it.copy(connected = false, autoConnected = false, discoveryHint = "", lastError = "") }
+        _state.update { it.withRoute(null).copy(discoveryHint = "", lastError = "") }
         val cfg = _config.value
         if (!cfg.enabled || (!cfg.autoDiscover && !cfg.configured)) {
-            _state.update { it.copy(connected = false, phase = JarvisPhase.IDLE) }
+            _state.update { it.copy(phase = JarvisPhase.IDLE) }
             return
         }
         loopJob = scope.launch { maintainWebSocket() }
     }
 
-    /** Test reachability & auth against `/api/v1/status`, returning round-trip latency in ms. */
-    suspend fun probe(target: JarvisConfig = _config.value): Long = withContext(Dispatchers.IO) {
-        val route = connectedRoute ?: manualRoutes(target).firstOrNull() ?: error("等待 Mac 上线")
+    @Synchronized
+    fun retryConnection() {
+        if (connectedRoute != null) return
+        if (loopJob?.isActive != true) {
+            restartConnection()
+            return
+        }
+        if (_config.value.autoDiscover) {
+            _state.update { it.copy(discoveryHint = "正在重新查找 Mac…", lastError = "") }
+        }
+        networkHints?.notifyChange()
+    }
+
+    /** Never send a test for the current Mac to a saved fallback. */
+    suspend fun probe(connectedUrl: String): Long = withContext(Dispatchers.IO) {
+        val route = checkNotNull(connectedRoute?.takeIf { it.base == connectedUrl })
         val req = route.request("${route.base}/api/v1/status").build()
         val t0 = SystemClock.elapsedRealtime()
         val probeClient = route.client.newBuilder().readTimeout(5, TimeUnit.SECONDS).build()
         probeClient.newCall(req).execute().use { resp ->
             check(resp.isSuccessful) { "HTTP_${resp.code}" }
         }
+        check(connectedRoute === route)
         SystemClock.elapsedRealtime() - t0
     }
 
@@ -1182,12 +1240,19 @@ class JarvisBridge @Inject constructor(
             val cfg = _config.value
             if (!cfg.enabled) return
             if (candidates.isEmpty()) {
-                val discovery = if (cfg.autoDiscover) discoverTailnet(context, http) else DiscoveryResult()
+                val started = SystemClock.uptimeMillis()
+                val discovery = if (cfg.autoDiscover) {
+                    linkSignals.untilChange { discoverTailnet(context, http, voiceDestination) }
+                        ?: continue
+                } else DiscoveryResult()
                 owner.ensureActive()
                 _state.update { it.copy(discoveryHint = discovery.hint) }
                 candidates = discovery.candidates { manualRoutes(cfg) }
                 if (candidates.isEmpty()) {
-                    if (linkSignals.await(backoffMs)) backoffMs = 1_000L
+                    val pause = discoveryPauseMs(
+                        backoffMs, SystemClock.uptimeMillis() - started, discovery.lastHostUnreachable,
+                    )
+                    if (linkSignals.await(pause)) backoffMs = 1_000L
                     else backoffMs = minOf(backoffMs * 2, 6_000L)
                     continue
                 }
@@ -1203,7 +1268,8 @@ class JarvisBridge @Inject constructor(
             }
             val hello = kotlinx.coroutines.CompletableDeferred<Boolean>()
             val closed = kotlinx.coroutines.CompletableDeferred<Unit>()
-            val health = BridgeHealth()
+            // A VPN can still look connected to Android while the relay has stopped delivering packets.
+            val health = BridgeHealth(monitorIdle = route.discovered)
             val req = route.request(normalizeBridgeWsUrl(base)).build()
             val ws = route.client.newWebSocket(req, object : WebSocketListener() {
                 // Only a welcome from jarvisd authorizes flushing pending voice turns.
@@ -1227,6 +1293,7 @@ class JarvisBridge @Inject constructor(
                                 localHudPageOffsets = listOf(0)
                                 localHudTurnId = ""
                                 _history.value = emptyList()
+                                _historyRefreshFailed.value = false
                                 _totalMasterTurns.value = 0
                                 photoBitmapCache.evictAll()
                                 _state.update { JarvisState() }
@@ -1237,7 +1304,7 @@ class JarvisBridge @Inject constructor(
                             socket = webSocket
                             hello.complete(true)
                             internetProbes.forEach { it.online(webSocket, msg.optBoolean("lensPortal")) }
-                            _state.update { it.copy(connected = true, autoConnected = route.discovered, discoveryHint = "", lastError = "") }
+                            _state.update { it.withRoute(route).copy(discoveryHint = "", lastError = "") }
                         }
                         eventLog.add("Bridge: ready via $path")
                         pushDeviceState(webSocket)
@@ -1278,8 +1345,16 @@ class JarvisBridge @Inject constructor(
                 }
             })
             var opened = false
+            var interrupted = false
             try {
-                withTimeoutOrNull(9_000L) { hello.await() }
+                if (cfg.autoDiscover) {
+                    // An unfinished fallback must also yield when Tailscale becomes available.
+                    interrupted = linkSignals.untilChange {
+                        withTimeoutOrNull(9_000L) { hello.await() } ?: false
+                    } == null
+                } else {
+                    withTimeoutOrNull(9_000L) { hello.await() }
+                }
                 synchronized(this) {
                     opened = socket === ws
                     if (!opened) closed.complete(Unit)
@@ -1319,7 +1394,7 @@ class JarvisBridge @Inject constructor(
                         val recording = it.phase == JarvisPhase.STARTING || it.phase == JarvisPhase.RECORDING
                         val uploading = it.phase == JarvisPhase.THINKING && pendingVoiceUpload?.turnId == it.turnId
                         val playing = speakerJob?.isActive == true || phoneSpeech != null
-                        it.copy(connected = false, phase = if (recording || uploading || playing) it.phase else JarvisPhase.IDLE)
+                        it.withRoute(null).copy(phase = if (recording || uploading || playing) it.phase else JarvisPhase.IDLE)
                     }
                     retryUnacknowledgedVoiceUpload()
                 }
@@ -1328,6 +1403,9 @@ class JarvisBridge @Inject constructor(
                 backoffMs = 1_000L
                 candidates = emptyList()
                 delay(300L)
+            } else if (interrupted) {
+                backoffMs = 1_000L
+                candidates = emptyList()
             } else if (candidates.isEmpty()) {
                 if (linkSignals.await(backoffMs)) backoffMs = 1_000L
                 else backoffMs = minOf(backoffMs * 2, 6_000L)
@@ -1356,7 +1434,7 @@ class JarvisBridge @Inject constructor(
             // utterances as compressed files instead of streaming live microphone PCM.
             // Compatibility token for text-only downlink on existing Mac bridges.
             .put("ttsEngine", "phone_edge")
-            .put("ttsBackend", "xiaomi")
+            .put("ttsBackend", _speechVoice.value.backend)
             .put("voiceQuestions", true)
             .put("assetTransfer", true)
             .put("conversationEnd", true)
@@ -1464,7 +1542,7 @@ class JarvisBridge @Inject constructor(
                 }
                 lensImage.dismiss()
                 if (msg.optString("mode") == "phone") {
-                    // The Mac sends text clauses. XiaoAi synthesizes them locally.
+                    // The Mac sends text clauses. The selected voice synthesizes them on the phone.
                     startPhoneSpeech(turnId, msg)
                 } else {
                     startLocalSpeaker(ws, turnId)
@@ -2786,7 +2864,7 @@ class JarvisBridge @Inject constructor(
         ensureStarted()
         if (!hasGlasses() || _state.value.active || phoneSpeech != null) return
         val turnId = "preview-${System.currentTimeMillis()}"
-        val clauses = listOf("一、二、三、四、五。", "现在是第二句，播报结束。")
+        val clauses = listOf("你好，我是贾维斯。", "今天下午三点半，我们一起去散步吧。")
         stopLocalSpeaker()
         _state.update { cur ->
             cur.copy(
@@ -2897,7 +2975,7 @@ class JarvisBridge @Inject constructor(
     }
 
     /**
-     * One phone-rendered speech turn: jarvisd streams text and [XiaoAiTts] prepares the next clause while the current
+     * One phone-rendered speech turn: jarvisd streams text and the chosen voice prepares the next clause while the current
      * one plays over the glasses' A2DP link. The local lens document flips pages in
      * step with `AudioTrack.playbackHeadPosition`. Zero audio bytes cross the tunnel.
      */
@@ -2907,6 +2985,12 @@ class JarvisBridge @Inject constructor(
         private val notifyServerDone: Boolean,
     ) {
         private val cancelled = AtomicBoolean(false)
+        // Each turn keeps exactly one renderer. Never replay a partially spoken sentence in another voice.
+        private val voice = _speechVoice.value
+        private val render = voice.renderer(
+            xiaoAi = xiaoAi::synthesize,
+            neu = { text, emit -> NeuTts.synthesize(context, text, emit) },
+        )
         private val cleaner = StreamingSpeechCleaner()
         private val offsets = SpeechOffsets()
         private val timing = voiceTiming?.takeIf { notifyServerDone && it.turnId == turnId }
@@ -2943,7 +3027,7 @@ class JarvisBridge @Inject constructor(
                 maxConcurrentSynthesis = 1,
                 synthesize = { text, emit ->
                     // The queue has a single producer. Never skip a failed sentence and read on.
-                    if (lastClauseError == null) phoneTts.synthesize(text, emit)
+                    if (lastClauseError == null && !trackBroken) render(text, emit)
                 },
                 onPcm = { pcm -> write(pcm) },
                 onClauseError = { clause, err ->
@@ -3128,7 +3212,7 @@ class JarvisBridge @Inject constructor(
                 if (hadSpeakableClause && writtenBytes == 0L) {
                     val errSummary = when {
                         trackBroken -> "语音播放设备初始化失败，请检查蓝牙或媒体音量"
-                        else -> "语音播报失败，请检查小爱语音引擎和离线中文音色"
+                        else -> "语音播报未完成（${voice.title}）"
                     }
                     runCatching { Log.w("JarvisTts", "turn=$turnId finished with 0 PCM bytes: $errSummary") }
                     _state.update { it.copy(lastError = errSummary) }

@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -51,8 +50,6 @@ import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.connection.GlassesService
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.hasCamera
-import com.parallelarc.jarvis.core.connection.isDisplayBuild
-import com.parallelarc.jarvis.core.connection.isDisplayProduct
 import com.parallelarc.jarvis.core.connection.productId
 import com.parallelarc.jarvis.core.identity.IdentityStore
 import com.parallelarc.jarvis.core.media.Albums
@@ -61,7 +58,6 @@ import com.parallelarc.jarvis.core.media.LiveStream
 import com.parallelarc.jarvis.core.media.MediaImport
 import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.core.transport.LeKeeper
-import com.parallelarc.jarvis.display.DisplayShelf
 import com.parallelarc.jarvis.gallery.rememberImportGate
 import com.parallelarc.jarvis.jarvis.JARVIS_BOTTOM_BAR_HEIGHT
 import com.parallelarc.jarvis.jarvis.JarvisBridge
@@ -199,17 +195,16 @@ class HomeReturn {
 fun HomeScreen(
     returning: HomeReturn,
     onSetUp: () -> Unit,
-    onChangeOwner: (address: String?) -> Unit,
+    onRecoverPair: () -> Unit,
     onMedia: () -> Unit,
     onLive: () -> Unit,
-    onPrompter: () -> Unit = {},
+    onJarvisSettings: () -> Unit,
     model: HomeViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
     val state by model.connection.state.collectAsStateWithLifecycle()
     val running by model.connection.running.collectAsStateWithLifecycle()
     val live by model.live.running.collectAsStateWithLifecycle()
-    val captures by model.media.captures.collectAsStateWithLifecycle()
     val previews by model.media.previews.collectAsStateWithLifecycle()
     val importing by model.media.importing.collectAsStateWithLifecycle()
     val problem by model.media.problem.collectAsStateWithLifecycle()
@@ -225,7 +220,6 @@ fun HomeScreen(
     val selectedProduct by model.lastSeen.product.collectAsStateWithLifecycle()
     val serial = state.target?.serial ?: state.info?.serial ?: current
     val currentSeen = serial?.let(seen::get)
-    val lastFacts = currentSeen?.facts ?: GlassesFacts()
     var renaming by remember { mutableStateOf<String?>(null) }
     val forced by StageDebug.mood.collectAsStateWithLifecycle()
     val haptics = rememberHaptics()
@@ -349,7 +343,7 @@ fun HomeScreen(
                     } else {
                         StatusPill(
                             state, mood, lastBattery, paired = paired, allowed = allowed,
-                            onAllow = { ask.launch(Need.NEARBY.ask(context)) }, onSetUp = onSetUp, onChangeOwner = onChangeOwner,
+                            onAllow = { ask.launch(Need.NEARBY.ask(context)) }, onSetUp = onSetUp, onRecoverPair = onRecoverPair,
                         )
                     }
                 }
@@ -361,40 +355,22 @@ fun HomeScreen(
                     WaitingCard(waiting, previews, transferring || leaving, if (leaving) 1f else imp.progress, onImport, m, problem, overBluetooth, ready)
                 }
             } else null
-            item(key = "jarvis_talk") { JarvisHomeCard(model.jarvis, ready) }
+            item(key = "jarvis_talk") { JarvisHomeCard(model.jarvis, ready, onJarvisSettings) }
             item(key = "hero") {
-                val here = (ready && state.device != null) || importing
-                val lastCapture = listOfNotNull(shots.firstOrNull()?.takenAt, captures.mapNotNull { it.takenAtMillis }.maxOrNull()).maxOrNull()
-                val pages = memories.isNotEmpty() || waitingPage != null
-                Column(Modifier.fillMaxWidth()) {
-                    AnimatedVisibility(
-                        visible = pages,
-                        enter = fadeIn(tween(420, delayMillis = 120)) + expandVertically(spring(dampingRatio = 0.9f, stiffness = 220f)),
-                        exit = fadeOut(tween(200)) + shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 220f)),
-                    ) {
-                        Memories(
-                            memories, onMedia, Modifier.fillMaxWidth().height(previewHeight).padding(top = GAP).appear(entrance, 1), waitingPage,
-                            waitingCount = fresh.size, leaving = leaving, onLeft = { leaving = false },
-                        )
-                    }
-                    // Nothing to describe with no pair set up.
-                    AnimatedVisibility(
-                        visible = paired != false,
-                        enter = fadeIn(tween(220)) + expandVertically(spring(dampingRatio = 0.9f, stiffness = 220f)),
-                        exit = fadeOut(tween(160)) + shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 220f)),
-                    ) {
-                        Facts(lastFacts, live = here, lastCapture = lastCapture, modifier = Modifier.padding(top = GAP).appear(entrance, 2))
-                    }
-                    Spacer(Modifier.height(FOOT))
+                AnimatedVisibility(
+                    visible = memories.isNotEmpty() || waitingPage != null,
+                    enter = fadeIn(tween(420, delayMillis = 120)) + expandVertically(spring(dampingRatio = 0.9f, stiffness = 220f)),
+                    exit = fadeOut(tween(200)) + shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 220f)),
+                ) {
+                    Memories(
+                        memories, onMedia, Modifier.fillMaxWidth().height(previewHeight).padding(vertical = 8.dp).appear(entrance, 1), waitingPage,
+                        waitingCount = fresh.size, leaving = leaving, onLeft = { leaving = false },
+                    )
                 }
-            }
-            // The Display's tools, for a Display: known by its build while connected, by what it last said while away.
-            if (isDisplayBuild(state.info?.build) || isDisplayProduct(selectedProduct)) {
-                item(key = "display") { DisplayShelf(onPrompter, Modifier.padding(top = 4.dp, bottom = 8.dp).appear(entrance, 4)) }
             }
             item(key = "places") {
                 val camera = hasCamera(productId(state.info?.build) ?: selectedProduct)
-                Places(onMedia, onLive, Modifier.appear(entrance, 5), camera = camera)
+                Places(onMedia, onLive, Modifier.appear(entrance, 2), camera = camera)
             }
         }
     }
@@ -411,8 +387,4 @@ fun HomeScreen(
     }
 }
 
-/** Space between blocks in the feed. */
-private val GAP = 16.dp
-/** The air under the four numbers when they close the screen. */
-private val FOOT = 20.dp
 private const val REFRESH_MS = 60_000L

@@ -15,6 +15,7 @@ import com.parallelarc.jarvis.core.identity.provision.ProvisionStep
 import com.parallelarc.jarvis.core.identity.provision.WrongOwnerError
 import com.parallelarc.jarvis.core.identity.provision.provision
 import com.parallelarc.jarvis.core.media.MediaImport
+import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.core.transport.LeKeeper
 import com.parallelarc.jarvis.log.EventLog
 import com.parallelarc.jarvis.login.MetaLogin
@@ -29,7 +30,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Runs one change owner setup, and keeps its progress for whoever is watching. */
@@ -48,7 +48,11 @@ class Provisioner @Inject constructor(
         data object Idle : Status
         data class Running(val reached: List<ProvisionStep>) : Status
         data class Done(val target: GlassesTarget) : Status
-        data class Failed(val reached: List<ProvisionStep>, val wrongOwner: Boolean = false) : Status
+        data class Failed(
+            val reached: List<ProvisionStep>,
+            val wrongOwner: Boolean = false,
+            val protectedPair: Boolean = false,
+        ) : Status
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -56,52 +60,59 @@ class Provisioner @Inject constructor(
     private val _status = MutableStateFlow<Status>(Status.Idle)
     val status: StateFlow<Status> = _status.asStateFlow()
 
+    @Synchronized
     fun start(address: String) {
         if (_status.value is Status.Running) return
         val reached = mutableListOf<ProvisionStep>()
         _status.value = Status.Running(emptyList())
-        log.add("Setup: starting on $address")
-        scope.launch {
+        log.add("Setup: starting")
+        scope.launch(Dispatchers.IO) {
             // A failure lets go of the LE hold only once this setup took it from the service.
             var held = false
+            var protectedPair = false
             try {
-                releaseTheLink()
-                // Over LE when it comes up: folded in pairing mode the glasses may not answer on RFCOMM.
-                keeper.hold(address)
-                held = true
-                val existing = withContext(Dispatchers.IO) { store.ownerKeyPem() }
-                log.add(if (existing != null) "Setup: reusing the owner key already on this phone" else "Setup: making a new owner key")
-                val result = provision(
-                    transport = transports.create(GlassesLink.Bluetooth(address)),
-                    source = login.source,
-                    existingKeyPem = existing,
-                    onStep = { step ->
-                        reached += step
-                        _status.value = Status.Running(reached.toList())
-                        log.add("Setup: ${step.words()}")
-                    },
-                    onLink = { log.add("Setup: link $it") },
-                )
-                withContext(Dispatchers.IO) {
-                    store.save(
-                        IdentityBundle(
-                            privateKeyPem = result.keyPem,
-                            glassesAddress = address,
-                            serial = result.serial,
-                            createdAt = nowIso(),
-                            provenance = "change-owner",
-                            state = BundleState.UNVERIFIED,
-                            devicePublicKey = result.deviceEcPublicKey ?: devicePublicKey(result.deviceCert),
-                        ),
+                val bundle = store.provisionFirst {
+                    protectedPair = connection.state.value.link == LinkState.READY
+                    check(!protectedPair && login.canProvision())
+                    val hardwareToken = login.hardwareToken()
+                    releaseTheLink()
+                    keeper.hold(address)
+                    held = true
+                    val result = provision(
+                        transport = transports.create(GlassesLink.Bluetooth(address)),
+                        source = login.source,
+                        hardwareToken = hardwareToken,
+                        onStep = { step ->
+                            reached += step
+                            _status.value = Status.Running(reached.toList())
+                            log.add("Setup: ${step.words()}")
+                        },
+                    )
+                    check(result.serial.isNotBlank())
+                    IdentityBundle(
+                        privateKeyPem = result.keyPem,
+                        glassesAddress = address,
+                        serial = result.serial,
+                        createdAt = nowIso(),
+                        provenance = "change-owner",
+                        state = BundleState.UNVERIFIED,
+                        devicePublicKey = result.deviceEcPublicKey ?: devicePublicKey(result.deviceCert),
                     )
                 }
-                log.add("Setup: owner changed. Serial ${result.serial}, key reused: ${result.reusedKey}")
-                _status.value = Status.Done(GlassesTarget(GlassesLink.Bluetooth(address), result.serial))
+                if (bundle == null) {
+                    protectedPair = true
+                    throw IllegalStateException("pairing is unavailable")
+                }
+                log.add("Setup: owner paired")
+                _status.value = Status.Done(GlassesTarget(GlassesLink.Bluetooth(address), bundle.serial))
             } catch (error: Exception) {
-                val reason = error.message ?: error.javaClass.simpleName
-                log.add("Setup failed: $reason")
+                log.add("Setup failed")
                 if (held) keeper.release()
-                _status.value = Status.Failed(reached.toList(), wrongOwner = error is WrongOwnerError)
+                _status.value = Status.Failed(
+                    reached.toList(),
+                    wrongOwner = error is WrongOwnerError,
+                    protectedPair = protectedPair,
+                )
             }
         }
     }

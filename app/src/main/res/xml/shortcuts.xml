@@ -4,7 +4,7 @@
         android:shortcutId="jarvis_chat"
         android:enabled="true"
         android:icon="@mipmap/ic_shortcut_meta_ai"
-        android:shortcutShortLabel="@string/home_place_meta_ai">
+        android:shortcutShortLabel="@string/home_place_history">
         <intent
             android:action="android.intent.action.VIEW"
             android:targetClass="com.parallelarc.jarvis.MainActivity"

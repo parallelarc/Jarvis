@@ -10,8 +10,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
 /** The Meta app's own token, so not a user secret. The build reads it from local.properties. */
-private fun arAppToken(): String = BuildConfig.META_AR_TOKEN.ifEmpty {
-    throw TokenError("This build has no Meta app token. Add VISOR_META_AR_TOKEN to local.properties and build again.")
+internal fun arAppToken(): String = BuildConfig.META_AR_TOKEN.ifEmpty {
+    throw TokenError("This build has no Meta app token. Add JARVIS_META_AR_TOKEN to local.properties and build again.")
 }
 
 internal const val AR_HOST = "ar.graph.meta.com"
@@ -45,11 +45,11 @@ internal fun authPost(url: String, fields: Map<String, String>, authorization: S
 }
 
 /** Trade an FRLA for an AR access token. */
-fun exchangeFrla(frla: String): Token {
+fun exchangeFrla(frla: String, appToken: String = arAppToken()): Token {
     val payload = authPost(
         "https://$AR_HOST/login",
         linkedMapOf(
-            "access_token" to arAppToken(),
+            "access_token" to appToken,
             "frl_access_token" to frla,
             "logging_session_id" to UUID.randomUUID().toString(),
             "device_id" to UUID.randomUUID().toString(),
