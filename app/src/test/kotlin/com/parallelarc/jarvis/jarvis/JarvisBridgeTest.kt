@@ -27,6 +27,29 @@ class JarvisBridgeTest {
     }
 
     @Test
+    fun displayRecordingPrefersCompositeAndFallsBackToTheSameCameraOriginal() {
+        val dir = kotlin.io.path.createTempDirectory().toFile()
+        try {
+            fun read(video: Boolean, gallery: () -> java.io.InputStream?) =
+                openCaptureSource(dir, video, gallery)?.let { (stream, source) ->
+                    stream.use { it.read() } to source
+                }
+            val original = dir.resolve("original.mp4").apply { writeBytes(byteArrayOf(1)) }
+            assertEquals(1 to "original", read(true) { error("ordinary video uses its original") })
+            dir.resolve("display.mp4").writeBytes(byteArrayOf(2))
+            assertEquals(3 to "gallery", read(true) { byteArrayOf(3).inputStream() })
+            assertEquals(1 to "original", read(true) { null })
+            assertEquals(1 to "original", read(true) { throw java.io.FileNotFoundException() })
+            assertEquals(1 to "original", read(true) { throw SecurityException() })
+            assertTrue(original.delete())
+            assertNull(read(true) { null })
+            assertNull(read(false) { error("never fall back to the gallery for photos") })
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun assetChunksPreserveOrderLengthAndWholeFile() = runBlocking {
         val bytes = ByteArray(ASSET_CHUNK_BYTES * 2 + 7) { (it % 251).toByte() }
         val output = java.io.ByteArrayOutputStream()

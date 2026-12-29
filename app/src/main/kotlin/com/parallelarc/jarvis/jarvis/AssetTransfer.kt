@@ -43,6 +43,25 @@ internal suspend fun streamAsset(
     return receipt.put("bytes", offset).put("sha256", digest.digest().joinToString("") { "%02x".format(it) })
 }
 
+/** Only the gallery copy of a Display recording contains the composited HUD. */
+internal fun openCaptureSource(
+    originals: File,
+    video: Boolean,
+    openGallery: () -> InputStream?,
+): Pair<InputStream, String>? {
+    val original = File(originals, if (video) Assembly.VIDEO else Assembly.STILL)
+    if (video && (File(originals, Assembly.DISPLAY).isFile || !original.isFile)) {
+        try {
+            openGallery()?.let { return it to "gallery" }
+        } catch (_: java.io.FileNotFoundException) {
+            // The gallery entry may have been removed since import.
+        } catch (_: SecurityException) {
+            // The app may no longer have access to the gallery copy.
+        }
+    }
+    return if (original.isFile) original.inputStream() to "original" else null
+}
+
 internal class AssetTransfer(
     private val context: Context,
     private val media: MediaImport,
@@ -116,13 +135,10 @@ internal class AssetTransfer(
                 is CaptureImport.Failed -> return fail(outcome.code)
                 is CaptureImport.Ready -> outcome.kept
             }
-            val original = File(media.index.originals(kept.handle), if (video) Assembly.VIDEO else Assembly.STILL)
-            val stream = when {
-                original.isFile -> original.inputStream()
-                video -> context.contentResolver.openInputStream(Uri.parse(kept.uri))
-                else -> null
+            val (stream, sourceKind) = openCaptureSource(media.index.originals(kept.handle), video) {
+                context.contentResolver.openInputStream(Uri.parse(kept.uri))
             } ?: return fail("SOURCE_UNAVAILABLE")
-            result.put("source", if (original.isFile) "original" else "gallery")
+            result.put("source", sourceKind)
                 .put("takenAt", kept.takenAt)
             stream.use { input ->
                 withTimeoutOrNull(165_000L) {
