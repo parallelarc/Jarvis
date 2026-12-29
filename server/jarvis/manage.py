@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 
+import handoff
 import hosts
 import maintenance
 import register_cli
@@ -172,28 +173,23 @@ def write_agent(path: Path, content: bytes) -> None:
         file.replace(path)
 
 
-async def monitor(session, state, server) -> None:
+async def monitor(session, server, group=None) -> None:
     while not server.should_exit:
         await asyncio.sleep(hosts.POLL)
         try:
             if not session.valid():
                 break
+            if group:
+                await group.refresh()
+                if not session.valid():
+                    break
             pending = await asyncio.to_thread(session.renew)
             if not pending:
                 continue
-            if not state.busy():
-                try:
-                    await inspect_codex(state.codex.master_thread_id, require_idle=True)
-                    current = await asyncio.to_thread(session.call, "check")
-                    if current["pending"] != pending:
-                        continue
-                except Exception:
-                    pass
-                else:
-                    # No awaits between the final idle check and closing admission.
-                    if not state.busy():
-                        break
-            await asyncio.to_thread(session.call, "busy", pending=pending)
+            # Fence the bridge even during a turn. Never send an interrupt to Codex.
+            current = await asyncio.to_thread(session.call, "check")
+            if current["pending"] == pending:
+                break
         except HostError:
             # A missed heartbeat never extends the local deadline.
             if not session.valid():
@@ -225,13 +221,29 @@ async def run_bridge(session) -> None:
                             port=PORT, log_level="warning", access_log=False,
                             proxy_headers=False, ws_max_size=16 * 1024 * 1024)
     server = uvicorn.Server(config)
-    watcher = asyncio.create_task(monitor(session, state, server))
-    try:
-        await server.serve()
-    finally:
-        watcher.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await watcher
+
+    def retire():
+        session.closed = True
+        server.should_exit = True
+
+    # Reserve the HTTP port before displacing any other independently installed Mac.
+    with config.bind_socket() as listener:
+        try:
+            async with handoff.coordinate(retire) as group:
+                took_over = await group.claim() if group else False
+                if not session.valid():
+                    raise HostError("接管期间上线许可已失效，请重试。")
+                hosts.report_start(session, takeover=took_over, coordinated=bool(group))
+                watcher = asyncio.create_task(monitor(session, server, group))
+                try:
+                    await server.serve(sockets=[listener])
+                finally:
+                    watcher.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await watcher
+        except HostError as exc:
+            hosts.report_start(session, failure=str(exc))
+            raise
 
 
 def serve() -> None:
@@ -284,6 +296,9 @@ def ready() -> dict:
 def wait_ready() -> dict:
     deadline = time.monotonic() + 35
     while True:
+        failure = hosts.start_report().get("failure")
+        if failure:
+            raise Problem(failure)
         try:
             return ready()
         except Problem:
@@ -357,7 +372,17 @@ def start(action: str) -> None:
         state = ready()
         if not (RUNTIME / "session.json").exists():
             raise Problem("旧版桥接正在运行，请先在空闲时停止并完成主机登记。")
-        ui.done("本机已上线")
+        report = hosts.start_report()
+        takeover = False
+        if report.get("coordinated"):
+            with ui.progress("确认其他 Mac 已下线"):
+                takeover = asyncio.run(handoff.reassert())
+                state = ready()
+        if "coordinated" not in report:
+            ui.note("运行中的旧版桥接尚未启用自动接管，空闲时请用 jarvis restart。")
+        elif not report["coordinated"]:
+            ui.note("本机启动时未连接 Tailscale。连接后用 jarvis restart 启用自动接管。")
+        ui.done("本机已接管 Jarvis，其他主机已下线" if takeover else "本机已上线")
         show_phone_address(state)
         return
     ui.done("Codex 已连接")
@@ -385,7 +410,15 @@ def start(action: str) -> None:
     with ui.progress("等待桥接就绪"):
         state = wait_ready()
         usb_reverse(True)
-    ui.done("Jarvis 已上线")
+    report = hosts.start_report()
+    if report["session"] != session.session:
+        raise Problem("启动期间上线状态已变化，请查看 jarvis status。")
+    if session.takeover or report.get("takeover"):
+        ui.done("本机已接管 Jarvis，其他主机已下线")
+    else:
+        ui.done("Jarvis 已在本机上线")
+    if report.get("coordinated") is False:
+        ui.note("未连接 Tailscale，无法自动切换其他独立安装的 Mac。")
     show_phone_address(state)
 
 
@@ -396,7 +429,7 @@ def status() -> None:
     if (hosts.ROOT / "host.json").exists():
         hosts.show()
     else:
-        ui.note("首次执行 jarvis start 时登记本机。")
+        ui.note("首次执行 jarvis start 时自动登记本机。")
     if not loaded():
         raise Problem("桥接未启动，请执行 jarvis start。")
     state = ready()
@@ -546,7 +579,7 @@ def main() -> int:
         return 0
     if sys.argv[1:] in (["help"], ["--help"], ["-h"], ["help", "--all"]):
         ui.title("命令")
-        for cmd, detail in (("start", "上线并显示手机连接地址"),
+        for cmd, detail in (("start", "本机上线，其他主机下线"),
                             ("stop", "下线，保留本机数据"),
                             ("status", "查看服务与设备状态"),
                             ("update", "检查并更新版本"),

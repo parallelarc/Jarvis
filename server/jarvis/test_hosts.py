@@ -43,14 +43,14 @@ class FirstStartTests(unittest.TestCase):
         self.enterContext(patch.object(sys, "argv", ["jarvis", "start"]))
 
     def test_start_registers_once_and_prints_one_preferred_address(self):
-        with patch("builtins.input", side_effect=["1"]) as prompt:
+        with patch("builtins.input", side_effect=AssertionError("no prompts")) as prompt:
             self.assertEqual(manage.main(), 0)
             self.assertEqual(hosts.request("list")["owner"], "main")
             identity = hosts.identity()
             hosts.finish_stop()
             self.assertEqual(manage.main(), 0)
             self.assertEqual(hosts.identity(), identity)
-            prompt.assert_called_once()
+            prompt.assert_not_called()
         self.assertEqual(self.output.getvalue().count(f"http://100.80.1.2:{manage.PORT}"), 2)
         self.assertNotIn("192.0.2.3", self.output.getvalue())
         self.assertFalse(manage.AGENT.exists())
@@ -64,19 +64,52 @@ class FirstStartTests(unittest.TestCase):
             self.assertEqual(via, "mini")
             return hosts.dispatch(fixed, msg)
 
-        with patch("builtins.input", side_effect=["2", "mini", ""]), patch.object(hosts, "_send", remote):
+        with patch("builtins.input", side_effect=AssertionError("no prompts")), patch.object(hosts, "_send", remote):
+            hosts.enroll("laptop", "mini")
             self.assertEqual(manage.main(), 0)
             self.assertEqual(hosts.request("list")["owner"], "laptop")
             self.assertFalse((self.root / "registry.sqlite3").exists())
 
-    def test_noninteractive_or_cancelled_start_does_not_create_a_registry(self):
-        for choices in ([], [""], ["3"], ["2", "  "], [EOFError], [KeyboardInterrupt]):
-            sys.stdin.isatty.return_value = bool(choices)
-            with patch("builtins.input", side_effect=choices), self.assertRaises(hosts.HostError):
+    def test_first_start_with_closed_stdin_needs_no_role_or_alias(self):
+        sys.stdin.isatty.return_value = False
+        with patch("builtins.input", side_effect=AssertionError("no prompts")):
+            self.assertEqual(manage.main(), 0)
+        self.assertEqual(hosts.request("list")["owner"], "main")
+        self.assertIn("Jarvis 已在本机上线", self.output.getvalue())
+        self.assertNotIn("接管", self.output.getvalue())
+
+    def test_failed_remote_registration_does_not_fork_a_local_registry(self):
+        with patch.object(hosts, "_send", side_effect=hosts.HostError("unavailable")) as send:
+            with self.assertRaises(hosts.HostError):
+                hosts.enroll("laptop", "mini")
+            with self.assertRaises(hosts.HostError):
                 manage.main()
-        self.assertFalse((self.root / "host.json").exists())
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(send.call_args.args[0], "mini")
         self.assertFalse((self.root / "registry.sqlite3").exists())
         manage.launchctl.assert_not_called()
+
+    def test_only_successful_takeover_notifies_the_starting_terminal(self):
+        hosts.enroll("main")
+        peer = dict(hosts.identity(), name="peer", key=secrets.token_hex(32))
+
+        def rpc(op, **args):
+            return hosts.dispatch(self.root, dict(peer, op=op, **args))
+
+        for success in (False, True):
+            session = secrets.token_hex(32)
+            rpc("claim", generation=rpc("join")["generation"], session=session)
+            self.output.seek(0)
+            self.output.truncate()
+            with patch("hosts.time.sleep", side_effect=lambda _: rpc("release", session=session)):
+                if success:
+                    manage.main()
+                else:
+                    with patch.object(manage, "wait_ready", side_effect=manage.Problem("failed")), self.assertRaises(manage.Problem):
+                        manage.main()
+                self.assertEqual(self.output.getvalue().count("本机已接管 Jarvis"), int(success))
+                self.assertNotIn(session, self.output.getvalue())
+            hosts.finish_stop()
 
     def test_missing_identity_does_not_reset_existing_registry(self):
         hosts.enroll("mini")
@@ -87,10 +120,13 @@ class FirstStartTests(unittest.TestCase):
         manage.launchctl.assert_not_called()
 
     def test_running_start_shows_lan_without_restarting_or_printing_loopback(self):
-        (self.root / "session.json").touch()
+        hosts.report_start(hosts.Session(secrets.token_hex(32)), coordinated=True)
         manage.loaded.return_value = True
-        with patch.object(manage, "ready", return_value={"endpoints": {"macLanIp": "192.0.2.3"}}):
+        with patch.object(manage, "ready", return_value={"endpoints": {"macLanIp": "192.0.2.3"}}), \
+                patch("handoff.reassert", AsyncMock(return_value=True)) as reassert:
             manage.main()
+        reassert.assert_awaited_once()
+        self.assertIn("本机已接管 Jarvis", self.output.getvalue())
         self.assertIn(f"http://192.0.2.3:{manage.PORT}", self.output.getvalue())
         manage.show_phone_address({"endpoints": {"macLanIp": "127.0.0.1"}})
         self.assertNotIn("127.0.0.1", self.output.getvalue())
@@ -148,7 +184,7 @@ class RegistryTests(unittest.TestCase):
             self.assertIn("laptop", hosts.request("list")["hosts"])
             with self.assertRaises(hosts.HostError):
                 hosts.enroll("laptop")
-            session = hosts.Session(hosts.claim())
+            session = hosts.claim()
             self.assertFalse(session.renew())
             session.release()
             with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("ssh", 1)):
@@ -276,33 +312,27 @@ class RegistryTests(unittest.TestCase):
                     with self.assertRaises(manage.Problem):
                         asyncio.run(manage.inspect_codex("original", require_idle=True))
 
-    def test_monitor_rejects_busy_then_drains_idle_owner(self):
+    def test_manual_takeover_fences_old_host_even_during_an_active_turn(self):
         self.claim(self.local, self.first)
         session = hosts.Session(self.first)
         session.renew()
-        state = SimpleNamespace(codex=SimpleNamespace(master_thread_id="original"), busy=Mock(return_value=True))
         server = SimpleNamespace(should_exit=False)
         self.claim(self.peer, self.second, 1)
-
-        async def exercise():
-            with patch.object(hosts, "POLL", 0.005), patch.object(manage, "inspect_codex", AsyncMock()):
-                task = asyncio.create_task(manage.monitor(session, state, server))
-                for _ in range(100):
-                    await asyncio.sleep(0.01)
-                    if not self.rpc(self.local, "tick", session=self.first)["pending"]:
-                        break
-                with self.assertRaises(hosts.HostError):
-                    self.claim(self.peer, self.second, op="wait")
-                self.assertFalse(server.should_exit)
-                state.busy.return_value = False
-                self.assertTrue(self.claim(self.peer, self.second, 1)["waiting"])
-                await asyncio.wait_for(task, 2)
-                self.assertTrue(server.should_exit)
-                self.assertFalse(session.valid())
-                self.assertEqual(hosts.request("list")["owner"], "mini")
-                session.release()
-                self.assertEqual(self.claim(self.peer, self.second, op="wait")["owner"], "other")
-        asyncio.run(exercise())
+        for method in ("turn/start", "turn/steer", "thread/start"):
+            with self.assertRaises(hosts.HostError):
+                asyncio.run(session.admit(method))
+        with self.assertRaises(hosts.HostError):
+            asyncio.run(session.record("pending", b"test"))
+        with patch.object(hosts, "POLL", 0.001), patch.object(manage, "inspect_codex", AsyncMock()) as inspect:
+            asyncio.run(manage.monitor(session, server))
+            inspect.assert_not_called()
+        self.assertTrue(server.should_exit)
+        self.assertFalse(session.valid())
+        self.assertTrue(self.claim(self.peer, self.second, op="wait")["waiting"])
+        session.release()
+        self.assertEqual(self.claim(self.peer, self.second, op="wait")["owner"], "other")
+        self.assertEqual(self.rpc(self.peer, "turn", session=self.second, turn=hosts.digest("pending"),
+                                  content=hosts.digest("test"))["receipt"], "new")
 
     def test_cross_host_retry_and_conflict_without_shared_media(self):
         self.claim(self.local, self.first)
