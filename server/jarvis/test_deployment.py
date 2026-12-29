@@ -291,6 +291,17 @@ class MigrationTests(unittest.TestCase):
 
 
 class DeploymentTests(unittest.TestCase):
+    def test_doctor_reports_the_same_network_failure_as_startup(self):
+        import hosts
+        output = io.StringIO()
+        with patch.object(manage, "check_environment"), patch.object(manage, "binding", return_value="test"), \
+                patch.object(manage, "inspect_codex", AsyncMock()), patch.object(manage, "status"), \
+                patch("handoff.network", side_effect=hosts.HostError("状态格式异常")) as network, \
+                contextlib.redirect_stdout(output):
+            self.assertFalse(manage.doctor())
+        network.assert_called_once_with()
+        self.assertIn("状态格式异常", output.getvalue())
+
     def test_help_shows_lifecycle_commands_but_keeps_advanced_options_separate(self):
         for args in (["help"], ["--help"], ["help", "--all"]):
             output = io.StringIO()

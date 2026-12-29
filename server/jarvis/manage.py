@@ -481,12 +481,11 @@ def doctor() -> bool:
     except (Problem, HostError) as exc:
         print(exc)
         ok = False
-    cli = shutil.which("tailscale") or "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-    online = False
-    with contextlib.suppress(OSError, ValueError, subprocess.TimeoutExpired):
-        ts = subprocess.run([cli, "status", "--json"], capture_output=True, timeout=5)
-        online = ts.returncode == 0 and json.loads(ts.stdout).get("BackendState") == "Running"
-    print("Tailscale", "已运行" if online else "未检测到在线状态，可使用局域网")
+    try:
+        print("Tailscale", "已运行，已核实本机账号" if handoff.network() else "未检测到在线状态，可使用局域网")
+    except HostError as exc:
+        print(exc)
+        ok = False
     if not any(MODELS_HOME.glob("sherpa-onnx-sense-voice-*/model.int8.onnx")):
         print("未找到可选的离线转写模型。")
     return ok

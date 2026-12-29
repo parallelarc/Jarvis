@@ -10,6 +10,7 @@ import re
 import secrets
 import subprocess
 
+import tailscale_cli
 from hosts import HostError
 
 # Independent of the phone's HTTP port. No shell command, token or host identifier is sent.
@@ -27,7 +28,7 @@ class Network:
     peers: frozenset[str]
 
 
-def parse_status(raw: bytes) -> Network | None:
+def parse_status(raw: str | bytes) -> Network | None:
     status = json.loads(raw)
     if status.get("BackendState") in ("Stopped", "NeedsLogin", "NoState"):
         return None
@@ -55,15 +56,18 @@ def parse_status(raw: bytes) -> Network | None:
 
 
 def network() -> Network | None:
-    from jarvisd import _find_tailscale_cli
-    cli = _find_tailscale_cli()
+    cli = tailscale_cli.find()
     if not cli:
         return None
     try:
-        raw = subprocess.check_output([cli, "status", "--json"], stderr=subprocess.DEVNULL, timeout=2)
+        raw = tailscale_cli.output(cli, "status", "--json", timeout=2)
         return parse_status(raw)
-    except (OSError, subprocess.SubprocessError, KeyError, TypeError, AttributeError, ValueError):
-        raise HostError("无法读取 Tailscale 状态，请检查本机连接后重试。") from None
+    except subprocess.TimeoutExpired:
+        raise HostError("读取 Tailscale 状态超时，请确认应用已启动后重试。") from None
+    except (OSError, subprocess.SubprocessError):
+        raise HostError("无法运行 Tailscale 命令，请检查应用和命令行工具。") from None
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise HostError("Tailscale 返回的状态格式异常，请检查命令行工具能否输出 JSON。") from None
 
 
 class Handoff:
