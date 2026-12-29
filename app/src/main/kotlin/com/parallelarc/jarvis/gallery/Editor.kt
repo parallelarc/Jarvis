@@ -65,6 +65,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
@@ -118,6 +119,7 @@ fun Editor(
     shown: ImageBitmap?,
     onSaved: (Kept) -> Unit,
     onCancel: () -> Unit,
+    save: suspend (Kept, Edit) -> Kept = darkroom::apply,
 ) {
     val colors = Jarvis.colors
     val haptics = rememberHaptics()
@@ -182,19 +184,35 @@ fun Editor(
     val changed = edit != kept.edit
     LaunchedEffect(edit) { failed = false }
     var discarding by remember { mutableStateOf(false) }
-    BackHandler { if (changed) discarding = true else onCancel() }
+    val cancel: () -> Unit = {
+        if (!saving) {
+            if (changed) discarding = true else onCancel()
+        }
+    }
+    BackHandler(onBack = cancel)
 
-    Column(Modifier.fillMaxSize().background(Color.Black).statusBarsPadding().navigationBarsPadding()) {
+    // Own the entire hit area, including the gaps between controls and the system insets.
+    val surface = Modifier.fillMaxSize().background(Color.Black)
+        .pointerInput(saving) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(if (saving) PointerEventPass.Initial else PointerEventPass.Final)
+                    if (saving) event.changes.forEach { it.consume() }
+                }
+            }
+        }
+        .then(if (saving) Modifier.clearAndSetSemantics { progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate } else Modifier)
+    Column(surface.statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().height(BAR).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 stringResource(R.string.cancel),
                 style = Jarvis.type.label,
                 color = colors.textPrimary,
-                modifier = Modifier.clip(RoundedCornerShape(50)).clickable { if (changed) discarding = true else onCancel() }
+                modifier = Modifier.clip(RoundedCornerShape(50)).clickable(enabled = !saving, onClick = cancel)
                     .heightIn(min = 48.dp).wrapContentHeight().padding(horizontal = 14.dp),
             )
             Spacer(Modifier.weight(1f))
-            if (!edit.isOriginal) {
+            if (!saving && !edit.isOriginal) {
                 Text(
                     stringResource(R.string.editor_reset),
                     style = Jarvis.type.label,
@@ -213,12 +231,14 @@ fun Editor(
                 ProgressRing(null, Modifier.padding(horizontal = 18.dp).size(26.dp))
             } else {
                 ActionPill(stringResource(if (failed) R.string.try_again else R.string.done), {
+                    if (saving || discarding) return@ActionPill
                     if (!changed) return@ActionPill onCancel()
                     saving = true
-                    haptics.done()
                     scope.launch {
                         try {
-                            onSaved(darkroom.apply(kept, edit))
+                            val saved = save(kept, edit)
+                            haptics.done()
+                            onSaved(saved)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -305,6 +325,7 @@ fun Editor(
                     if (i != scrubbing) haptics.tick(0.25f)
                     scrubbing = i
                 },
+                onScrubCancel = { scrubbing = null },
                 onPick = { i ->
                     scrubbing = null
                     val still = times.indexOfFirst { it >= kept.keyFrameUs }
@@ -346,7 +367,7 @@ fun Editor(
 
 /** The clip's frames side by side: the one picked framed in white, the photo's own instant marked with a dot. */
 @Composable
-private fun FrameStrip(frames: List<Bitmap>, picked: Int?, still: Int?, onScrub: (Int) -> Unit, onPick: (Int) -> Unit, modifier: Modifier) {
+internal fun FrameStrip(frames: List<Bitmap>, picked: Int?, still: Int?, onScrub: (Int) -> Unit, onScrubCancel: () -> Unit, onPick: (Int) -> Unit, modifier: Modifier) {
     val images = remember(frames) { frames.map { it.asImageBitmap() } }
     val shown by animateFloatAsState(if (images.isEmpty()) 0f else 1f, tween(260), label = "strip")
     var at by remember { mutableStateOf<Int?>(null) }
@@ -366,12 +387,19 @@ private fun FrameStrip(frames: List<Bitmap>, picked: Int?, still: Int?, onScrub:
             .pointerInput(images.size) {
                 if (images.isEmpty()) return@pointerInput
                 fun index(x: Float) = ((x / size.width) * images.size).toInt().coerceIn(0, images.size - 1)
-                detectHorizontalDragGestures(
-                    onDragStart = { at = index(it.x); onScrub(at!!) },
-                    onHorizontalDrag = { change, _ -> at = index(change.position.x); onScrub(at!!) },
-                    onDragEnd = { at?.let(onPick); at = null },
-                    onDragCancel = { at = null },
-                )
+                try {
+                    detectHorizontalDragGestures(
+                        onDragStart = { at = index(it.x); onScrub(at!!) },
+                        onHorizontalDrag = { change, _ -> at = index(change.position.x); onScrub(at!!) },
+                        onDragEnd = { at?.let(onPick); at = null },
+                        onDragCancel = { at = null; onScrubCancel() },
+                    )
+                } finally {
+                    if (at != null) {
+                        at = null
+                        onScrubCancel()
+                    }
+                }
             }
             .pointerInput(images.size) { if (images.isNotEmpty()) detectTapGestures { onPick(((it.x / size.width) * images.size).toInt().coerceIn(0, images.size - 1)) } },
     ) {

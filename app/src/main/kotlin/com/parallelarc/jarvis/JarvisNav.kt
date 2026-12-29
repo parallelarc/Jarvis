@@ -39,8 +39,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -228,7 +231,7 @@ data object AccountsKey : NavKey
 
 /** The app's graph: the home, and every screen it opens. */
 @Composable
-fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
+internal fun JarvisNav(opens: Flow<OpenRequest>, markAtLaunch: Boolean) {
     val context = LocalContext.current
     val backStack = rememberNavBackStack(*remember { if (firstRun(context)) arrayOf(HomeKey, OnboardingKey(welcome = true)) else arrayOf(HomeKey) })
     val stage = rememberStageHolder(markAtLaunch)
@@ -237,12 +240,20 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
     LaunchedEffect(stage) { if (stage.intro.showing) stage.intro.play { haptics.tick(0.4f) } }
     val chatHistory = rememberChatHistoryState()
     val settingsList = rememberLazyListState()
+    var requestedMedia by rememberSaveable { mutableStateOf<String?>(null) }
+    fun showMedia(target: String?) {
+        requestedMedia = target
+        backStack.openOnce(MediaKey)
+    }
 
     // A notification, a launcher shortcut or the tile opens its place over whatever is showing.
     LaunchedEffect(Unit) {
-        opens.collect { place ->
-            val key: NavKey = when (place) {
-                MainActivity.OPEN_GALLERY -> MediaKey
+        opens.collect { request ->
+            val key: NavKey = when (request.place) {
+                MainActivity.OPEN_GALLERY -> {
+                    showMedia(request.media)
+                    return@collect
+                }
                 MainActivity.OPEN_JARVIS_CHAT, MainActivity.OPEN_META_AI -> JarvisChatKey
                 MainActivity.OPEN_ACCOUNTS -> if (BuildConfig.DEBUG) AccountsKey else return@collect
                 else -> return@collect
@@ -286,7 +297,7 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                             returning = homeReturn,
                             onSetUp = { open(OnboardingKey()) },
                             onRecoverPair = { open(BackupKey()) },
-                            onMedia = { open(MediaKey) },
+                            onMedia = ::showMedia,
                             onJarvisSettings = { open(AssistantSettingsKey) },
                         )
                     }
@@ -321,7 +332,9 @@ fun JarvisNav(opens: Flow<String>, markAtLaunch: Boolean) {
                     entry<RequestLogKey> {
                         if (BuildConfig.DEBUG) RequestLogScreen() else LaunchedEffect(Unit) { back() }
                     }
-                    entry<MediaKey> { GalleryScreen() }
+                    entry<MediaKey> {
+                        GalleryScreen(requestedMedia, onHandled = { requestedMedia = null })
+                    }
                     entry<SettingsKey>(metadata = crossFade(SETTINGS_FADE_MS)) {
                         SettingsScreen(open = open, list = settingsList)
                     }

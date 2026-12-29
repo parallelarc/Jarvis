@@ -31,7 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -49,6 +49,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.parallelarc.jarvis.R
@@ -60,6 +62,7 @@ import com.parallelarc.jarvis.core.media.Capture
 import com.parallelarc.jarvis.core.media.ImportProblem
 import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.gallery.Images
+import com.parallelarc.jarvis.gallery.clockTime
 import com.parallelarc.jarvis.gallery.importProblemText
 import com.parallelarc.jarvis.settings.ActionPill
 import com.parallelarc.jarvis.settings.CARD_RADIUS
@@ -286,7 +289,7 @@ fun WaitingCard(
 }
 
 @Composable
-private fun Thumb(file: File?, more: Int, modifier: Modifier, soften: Dp = 0.dp) {
+private fun Thumb(file: File?, more: Int, modifier: Modifier, soften: Dp = 0.dp) = key(file) {
     val initial = remember(file) { file?.let { Images.cached(Images.previewKey(it, THUMB_PX)) } }
     val bitmap by produceState<ImageBitmap?>(initial, file) {
         value = file?.let { Images.preview(it, THUMB_PX) }
@@ -311,7 +314,7 @@ private fun Thumb(file: File?, more: Int, modifier: Modifier, soften: Dp = 0.dp)
 
 /** A moment already on the phone: a cover, two more, when it was, and how much is in it. */
 @Composable
-fun MomentCard(moment: List<PhoneShot>, onOpen: () -> Unit, modifier: Modifier) {
+fun MomentCard(moment: List<PhoneShot>, onOpen: (PhoneShot) -> Unit, modifier: Modifier) {
     val colors = Jarvis.colors
     val context = LocalContext.current
     val cover = moment.firstOrNull { !it.video } ?: moment.first()
@@ -323,16 +326,16 @@ fun MomentCard(moment: List<PhoneShot>, onOpen: () -> Unit, modifier: Modifier) 
         modifier
             .clip(RoundedCornerShape(CARD_RADIUS))
             .background(colors.raised)
-            .clickable(onClick = onOpen),
+            .clickable { onOpen(cover) },
     ) {
         // One shot fills the card, two share it in halves, three or more put the cover beside a column of two.
         val others = moment.filter { it != cover }.take(2)
         Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            ShotImage(cover, Modifier.weight(if (others.size == 2) 2f else 1f).fillMaxHeight())
+            ShotImage(cover, onOpen, Modifier.weight(if (others.size == 2) 2f else 1f).fillMaxHeight())
             when (others.size) {
-                1 -> ShotImage(others[0], Modifier.weight(1f).fillMaxHeight())
+                1 -> ShotImage(others[0], onOpen, Modifier.weight(1f).fillMaxHeight())
                 2 -> Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    for (shot in others) ShotImage(shot, Modifier.weight(1f).fillMaxWidth())
+                    for (shot in others) ShotImage(shot, onOpen, Modifier.weight(1f).fillMaxWidth())
                 }
             }
         }
@@ -346,12 +349,14 @@ fun MomentCard(moment: List<PhoneShot>, onOpen: () -> Unit, modifier: Modifier) 
 
 /** A shot's thumbnail from the gallery, video posters included. */
 @Composable
-private fun ShotImage(shot: PhoneShot, modifier: Modifier) {
+private fun ShotImage(shot: PhoneShot, onOpen: (PhoneShot) -> Unit, modifier: Modifier) = key(shot.uri) {
     val context = LocalContext.current
-    val bitmap by produceState(Images.cached(Images.thumbKey(shot.uri, SHOT_PX)), shot.uri) {
+    val bitmap by produceState(Images.cached(Images.thumbKey(shot.uri, SHOT_PX))) {
         value = Images.thumb(context, shot.uri, SHOT_PX)
     }
-    Box(modifier.background(Jarvis.colors.control)) {
+    val kind = stringResource(if (shot.video) R.string.gallery_video else R.string.gallery_photo)
+    val label = "$kind · ${clockTime(shot.takenAt)}"
+    Box(modifier.background(Jarvis.colors.control).clickable { onOpen(shot) }.semantics { contentDescription = label }) {
         bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
     }
 }
@@ -360,29 +365,27 @@ private fun ShotImage(shot: PhoneShot, modifier: Modifier) {
 @Composable
 fun Memories(
     moments: List<List<PhoneShot>>,
-    onOpen: () -> Unit,
+    onOpen: (PhoneShot) -> Unit,
     modifier: Modifier,
     waiting: (@Composable (Modifier) -> Unit)? = null,
-    waitingCount: Int = 0,
     leaving: Boolean = false,
     onLeft: () -> Unit = {},
 ) {
     val first = if (waiting != null) 1 else 0
     val pages = moments.size + first
     val pager = rememberPagerState { pages }
-    // A new photo on the glasses brings the waiting page into view.
-    var seen by remember { mutableIntStateOf(waitingCount) }
-    LaunchedEffect(waitingCount) {
-        if (waitingCount > seen && first == 1) pager.animateScrollToPage(0)
-        seen = waitingCount
-    }
-    // When the waiting page is done, slide to the newest moment; the page goes once it is out of sight.
+    // Stable page keys keep the moment being read as imports insert and remove pages.
     LaunchedEffect(leaving) {
         if (!leaving) return@LaunchedEffect
         // The moment the import made can land a beat after the import ends: wait for it, then slide to it.
         withTimeoutOrNull(MOMENT_WAIT_MS) { snapshotFlow { pager.pageCount }.first { it > 1 } }
-        if (pager.pageCount > 1 && pager.currentPage != 1) pager.animateScrollToPage(1, animationSpec = tween(650, easing = SETTLE_EASE))
-        onLeft()
+        if (pager.pageCount > 1 && pager.currentPage == 0 && !pager.isScrollInProgress) {
+            try {
+                pager.animateScrollToPage(1, animationSpec = tween(650, easing = SETTLE_EASE))
+            } finally {
+                onLeft()
+            }
+        } else onLeft()
     }
     Column(modifier) {
         HorizontalPager(

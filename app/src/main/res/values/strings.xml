@@ -59,6 +59,7 @@
     <string name="gallery_on_glasses">On the glasses</string>
     <string name="gallery_import">Import</string>
     <string name="gallery_import_all">Import all</string>
+    <string name="gallery_unavailable">This item is no longer available</string>
     <string name="gallery_empty">No photos or videos yet</string>
     <string name="gallery_empty_favorites">No favourites</string>
     <string name="gallery_favorites">Favourites</string>

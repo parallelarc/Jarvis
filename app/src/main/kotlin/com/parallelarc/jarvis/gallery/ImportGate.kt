@@ -1,7 +1,6 @@
 package com.parallelarc.jarvis.gallery
 
 import android.Manifest
-import android.app.Activity
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
@@ -16,40 +15,43 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.core.media.ImportProblem
-import com.parallelarc.jarvis.core.media.wifiDirectAllowed
 import com.parallelarc.jarvis.core.media.wifiDirectPermissions
 import com.parallelarc.jarvis.core.media.wifiIsOn
-import com.parallelarc.jarvis.settings.openAppPage
+import com.parallelarc.jarvis.settings.rememberPermissionSettings
+import com.parallelarc.jarvis.ui.allows
 
 /** Asks for the import permissions and Wi-Fi, then runs the import. */
 @Composable
 fun rememberImportGate(): (() -> Unit) -> Unit {
     val context = LocalContext.current
-    val activity = context as? Activity
+    val offerSettings = rememberPermissionSettings()
     var waiting by remember { mutableStateOf<(() -> Unit)?>(null) }
     var afterWifi by remember { mutableStateOf<(() -> Unit)?>(null) }
-    // Still off when the panel closes, the import itself says so.
+    fun allowed() = importPermissions().all(context::allows)
     val wifiPanel = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         val go = afterWifi
         afterWifi = null
-        go?.invoke()
+        if (wifiIsOn(context) && allowed()) go?.invoke()
     }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { answers ->
         val go = waiting
         waiting = null
-        val refusedForGood = answers.any { (name, granted) -> !granted && name in wifiDirectPermissions && activity?.shouldShowRequestPermissionRationale(name) == false }
         when {
-            !wifiDirectAllowed(context) && refusedForGood -> openAppPage(context)
+            go == null || answers.isEmpty() -> Unit
+            !allowed() -> offerSettings(answers)
             !wifiIsOn(context) -> {
                 afterWifi = go
                 runCatching { wifiPanel.launch(Intent(Settings.Panel.ACTION_WIFI)) }
+                    .onFailure { afterWifi = null }
             }
-            else -> go?.invoke()
+            else -> go()
         }
     }
     return { go ->
-        waiting = go
-        ask.launch(importPermissions())
+        if (waiting == null && afterWifi == null) {
+            waiting = go
+            ask.launch(importPermissions())
+        }
     }
 }
 

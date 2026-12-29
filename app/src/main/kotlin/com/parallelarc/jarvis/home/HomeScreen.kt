@@ -193,7 +193,7 @@ fun HomeScreen(
     returning: HomeReturn,
     onSetUp: () -> Unit,
     onRecoverPair: () -> Unit,
-    onMedia: () -> Unit,
+    onMedia: (String?) -> Unit,
     onJarvisSettings: () -> Unit,
     model: HomeViewModel = hiltViewModel(),
 ) {
@@ -356,13 +356,13 @@ fun HomeScreen(
                     exit = fadeOut(tween(200)) + shrinkVertically(spring(dampingRatio = 0.9f, stiffness = 220f)),
                 ) {
                     Memories(
-                        memories, onMedia, Modifier.fillMaxWidth().height(previewHeight).padding(vertical = 8.dp).appear(entrance, 1), waitingPage,
-                        waitingCount = fresh.size, leaving = leaving, onLeft = { leaving = false },
+                        memories, { onMedia(it.uri.toString()) }, Modifier.fillMaxWidth().height(previewHeight).padding(vertical = 8.dp).appear(entrance, 1), waitingPage,
+                        leaving = leaving, onLeft = { leaving = false },
                     )
                 }
             }
             item(key = "places") {
-                Places(onMedia, Modifier.appear(entrance, 2))
+                Places({ onMedia(null) }, Modifier.appear(entrance, 2))
             }
         }
     }

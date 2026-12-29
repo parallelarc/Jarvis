@@ -18,6 +18,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.LifecycleResumeEffect
 
 /** A video file, or the [clipBytes] at the end of one: a Motion Photo's clip. */
 data class ClipSource(val uri: Uri, val clipBytes: Long = 0)
@@ -36,19 +37,23 @@ class Playback internal constructor() {
     var positionMs by mutableLongStateOf(0L)
         internal set
 
+    internal var foreground = false
+    internal var startWhenReady = false
     internal var player: MediaPlayer? = null
     internal var surface: Surface? = null
 
     fun play(fromStart: Boolean = false) {
         val p = player ?: return
-        if (!ready) return
+        if (!ready || !foreground) return
+        startWhenReady = false
         if (fromStart) p.seekTo(0L, MediaPlayer.SEEK_CLOSEST)
         p.start()
         playing = true
     }
 
     fun pause() {
-        player?.takeIf { ready }?.pause()
+        startWhenReady = false
+        player?.takeIf { ready && playing }?.pause()
         playing = false
     }
 
@@ -62,16 +67,25 @@ class Playback internal constructor() {
 @Composable
 fun rememberPlayback(source: ClipSource?, autoplay: Boolean): Playback {
     val context = LocalContext.current
-    val playback = remember(source) { Playback() }
+    val playback = remember(source) { Playback().apply { startWhenReady = autoplay } }
+    LifecycleResumeEffect(playback) {
+        playback.foreground = true
+        if (playback.startWhenReady && playback.ready) playback.play()
+        onPauseOrDispose {
+            playback.foreground = false
+            playback.pause()
+        }
+    }
     DisposableEffect(source) {
         val player = source?.let { open(context, it) }
         if (player != null) {
             playback.player = player
             playback.surface?.let { runCatching { player.setSurface(it) } }
             player.setOnPreparedListener {
+                if (playback.player !== it) return@setOnPreparedListener
                 playback.ready = true
                 playback.durationMs = it.duration.toLong()
-                if (autoplay) playback.play()
+                if (playback.startWhenReady) playback.play()
             }
             player.setOnInfoListener { _, what, _ ->
                 if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) playback.showing = true

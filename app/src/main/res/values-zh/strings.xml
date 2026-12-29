@@ -60,6 +60,7 @@
     <string name="gallery_on_glasses">在眼镜上</string>
     <string name="gallery_import">导入</string>
     <string name="gallery_import_all">全部导入</string>
+    <string name="gallery_unavailable">这项媒体已不可用</string>
     <string name="gallery_empty">还没有照片或视频</string>
     <string name="gallery_empty_favorites">还没有收藏的内容。</string>
     <string name="gallery_favorites">收藏</string>

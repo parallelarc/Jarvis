@@ -107,7 +107,10 @@ private fun notifyImported(context: Context, count: Int, uri: String?) {
     )
     val open = PendingIntent.getActivity(
         context, 1,
-        Intent(context, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN, MainActivity.OPEN_GALLERY).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        Intent(context, MainActivity::class.java)
+            .putExtra(MainActivity.EXTRA_OPEN, MainActivity.OPEN_GALLERY)
+            .putExtra(MainActivity.EXTRA_MEDIA, uri)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
     val notification = Notification.Builder(context, CHANNEL)
