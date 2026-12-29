@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.jarvis
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -36,6 +37,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -45,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +68,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,14 +78,19 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.parallelarc.jarvis.core.design.Jarvis
+import com.parallelarc.jarvis.settings.ActionPill
 import com.parallelarc.jarvis.settings.SearchField
 import com.parallelarc.jarvis.ui.JarvisIcons
 import com.parallelarc.jarvis.ui.copy
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -100,9 +109,34 @@ class JarvisChatViewModel @Inject constructor(
     val jarvis: JarvisBridge,
 ) : ViewModel()
 
+/** Held above the tab back stack. Filtering never overwrites the unfiltered scroll position. */
+internal class ChatHistoryState(
+    val search: MutableState<String>,
+    val all: LazyListState,
+    val matches: LazyListState,
+)
+
+@Composable
+internal fun rememberChatHistoryState(): ChatHistoryState {
+    val search = rememberSaveable { mutableStateOf("") }
+    val all = rememberLazyListState()
+    val matches = key(search.value.trim()) { rememberLazyListState() }
+    return remember(all, matches) { ChatHistoryState(search, all, matches) }
+}
+
+@Composable
+internal fun HistorySearchBack(history: ChatHistoryState) {
+    val focus = LocalFocusManager.current
+    BackHandler(enabled = history.search.value.isNotEmpty()) {
+        history.search.value = ""
+        focus.clearFocus()
+    }
+}
+
 /** Read-only history of the glasses conversation. */
 @Composable
-fun JarvisChatScreen(
+internal fun JarvisChatScreen(
+    history: ChatHistoryState,
     onSettings: () -> Unit,
     bottomBarClearance: Dp = JARVIS_BOTTOM_BAR_HEIGHT,
     model: JarvisChatViewModel = hiltViewModel(),
@@ -117,10 +151,11 @@ fun JarvisChatScreen(
     val context = LocalContext.current
     var preview by remember { mutableStateOf<String?>(null) }
     var copied by remember { mutableStateOf<Pair<String, CopyPart>?>(null) }
-    var search by rememberSaveable { mutableStateOf("") }
+    var search by history.search
+    HistorySearchBack(history)
     var replay by remember { mutableStateOf<String?>(null) }
     val visible = remember(turns, search) { filterHistory(turns, search) }
-    val list = key(search.trim()) { rememberLazyListState() }
+    val list = if (search.isBlank()) history.all else history.matches
     val status = when {
         loading -> "正在同步"
         !state.connected -> "离线 · 本地记录"
@@ -136,7 +171,7 @@ fun JarvisChatScreen(
         }
     }
     replay?.let { name ->
-        HistoryPlayback(name, bridge) { replay = null }
+        HistoryPlayback(name, bridge) { if (replay == name) replay = null }
     }
     preview?.let { name -> FullPhotoDialog(name, bridge) { preview = null } }
     Column(
@@ -218,9 +253,28 @@ fun JarvisChatScreen(
 private fun HistoryPlayback(name: String, bridge: JarvisBridge, onEnd: () -> Unit) {
     val context = LocalContext.current
     val player = remember(name) { android.media.MediaPlayer() }
-    DisposableEffect(player) { onDispose { player.release() } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        player.setOnPreparedListener(null)
+        player.setOnCompletionListener(null)
+        player.setOnErrorListener(null)
+        player.reset()
+        onEnd()
+    }
+    DisposableEffect(player) {
+        onDispose {
+            player.setOnPreparedListener(null)
+            player.setOnCompletionListener(null)
+            player.setOnErrorListener(null)
+            player.release()
+        }
+    }
     LaunchedEffect(player) {
         val recording = bridge.historyRecording(name)
+        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            onEnd()
+            return@LaunchedEffect
+        }
         fun failed() {
             android.widget.Toast.makeText(context, "暂时无法回听这段录音", android.widget.Toast.LENGTH_SHORT).show()
             onEnd()
@@ -230,7 +284,9 @@ private fun HistoryPlayback(name: String, bridge: JarvisBridge, onEnd: () -> Uni
             return@LaunchedEffect
         }
         try {
-            player.setOnPreparedListener { it.start() }
+            player.setOnPreparedListener {
+                if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) it.start() else onEnd()
+            }
             player.setOnCompletionListener { onEnd() }
             player.setOnErrorListener { _, _, _ -> failed(); true }
             player.setDataSource(recording.absolutePath)
@@ -270,12 +326,9 @@ private fun ChatTurnRow(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         turn.images.forEach { img ->
-                            ChatPhotoThumb(
-                                filename = img.filename,
-                                single = single,
-                                bridge = bridge,
-                                onClick = { if (img.exists) onOpenPhoto(img.filename) },
-                            )
+                            key(img.filename, img.exists) {
+                                ChatPhotoThumb(img, single, bridge) { onOpenPhoto(img.filename) }
+                            }
                         }
                     }
                 } else if (turn.hasVisualContext && turn.videoLabels.isEmpty()) {
@@ -536,15 +589,23 @@ private fun QuietIconAction(
     }
 }
 
+private suspend fun JarvisBridge.photoOrNull(filename: String): ImageBitmap? = try {
+    loadChatPhoto(filename)
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    null
+}
+
 @Composable
 private fun ChatPhotoThumb(
-    filename: String,
+    image: JarvisChatImage,
     single: Boolean,
     bridge: JarvisBridge,
     onClick: () -> Unit,
 ) {
-    val bitmap by produceState<ImageBitmap?>(null, filename) {
-        value = bridge.loadChatPhoto(filename)
+    val bitmap by produceState<ImageBitmap?>(null, image) {
+        if (image.exists) value = bridge.photoOrNull(image.filename)
     }
     val colors = Jarvis.colors
     val shape = RoundedCornerShape(16.dp)
@@ -554,7 +615,7 @@ private fun ChatPhotoThumb(
             .clip(shape)
             .background(colors.raised)
             .border(0.5.dp, colors.hairline, shape)
-            .clickable(onClick = onClick),
+            .clickable(enabled = image.exists, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         val bmp = bitmap
@@ -565,8 +626,10 @@ private fun ChatPhotoThumb(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop,
             )
+        } else if (!image.exists) {
+            Text("图片已失效", style = Jarvis.type.label, color = colors.textSecondary)
         } else {
-            Icon(JarvisIcons.Gallery, null, Modifier.size(20.dp), tint = colors.textTertiary)
+            Icon(JarvisIcons.Gallery, "查看图片", Modifier.size(20.dp), tint = colors.textTertiary)
         }
     }
 }
@@ -577,17 +640,14 @@ private fun FullPhotoDialog(
     bridge: JarvisBridge,
     onDismiss: () -> Unit,
 ) {
-    val bitmap by produceState<ImageBitmap?>(null, filename) {
-        value = bridge.loadChatPhoto(filename)
+    var attempt by remember(filename) { mutableStateOf(0) }
+    var bitmap by remember(filename) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(filename) { mutableStateOf(false) }
+    LaunchedEffect(filename, attempt) {
+        failed = false
+        bitmap = bridge.photoOrNull(filename)
+        failed = bitmap == null
     }
-    LocalBitmapPreviewDialog(bitmap = bitmap, onDismiss = onDismiss)
-}
-
-@Composable
-private fun LocalBitmapPreviewDialog(
-    bitmap: ImageBitmap?,
-    onDismiss: () -> Unit,
-) {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -600,13 +660,19 @@ private fun LocalBitmapPreviewDialog(
                 .padding(16.dp),
             contentAlignment = Alignment.Center,
         ) {
-            if (bitmap != null) {
+            val photo = bitmap
+            if (photo != null) {
                 Image(
-                    bitmap = bitmap,
+                    bitmap = photo,
                     contentDescription = "高清预览",
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)),
                     contentScale = ContentScale.Fit,
                 )
+            } else if (failed) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text("图片加载失败，请检查 Mac 连接", style = Jarvis.type.body, color = Jarvis.colors.textSecondary)
+                    ActionPill("重试", { attempt++ })
+                }
             } else {
                 Text("正在加载高清图像…", style = Jarvis.type.body, color = Jarvis.colors.textSecondary)
             }

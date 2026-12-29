@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -112,12 +113,12 @@ class SettingsViewModel @Inject constructor(
 @Composable
 fun SettingsScreen(
     open: (NavKey) -> Unit,
+    list: LazyListState = rememberLazyListState(),
     model: SettingsViewModel = hiltViewModel(),
 ) = SettingsHost(stage = LocalStage.current) {
     val context = LocalContext.current
     val glasses by model.connection.state.collectAsStateWithLifecycle()
     val product = rememberProduct(model.settings, model.lastSeen)
-    val list = rememberLazyListState()
     val stage = LocalStage.current
     val host = LocalHost.current
     val colors = Jarvis.colors
