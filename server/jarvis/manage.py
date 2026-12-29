@@ -42,6 +42,10 @@ class Problem(Exception):
     """Actionable messages with no data from logs, credentials or service responses."""
 
 
+class Busy(Problem):
+    """Only confirmed work in progress is safe to wait on automatically."""
+
+
 def check_environment() -> None:
     if not 1 <= PORT <= 65535:
         raise Problem("请检查 JARVIS_PORT。")
@@ -96,8 +100,13 @@ async def inspect_codex(thread: str | None, *, startup=False, check_mcp=False, r
                 raise Problem("本机主对话不匹配或已归档，未切换对话。")
             if found.get("cwd") and not Path(found["cwd"]).is_dir():
                 raise Problem("本机主对话的工作目录不可用，请先恢复该目录。")
-            if require_idle and (found.get("status") or {}).get("type") not in ("idle", "notLoaded"):
-                raise Problem("无法确认 Codex 主对话空闲，请检查执行任务和待确认操作。")
+            if require_idle:
+                status = found.get("status")
+                kind = status.get("type") if isinstance(status, dict) else None
+                if kind == "active":
+                    raise Busy("Codex 主对话正在执行任务或等待确认，请空闲后再试。")
+                if kind not in ("idle", "notLoaded"):
+                    raise Problem("无法确认 Codex 主对话空闲，请检查执行任务和待确认操作。")
         if check_mcp:
             config = await conn.call("config/read", {"includeLayers": False}, timeout=8)
             servers = config["config"].get("mcp_servers") or {}
@@ -201,6 +210,7 @@ async def monitor(session, server, group=None) -> None:
 
 
 async def run_bridge(session) -> None:
+    revision = maintenance.revision()
     import jarvisd
     import uvicorn
     from codex_hub import CodexHub
@@ -230,12 +240,14 @@ async def run_bridge(session) -> None:
     with config.bind_socket() as listener:
         try:
             async with handoff.coordinate(retire) as group:
-                took_over = await group.claim() if group else False
+                if session.resume == "tailnet" and not group:
+                    raise HostError("Tailscale 连接已断开，更新后未重新上线。")
+                took_over = await group.claim(takeover=not session.resume) if group else False
                 if group:
                     state.phone_discovery = lambda ip: not group.closed and ip in group.local.phones
                 if not session.valid():
                     raise HostError("接管期间上线许可已失效，请重试。")
-                hosts.report_start(session, takeover=took_over, coordinated=bool(group))
+                hosts.report_start(session, takeover=took_over, coordinated=bool(group), revision=revision)
                 watcher = asyncio.create_task(monitor(session, server, group))
                 try:
                     await server.serve(sockets=[listener])
@@ -318,8 +330,17 @@ def usb_reverse(enable: bool) -> None:
         subprocess.run(["adb", "-d", "reverse", *action, *ports], capture_output=True, timeout=5)
 
 
-def stop(*, restarting: bool = False) -> None:
-    if not loaded():
+def check_idle(state: dict) -> None:
+    if state.get("phase") not in {"idle", "starting", "listening", "recording", "thinking", "speaking"}:
+        raise Problem("无法核实桥接状态，未重启。请执行 jarvis doctor。")
+    if not all(isinstance(state.get(key), bool) for key in ("awaitingVoiceAnswer", "pendingWork")):
+        raise Problem("桥接未报告完整任务状态，未重启。请执行 jarvis doctor。")
+    if state["phase"] != "idle" or state["awaitingVoiceAnswer"] or state["pendingWork"]:
+        raise Busy("正在对话、传输或等待确认，请空闲后再试。")
+
+
+def stop(*, restarting: bool = False, update_pid: str = "") -> None:
+    if not update_pid and not loaded():
         if job() is not None:
             launchctl("bootout", f"{DOMAIN}/{LABEL}")
         hosts.finish_stop()
@@ -331,7 +352,11 @@ def stop(*, restarting: bool = False) -> None:
             raise Problem("无法核实旧服务是否空闲，未重启。请先执行 jarvis doctor。") from None
         # A failed startup has no HTTP server. An explicit stop must still work.
         state = None
-    if state and (state.get("phase") != "idle" or state.get("awaitingVoiceAnswer") or state.get("pendingWork")):
+    if update_pid:
+        check_idle(state)
+        if job() != update_pid:
+            raise Problem("本机服务已变化，未自动重启。")
+    elif state and (state.get("phase") != "idle" or state.get("awaitingVoiceAnswer") or state.get("pendingWork")):
         raise Problem("正在对话或等待确认，请空闲后再试。")
     launchctl("bootout", f"{DOMAIN}/{LABEL}")
     for _ in range(50):
@@ -399,12 +424,16 @@ def start(action: str) -> None:
         stop(restarting=True)
     elif job() is not None:
         launchctl("bootout", f"{DOMAIN}/{LABEL}")
+    launch(legacy)
+
+
+def launch(legacy: bool, *, resume: str = "") -> None:
     if legacy:
         AGENT.unlink()
     LOGS.mkdir(parents=True, mode=0o700, exist_ok=True)
     path = RUNTIME / "session.plist"
     write_agent(path, plistlib.dumps(agent_config()))
-    session = hosts.prepare_start()
+    session = hosts.prepare_start(resume=resume)
     try:
         with ui.progress("启动桥接"):
             launchctl("bootstrap", DOMAIN, str(path))
@@ -425,6 +454,66 @@ def start(action: str) -> None:
     if report.get("coordinated") is False:
         ui.note("未连接 Tailscale，无法自动切换其他独立安装的 Mac。")
     show_phone_address(state)
+
+
+def service_to_update(pid: str, revision: str) -> dict | None:
+    if job() != pid:
+        ui.note("原服务已下线或已被替换，跳过自动重启。")
+        return None
+    report = hosts.start_report()
+    if report.get("revision") == revision:
+        ui.done("桥接已运行最新版本，无需重启。")
+        return None
+    return report
+
+
+def apply_update(pid: str, revision: str) -> None:
+    """Run in the updated interpreter. Leave the management lock free between checks."""
+    check_environment()
+    waiting = False
+    while True:
+        try:
+            with exclusive():
+                report = service_to_update(pid, revision)
+                if report is None:
+                    return
+                check_idle(ready())
+                if maintenance.revision() != revision:
+                    raise Problem("等待期间代码已变化，未重启。请重新执行 jarvis update。")
+                if hosts.Session(report["session"]).call("check")["pending"]:
+                    ui.note("其他主机正在接管，跳过自动重启。")
+                    return
+                resume = "tailnet" if report.get("coordinated") else "local"
+                if resume == "tailnet" and not handoff.network():
+                    raise Problem("无法确认 Tailscale 连接，未重启。请恢复连接后重新执行 jarvis update。")
+                legacy = installed()
+                asyncio.run(inspect_codex(binding(), require_idle=True))
+                stop(restarting=True, update_pid=pid)
+                launch(legacy, resume=resume)
+                if hosts.start_report().get("revision") != revision:
+                    raise Problem("无法确认桥接已加载新版，请执行 jarvis doctor。")
+                ui.done(f"更新完成，桥接已运行新版  {revision[:7]}")
+                return
+        except Busy:
+            if not waiting:
+                ui.step("等待桥接和 Codex 空闲，随后自动重启。按 Ctrl+C 可取消等待。")
+                waiting = True
+            time.sleep(2)
+
+
+def update_command() -> None:
+    with exclusive():
+        pid = job()
+        revision = maintenance.update()
+        if pid in (None, "-"):
+            ui.note("服务保持离线。下次 jarvis start 将使用新版。")
+            return
+        if service_to_update(pid, revision) is None:
+            return
+    # The dependency lock and Python modules may have changed. Re-enter through the new
+    # bootstrap after releasing management.lock, without exporting session secrets.
+    script = str(maintenance.SCRIPT)
+    os.execv(script, [script, "_apply_update", pid, revision])
 
 
 def status() -> None:
@@ -543,14 +632,13 @@ def maintenance_command(action: str) -> int:
         mode.add_argument("--purge", action="store_true", help="删除默认目录中的 Jarvis 数据")
         parser.add_argument("--yes", action="store_true", help="与 --purge 一起使用，跳过删除确认")
     args = parser.parse_args(sys.argv[2:])
-    if action == "uninstall":
+    if action == "update":
+        update_command()
+    else:
         if args.yes and not args.purge:
             parser.error("--yes 仅适用于 --purge")
         purge = maintenance.choose_uninstall(keep=args.keep_data, purge=args.purge, yes=args.yes)
-    with exclusive():
-        if action == "update":
-            maintenance.update(loaded())
-        else:
+        with exclusive():
             maintenance.uninstall(purge, stop_for_uninstall)
     return 0
 
@@ -563,6 +651,9 @@ def main() -> int:
         return 0
     if sys.argv[1:] == ["_serve"] and os.getenv("JARVIS_MANUAL_START") == "1":
         serve()
+        return 0
+    if len(sys.argv) == 4 and sys.argv[1] == "_apply_update" and sys.argv[2].isdigit():
+        apply_update(sys.argv[2], sys.argv[3])
         return 0
     if len(sys.argv) > 1 and sys.argv[1] in ("update", "uninstall"):
         return maintenance_command(sys.argv[1])
@@ -586,7 +677,7 @@ def main() -> int:
         for cmd, detail in (("start", "本机上线，其他主机下线"),
                             ("stop", "下线，保留本机数据"),
                             ("status", "查看服务与设备状态"),
-                            ("update", "检查并更新版本"),
+                            ("update", "更新版本，在线时等空闲后自动重启"),
                             ("uninstall", "卸载并选择是否保留数据")):
             if ui.width() >= 44:
                 print("  " + ui.paint(f"jarvis {cmd}".ljust(19), "1;36") + detail)

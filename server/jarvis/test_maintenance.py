@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import hosts
 import maintenance as life
@@ -40,6 +40,7 @@ class LifecycleTests(unittest.TestCase):
                                          REPO_ROOT=self.source, DEFAULT_DATA=self.data, ENTRY=self.entry,
                                          DEFAULT_MODELS=self.home / "cache/models", SCRIPT=self.script))
         self.enterContext(patch.object(hosts, "ROOT", self.runtime))
+        self.enterContext(patch.object(manage, "RUNTIME", self.runtime))
         self.git("init", "-b", "main")
         self.publish()
         self.git("clone", "--no-tags", "--depth", "1", self.root.as_uri(), str(self.source))
@@ -68,29 +69,60 @@ class LifecycleTests(unittest.TestCase):
         path.write_text(content)
         return path
 
-    def test_shallow_update_verifies_first_then_fast_forwards_without_restart(self):
+    def test_offline_shallow_update_verifies_first_and_never_starts_a_service(self):
         self.publish()
         self.put(self.data / "master_thread.json")
-        with patch.object(manage, "start") as start:
-            life.update(True)
-            start.assert_not_called()
-        self.assertIn("jarvis restart", self.output.getvalue())
+        with patch.object(manage, "job", return_value="-"), patch.object(os, "execv") as execute, \
+                patch.object(sys, "argv", ["jarvis", "update"]):
+            self.assertEqual(manage.main(), 0)
+            execute.assert_not_called()
+        self.assertIn("保持离线", self.output.getvalue())
         self.assertEqual(self.git("rev-parse", "HEAD", src=True), self.git("rev-parse", "HEAD"))
         self.assertEqual((self.data / "master_thread.json").read_text(), "test")
         with patch.object(life, "_prepare") as prepare:
-            life.update(False)
+            life.update()
             prepare.assert_not_called()
         self.assertIn("已是最新版本", self.output.getvalue())
         self.assertTrue(life._owned_source())
 
+    def test_online_update_reenters_new_bootstrap_once_and_can_resume_after_interruption(self):
+        self.publish()
+        new = self.git("rev-parse", "HEAD")
+        self.assertEqual(life.revision(), self.original)
+
+        def reenter(script, args):
+            self.assertEqual(script, str(self.script))
+            self.assertEqual(args, [script, "_apply_update", "123", new])
+            self.assertEqual(life.revision(), new)
+            with manage.exclusive():  # The old process cannot hold the lock across exec.
+                pass
+
+        with patch.object(manage, "job", return_value="123"), patch.object(os, "execv", side_effect=reenter) as execute, \
+                patch.object(hosts, "start_report", return_value={"revision": self.original}) as report:
+            manage.update_command()
+            self.assertEqual(execute.call_count, 1)
+            manage.update_command()  # Code advanced, but the running process is still stale.
+            self.assertEqual(execute.call_count, 2)
+            report.return_value = {"revision": new}
+            manage.update_command()
+            self.assertEqual(execute.call_count, 2)
+            self.assertIn("无需重启", self.output.getvalue())
+
+    def test_service_replaced_during_update_is_left_alone(self):
+        self.publish()
+        with patch.object(manage, "job", side_effect=["123", "456"]), patch.object(os, "execv") as execute:
+            manage.update_command()
+            execute.assert_not_called()
+        self.assertIn("跳过自动重启", self.output.getvalue())
+
     def test_failed_prepare_and_local_edits_do_not_modify_installation(self):
         self.publish(2)
         with self.assertRaisesRegex(life.MaintenanceError, "新版环境"):
-            life.update(False)
+            life.update()
         self.assertEqual(self.git("rev-parse", "HEAD", src=True), self.original)
         self.script.write_text("my edits")
         with self.assertRaisesRegex(life.MaintenanceError, "本地改动"):
-            life.update(False)
+            life.update()
         self.assertEqual(self.script.read_text(), "my edits")
 
     def test_update_rejects_divergence_or_unexpected_remote(self):
@@ -98,11 +130,11 @@ class LifecycleTests(unittest.TestCase):
         self.git("commit", "--allow-empty", "-m", "unpublished", src=True)
         tip = self.git("rev-parse", "HEAD", src=True)
         with self.assertRaisesRegex(life.MaintenanceError, "快进"):
-            life.update(False)
+            life.update()
         self.assertEqual(self.git("rev-parse", "HEAD", src=True), tip)
         self.git("remote", "set-url", "origin", "https://example.invalid/fork", src=True)
         with self.assertRaisesRegex(life.MaintenanceError, "来源"):
-            life.update(False)
+            life.update()
 
     def test_keep_uninstalls_program_and_preserves_identity_media_and_legacy_token(self):
         hosts.enroll("main")
@@ -204,6 +236,118 @@ class LifecycleTests(unittest.TestCase):
             life.uninstall(True, self.stop)
             with patch.object(hosts, "ROOT", remote):
                 self.assertEqual(hosts.request("list")["hosts"], ["main"])
+
+
+class OnlineUpdateTests(unittest.TestCase):
+    """Exercise real single-use sessions and the CLI without touching launchd or Codex."""
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(hosts, "ROOT", root))
+        self.output = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.idle = dict(phase="idle", pendingWork=False, awaitingVoiceAnswer=False)
+        self.enterContext(patch.multiple(
+            manage, RUNTIME=root, AGENT=root / "login.plist", LOGS=root / "logs", job=Mock(return_value="123"),
+            check_environment=Mock(), binding=Mock(return_value="test"), inspect_codex=AsyncMock(),
+            ready=Mock(return_value=self.idle), health=Mock(return_value=self.idle),
+            launchctl=Mock(side_effect=self.control), usb_reverse=Mock(), wait_ready=Mock(return_value={})))
+        self.sleep = self.enterContext(patch("manage.time.sleep"))
+        self.network = self.enterContext(patch("handoff.network", return_value=Mock()))
+        self.revision = self.enterContext(patch.object(life, "revision", return_value="new"))
+        hosts.enroll("main")
+        hosts.prepare_start()
+        self.old = hosts.consume_start()
+        hosts.report_start(self.old, coordinated=True, revision="old")
+
+    def control(self, action, *args):
+        if action == "bootout":
+            manage.job.return_value = None
+        if action == "kickstart":
+            self.replacement = hosts.consume_start()
+            hosts.report_start(self.replacement, coordinated=True, revision="new")
+            manage.job.return_value = "456"
+
+    def test_waits_for_bridge_upload_confirmation_codex_and_last_moment_work(self):
+        def sleep(seconds):
+            with manage.exclusive():  # Manual stop is still available while waiting.
+                pass
+
+        self.sleep.side_effect = sleep
+        manage.ready.side_effect = [dict(self.idle, phase="recording"), dict(self.idle, pendingWork=True),
+                                    dict(self.idle, awaitingVoiceAnswer=True), self.idle, self.idle, self.idle]
+        manage.inspect_codex.side_effect = [manage.Busy(), None, None]
+        manage.health.side_effect = [dict(self.idle, phase="speaking"), self.idle]
+        with patch.object(sys, "argv", ["jarvis", "_apply_update", "123", "new"]):
+            self.assertEqual(manage.main(), 0)
+        self.assertEqual(self.sleep.call_count, 5)
+        self.assertEqual(self.output.getvalue().count("等待桥接和 Codex 空闲"), 1)
+        self.assertEqual([call.args[0] for call in manage.launchctl.call_args_list],
+                         ["bootout", "bootstrap", "kickstart"])
+        self.assertEqual(self.replacement.resume, "tailnet")
+        self.assertIn("更新完成", self.output.getvalue())
+        self.assertNotIn(self.old.session, self.output.getvalue())
+        self.assertNotIn(self.replacement.session, self.output.getvalue())
+
+    def test_stop_or_handoff_while_waiting_cannot_restart_the_old_host(self):
+        manage.ready.return_value = dict(self.idle, phase="thinking")
+        self.sleep.side_effect = lambda _: setattr(manage.job, "return_value", "-")
+        manage.apply_update("123", "new")
+        manage.launchctl.assert_not_called()
+
+    def test_cancel_and_incomplete_status_do_not_stop_the_service(self):
+        manage.ready.return_value = dict(self.idle, phase="thinking")
+        self.sleep.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            manage.apply_update("123", "new")
+        manage.ready.return_value = {"phase": "idle"}
+        with self.assertRaises(manage.Problem):
+            manage.apply_update("123", "new")
+        manage.launchctl.assert_not_called()
+
+    def test_unconfirmed_network_codex_or_revision_cannot_trigger_restart(self):
+        self.network.return_value = None
+        with self.assertRaisesRegex(manage.Problem, "Tailscale"):
+            manage.apply_update("123", "new")
+        self.network.return_value = Mock()
+        manage.inspect_codex.side_effect = manage.Problem("unknown")
+        with self.assertRaisesRegex(manage.Problem, "unknown"):
+            manage.apply_update("123", "new")
+        self.revision.return_value = "later"
+        with self.assertRaisesRegex(manage.Problem, "代码已变化"):
+            manage.apply_update("123", "new")
+        manage.launchctl.assert_not_called()
+
+    def test_pending_registry_handoff_or_changed_pid_prevents_restart(self):
+        with patch.object(hosts.Session, "call", return_value={"pending": "requested"}):
+            manage.apply_update("123", "new")
+        manage.job.side_effect = ["123", "456"]
+        with self.assertRaisesRegex(manage.Problem, "服务已变化"):
+            manage.apply_update("123", "new")
+        manage.launchctl.assert_not_called()
+
+    def test_failed_start_does_not_report_completion(self):
+        manage.wait_ready.side_effect = manage.Problem("failed")
+        with self.assertRaisesRegex(manage.Problem, "failed"):
+            manage.apply_update("123", "new")
+        self.assertNotIn("更新完成", self.output.getvalue())
+
+    def test_legacy_service_without_a_revision_reloads_once(self):
+        hosts.report_start(self.old, coordinated=False)
+        manage.apply_update("123", "new")
+        self.assertEqual(self.replacement.resume, "local")
+        self.network.assert_not_called()
+        manage.launchctl.reset_mock()
+        manage.apply_update("456", "new")
+        manage.launchctl.assert_not_called()
+
+    def test_wrong_loaded_commit_is_not_success(self):
+        def unexpected_start():
+            hosts.report_start(self.replacement, revision="stale")
+            return {}
+
+        manage.wait_ready.side_effect = unexpected_start
+        with self.assertRaisesRegex(manage.Problem, "无法确认桥接已加载新版"):
+            manage.apply_update("123", "new")
+        self.assertNotIn("更新完成", self.output.getvalue())
 
 
 class TerminalTests(unittest.TestCase):

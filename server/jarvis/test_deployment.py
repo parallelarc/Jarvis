@@ -373,6 +373,20 @@ class DeploymentTests(unittest.TestCase):
                 manage.start("restart")
             stop.assert_not_called()
 
+    def test_only_confirmed_active_codex_work_is_retryable(self):
+        for kind in ("active", "idle", "notLoaded", "systemError", None):
+            conn = AsyncMock()
+            conn.call.side_effect = [{"account": {"type": "test"}},
+                                     {"thread": {"id": "bound", "status": {"type": kind}}}]
+            with self.subTest(kind=kind), patch("codex_hub.CodexDaemonConnection", return_value=conn):
+                if kind in ("idle", "notLoaded"):
+                    asyncio.run(manage.inspect_codex("bound", require_idle=True))
+                else:
+                    with self.assertRaises(manage.Problem) as caught:
+                        asyncio.run(manage.inspect_codex("bound", require_idle=True))
+                    self.assertEqual(isinstance(caught.exception, manage.Busy), kind == "active")
+                conn.close.assert_awaited_once()
+
     def test_healthy_http_alone_is_not_sufficient(self):
         with patch.object(manage, "binding", return_value="bound"), \
                 patch.object(manage, "api", side_effect=[{"ok": True, "service": "jarvisd"},

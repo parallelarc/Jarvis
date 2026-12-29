@@ -71,7 +71,15 @@ def _prepare(revision: str) -> None:
             raise MaintenanceError("新版环境检查失败，代码未切换。请检查网络和可用空间。") from None
 
 
-def update(running: bool) -> None:
+def revision() -> str:
+    """Capture the checked-out commit at startup, before later updates move HEAD."""
+    try:
+        return _git("rev-parse", "--verify", "HEAD") if (REPO_ROOT / ".git").exists() else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def update() -> str:
     ui.title("更新")
     register_cli.check_entry(ENTRY, SCRIPT)
     try:
@@ -82,8 +90,8 @@ def update(running: bool) -> None:
                  f"refs/heads/{branch}", auth=True)
             new = _git("rev-parse", "--verify", "FETCH_HEAD^{commit}")
         if old == new:
-            ui.done(f"已是最新版本  {old[:7]}")
-            return
+            ui.done(f"代码已是最新版本  {old[:7]}")
+            return new
         try:
             _git("merge-base", "--is-ancestor", old, new)
         except subprocess.CalledProcessError:
@@ -96,9 +104,8 @@ def update(running: bool) -> None:
         _git("-c", "merge.autoStash=false", "merge", "--ff-only", "--no-overwrite-ignore", new)
     except (OSError, subprocess.SubprocessError):
         raise MaintenanceError("更新未完成，请检查 Git 工作区、网络和 GitHub 仓库权限。") from None
-    ui.done(f"更新完成  {new[:7]}")
-    ui.note("当前服务仍在运行。空闲时用 jarvis restart 加载新版。" if running
-            else "服务保持离线。使用 jarvis start 上线。")
+    ui.done(f"代码已更新  {new[:7]}")
+    return new
 
 
 def choose_uninstall(*, keep: bool, purge: bool, yes: bool) -> bool:

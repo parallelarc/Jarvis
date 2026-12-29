@@ -123,13 +123,16 @@ class Handoff:
         finally:
             writer.close()
 
-    async def _contact(self, ip: str) -> bool:
+    async def _contact(self, ip: str, *, takeover: bool) -> bool:
         try:
             reader, writer = await asyncio.open_connection(
                 ip, self.port, local_addr=(self.local.address, 0), limit=128)
         except ConnectionRefusedError:
             return False  # No Jarvis listener on this Mac.
         try:
+            if not takeover:
+                # An update can only resume this Mac. Never send START to another listener.
+                raise HostError("其他 Mac 已上线或正在启动，本机更新后保持离线。")
             line = await reader.readline()
             challenge = line[len(PREFIX):-1]
             if not line.startswith(PREFIX) or not line.endswith(b"\n") or not NONCE.fullmatch(challenge):
@@ -147,10 +150,12 @@ class Handoff:
         finally:
             writer.close()
 
-    async def claim(self) -> bool:
+    async def claim(self, *, takeover: bool = True) -> bool:
+        if not takeover:
+            self.starting = False  # An explicit start elsewhere always wins over an update.
         try:
             results = await asyncio.wait_for(asyncio.gather(
-                *(self._contact(ip) for ip in self.local.peers), return_exceptions=True), TIMEOUT)
+                *(self._contact(ip, takeover=takeover) for ip in self.local.peers), return_exceptions=True), TIMEOUT)
             for result in results:
                 if isinstance(result, BaseException):
                     raise result

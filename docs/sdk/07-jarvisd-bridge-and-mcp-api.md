@@ -147,6 +147,8 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 **主机交接**　[接管服务](../../server/jarvis/handoff.py)只在本机 Tailscale IPv4 地址监听 TCP 18769，独立于手机 HTTP 端口。启动时从 Tailscale 获取同一用户的在线 macOS 节点，排除带标签、共享或过期的节点。接收端按 TCP 来源地址核对节点，要求回传本次连接的随机值，并在下线前再次核对账号与对端。并发启动用临时随机值决出一台。交接不传递主机密钥、令牌、语音或 Codex 会话数据。
 
+[自动更新重启](../../server/jarvis/README.md#更新与卸载)沿用一次性启动许可。已有 SSH 登记时，发现其他主机持有上线许可即停止申请。通过 Tailscale 恢复时，只检查对端监听，不发送接管指令。手动启动优先。
+
 旧机先关闭指令入口再应答，随后关闭监听、断开 WebSocket。失去上线资格后拒绝 HTTP 和本机工具调用，在 `turn/start` 与 `turn/steer` 前再次核对登记。既有 SSH 组继续通过共享登记中心确认交还，加入方[卸载并清理数据](../../server/jarvis/README.md#更新与卸载)时通过 `leave` 退出。独立安装的 Mac 不同步语音去重记录。
 
 **断线补交**　[手机待发队列](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceOutbox.kt)在发送前保存已编码的文件请求。连接可用但 WebSocket 发送失败时可尝试 HTTP。自动跟随期间断线则等待原主机重新就绪，按原标识重发。HTTP 补交时若眼镜桥接与手机合成能力未就绪，关闭本轮播报与投屏。Mac 确认接收后删除对应待发项。已摘下、停止或被新一轮取代的输入按 `deferred` 补交。

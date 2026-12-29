@@ -247,6 +247,13 @@ class RegistryTests(unittest.TestCase):
         self.assertFalse(self.rpc(self.peer, "tick", session=self.second)["pending"])
         self.assertEqual(hosts.request("list")["owner"], "other")
 
+    def test_update_does_not_request_registry_handoff(self):
+        self.claim(self.peer, self.second)
+        with self.assertRaisesRegex(hosts.HostError, "不会申请接管"):
+            hosts.prepare_start(resume="tailnet")
+        self.assertFalse(self.rpc(self.peer, "tick", session=self.second)["pending"])
+        self.assertEqual(hosts.request("list")["owner"], "other")
+
     def test_expired_owner_cannot_rejoin_or_release_replacement(self):
         with patch("hosts.time.time", return_value=100):
             self.claim(self.local, self.first)
