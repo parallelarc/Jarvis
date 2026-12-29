@@ -46,6 +46,12 @@
 | 用户按眼镜快门 | 自行拍摄和导入仅本地保存。Codex 可按问题读取任意时间的指定媒体。 | 连拍两次、问无关问题、再询问较早一张。核对请求前无预览、封面或原件上传，取回的资产与所问内容一致。 |
 | Codex 根据问题请求拍摄 | 按请求拍摄并传回所需媒体，保留原始请求与结果的关联。 | 区分快门确认、文件可读、媒体传送与 Codex 实际可用，逐项检查。 |
 
+### 手机图库
+
+[首页卡片](../../app/src/main/kotlin/com/parallelarc/jarvis/home/HomeFeed.kt)与导入通知携带手机媒体的 URI。[图库](../../app/src/main/kotlin/com/parallelarc/jarvis/gallery/GalleryScreen.kt)只在自己的列表内匹配，索引尚未刷新时等待片刻，匹配失败提示不可用。编辑期间推迟跳转。多选导入在授权和网络条件满足后再读取有效选择。
+
+[图片状态](../../app/src/main/kotlin/com/parallelarc/jarvis/gallery/Images.kt)随条目和手机副本变化，先显示同一条目的缩略图或占位。[查看器](../../app/src/main/kotlin/com/parallelarc/jarvis/gallery/Viewer.kt)在编辑期间停用底层操作，视频离开前台时取消自动播放。用[模拟交互测试](../../app/src/test/kotlin/com/parallelarc/jarvis/InteractionTest.kt)检查触摸、取消和后台切换，避免用个人媒体试删。
+
 ### 按需取图
 
 核对[目标检索范围](../MCP.md#目标工具清单)时，混合多天的照片和视频，跨页查找同一时间段内的指定类型。列表只返回元数据，读取原件时核对资产标识。以下为现有路径。
