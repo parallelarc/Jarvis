@@ -658,10 +658,12 @@ class CodexHub:
                             paths = data.get("savedPaths") or [data.get("savedPath")]
                             if isinstance(paths, list):
                                 for path in paths:
-                                    if isinstance(path, str) and path.endswith(".jpg"):
+                                    if isinstance(path, str) and path.endswith((".jpg", ".jpeg", ".png")):
                                         name = Path(path).name
                                         if not any(i["filename"] == name for i in images):
-                                            images.append({"filename": name, "exists": True})
+                                            ref = data.get("imageRef")
+                                            images.append({"filename": name, "exists": True,
+                                                           **({"ref": ref} if isinstance(ref, str) and re.fullmatch(r"图[0-9a-f]{12}", ref) else {})})
                     badge = tl or srv or "mcp"
                     if badge not in tools:
                         tools.append(badge)
@@ -693,6 +695,7 @@ class CodexHub:
                     "tools": tools[:8],
                     "hasVisualContext": bool(images or videos) or has_visual_note,
                     "hasAudio": has_audio,
+                    **({"startedAtMs": tr["startedAtMs"]} if tr.get("startedAtMs") else {}),
                     "audioName": audio_name,
                     **({"bridgeTurnId": tr["bridgeTurnId"]} if tr.get("bridgeTurnId") else {}),
                     **({"hasVoiceReply": True} if tr.get("hasVoiceReply") else {}),

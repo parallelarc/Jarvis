@@ -19,6 +19,7 @@ internal data class LensFrame(
     val turn: String = "",
     val revision: Long = 0,
     val picture: String? = null,
+    val visual: LensVisual? = null,
     // A follow-up can show the previous answer while a different turn owns the microphone.
     val followUpTurn: String = "",
     val options: List<String> = emptyList(),
@@ -36,12 +37,15 @@ internal data class LensFrame(
 @Singleton
 class LiveLens @Inject constructor() {
     internal var now: () -> Long = { System.nanoTime() / 1_000_000L }
+    internal var preview: suspend (String, JarvisChatImage) -> String? = { _, _ -> null }
     internal var onPaint: (LensFrame) -> Unit = {}
     internal var onPage: (LensFrame, String) -> Boolean = { _, _ -> false }
     internal var onInterrupt: (LensFrame) -> Boolean = { false }
     internal var onChoice: (LensFrame) -> Boolean = { false }
     private val current = MutableStateFlow(LensFrame())
     internal val frames = current.asStateFlow()
+    private val paintedVersion = MutableStateFlow(0)
+    internal val contentVersion = paintedVersion.asStateFlow()
     private var client: Any? = null
     private var leaseUntil = 0L
     private var drawn: LensFrame? = null
@@ -57,6 +61,7 @@ class LiveLens @Inject constructor() {
         enabled = value
         if (!value) {
             client = null
+            paintedVersion.value = 0
             leaseUntil = 0L
             clear()
         }
@@ -69,6 +74,7 @@ class LiveLens @Inject constructor() {
     @Synchronized internal fun attach(owner: Any) {
         if (!enabled) return
         client = owner
+        paintedVersion.value = 0
         drawn = null
         leaseUntil = now() + LEASE_MS
     }
@@ -76,6 +82,7 @@ class LiveLens @Inject constructor() {
     @Synchronized internal fun detach(owner: Any, hidden: Boolean = false) {
         if (client !== owner) return
         client = null
+        paintedVersion.value = 0
         drawn = null
         if (hidden) leaseUntil = 0L
     }
@@ -94,6 +101,12 @@ class LiveLens @Inject constructor() {
         if (!enabled || client !== owner) return false
         leaseUntil = now() + LEASE_MS
         return true
+    }
+
+    @Synchronized internal fun confirmContent(owner: Any, revision: Long?, version: Int?) {
+        if (isOwner(owner) && revision != null && drawn?.revision == revision && version == AGENT_CONTENT_VERSION) {
+            paintedVersion.value = version
+        }
     }
 
     @Synchronized internal fun acknowledge(owner: Any, revision: Long): Boolean {

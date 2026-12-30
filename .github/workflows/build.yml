@@ -18,11 +18,14 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Verify AGENTS.md single source of truth symlink
+      - name: Check agent instructions and deployment script
         run: |
           test -f AGENTS.md
+          test ! -L AGENTS.md
           test -L CLAUDE.md
           test "$(readlink CLAUDE.md)" = "AGENTS.md"
+          test -x app/deploy.sh
+          bash -n app/deploy.sh
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -39,4 +42,4 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
       - name: Run unit tests and compile Debug & Release variants
-        run: ./gradlew :core:assistant:testDebugUnitTest :core:settings:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
+        run: ./gradlew testDebugUnitTest :app:assembleDebug :app:assembleRelease

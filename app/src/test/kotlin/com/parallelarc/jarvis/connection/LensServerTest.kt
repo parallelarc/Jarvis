@@ -92,7 +92,13 @@ class LensServerTest {
                 assertTrue("pong" in recovered)
                 assertTrue(recovered.any { text -> text.contains("synthetic") })
                 val revision = lens.frames.value.revision
+                send("ping:0:$revision:1")
+                assertEquals("pong", nextFrame())
+                assertEquals(0, lens.contentVersion.value)
                 send("draw:$revision")
+                send("ping:0:$revision:1")
+                assertEquals("pong", nextFrame())
+                assertEquals(1, lens.contentVersion.value)
                 repeat(2) {
                     send("ping:0:$revision")
                     assertEquals("pong", nextFrame())
@@ -127,6 +133,19 @@ class LensServerTest {
                 send("ping")
                 assertEquals("pong", nextFrame())
                 assertEquals(2, selected.get())
+                val photo = com.parallelarc.jarvis.jarvis.JarvisChatImage("unshared.jpg", ref = "图1234567890ab")
+                val pending = kotlinx.coroutines.CompletableDeferred<String>()
+                lens.preview = { _, _ -> pending.await() }
+                lens.present(LensFrame("read", "图注", turn = "private", visual =
+                    com.parallelarc.jarvis.jarvis.LensVisual(caption = "图注", image = photo)))
+                val placeholder = org.json.JSONObject(nextFrame())
+                assertTrue(placeholder.getJSONObject("visual").getBoolean("loading"))
+                assertFalse(placeholder.toString().contains("unshared"))
+                lens.present(LensFrame("read", "另一页"))
+                assertTrue(nextFrame().contains("另一页"))
+                pending.complete("stale")
+                send("ping")
+                assertEquals("pong", nextFrame())
                 // The inbound command limit must not truncate an outbound image.
                 val picture = "a".repeat(100_000)
                 val ack = lens.picture(picture)!!

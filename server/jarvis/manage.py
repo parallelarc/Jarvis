@@ -210,6 +210,14 @@ async def monitor(session, server, group=None) -> None:
     server.should_exit = True
 
 
+def local_mac_name(net: handoff.Network | None) -> str:
+    """Use the same display name on the phone and in jarvis status, without a DNS lookup."""
+    if net and (name := net.names.get(net.address)):
+        return name
+    name = os.uname().nodename.removesuffix(".local").strip()
+    return name[:63] if name.isprintable() and name.lower() != "localhost" else ""
+
+
 async def run_bridge(session) -> None:
     revision = maintenance.revision()
     import jarvisd
@@ -243,6 +251,7 @@ async def run_bridge(session) -> None:
                 if session.resume == "tailnet" and not group:
                     raise HostError("Tailscale 连接已断开，更新后未重新上线。")
                 took_over = await group.claim(takeover=not session.resume) if group else False
+                state.mac_name = lambda: local_mac_name(group.local if group else None)
                 if group:
                     state.phone_discovery = lambda ip: not group.closed and ip in group.local.phones
                 if not session.valid():
@@ -383,10 +392,10 @@ def show_phone_address(state: dict) -> None:
         if not ip.is_loopback and not ip.is_unspecified:
             print("\n  " + ui.paint("手机连接", "1") + f"  ·  {label}")
             print("  " + ui.paint(f"http://{ip}:{PORT}", "1;36"))
-            if key == "macTailscaleIp":
-                ui.note("手机连接同一账号的 Tailscale 后，Jarvis 会自动跟随。上方地址可供手动连接。")
+            if key == "macTailscaleIp" and PORT == 18768:
+                ui.note("手机登录同一 Tailscale 账号即可自动连接。")
             else:
-                ui.note("在手机「Jarvis 语音助手」中填写备用服务地址与令牌。")
+                ui.note("在手机「Mac 连接 → 高级网络设置」中填写直连地址和访问令牌。")
             return
     if not endpoints.get("ipv6Url"):
         ui.note("连接 Tailscale 或局域网后，用 jarvis addresses 查看地址。")
@@ -573,7 +582,7 @@ def status(*, require_local=False) -> None:
         except Problem as exc:
             problem = exc
 
-    local = net.names.get(net.address) if net else None
+    local = local_mac_name(net)
     if running:
         role = "在线" if state else "未就绪"
     else:

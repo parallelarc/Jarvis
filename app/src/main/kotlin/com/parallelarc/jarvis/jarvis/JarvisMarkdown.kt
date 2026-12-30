@@ -71,7 +71,7 @@ internal sealed interface MarkdownBlock {
     )
 }
 
-private val HEADING_RE = Regex("""^\s{0,3}(#{1,4})\s+(.+?)\s*#*\s*$""")
+private val HEADING_RE = Regex("""^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$""")
 private val FENCE_RE = Regex("""^\s{0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_+.-]*)\s*$""")
 private val DIVIDER_RE = Regex("""^\s{0,3}(?:-\s*-\s*-[-\s]*|\*\s*\*\s*\*[\*\s]*|_\s*_\s*_[_\s]*)$""")
 private val UL_RE = Regex("""^(\s*)[-*•+]\s+(.+)$""")
@@ -128,10 +128,10 @@ internal fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             continue
         }
 
-        // 3. Heading (# .. ####)
+        // 3. Heading (# .. ######)
         val headingMatch = HEADING_RE.matchEntire(line)
         if (headingMatch != null) {
-            val lvl = headingMatch.groupValues[1].length.coerceIn(1, 4)
+            val lvl = headingMatch.groupValues[1].length.coerceIn(1, 6)
             blocks.add(MarkdownBlock.Heading(lvl, headingMatch.groupValues[2]))
             i++
             continue
@@ -308,8 +308,8 @@ internal fun summarizeToolsLabel(tools: List<String>): String {
     val mapped = tools.map(::humanizeToolName).distinct()
     return when {
         mapped.isEmpty() -> ""
-        mapped.size == 1 -> "已调用 · ${mapped[0]}"
-        else -> "已调用 · ${mapped[0]} 等 ${mapped.size} 项操作"
+        mapped.size == 1 -> mapped[0]
+        else -> "${mapped[0]}  +${mapped.lastIndex}"
     }
 }
 
@@ -318,6 +318,7 @@ fun JarvisMarkdownText(
     markdown: String,
     streaming: Boolean,
     modifier: Modifier = Modifier,
+    highlights: List<String> = emptyList(),
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val colors = Jarvis.colors
@@ -346,7 +347,7 @@ fun JarvisMarkdownText(
                                 codeColor = colors.accent,
                                 accentColor = colors.accent,
                                 appendCursor = streaming && isLast,
-                            ),
+                            ).markTerms(highlights, colors.accent),
                             style = hStyle,
                             modifier = Modifier.padding(top = if (idx > 0) 4.dp else 0.dp),
                         )
@@ -360,7 +361,7 @@ fun JarvisMarkdownText(
                                 codeColor = Color(0xFF9EE8FF),
                                 accentColor = colors.accent,
                                 appendCursor = streaming && isLast,
-                            ),
+                            ).markTerms(highlights, colors.accent),
                             style = proseStyle,
                         )
                     }
@@ -386,7 +387,7 @@ fun JarvisMarkdownText(
                                     codeColor = Color(0xFF9EE8FF),
                                     accentColor = colors.accent,
                                     appendCursor = streaming && isLast,
-                                ),
+                                ).markTerms(highlights, colors.accent),
                                 style = proseStyle.copy(color = colors.textSecondary),
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             )
@@ -420,7 +421,7 @@ fun JarvisMarkdownText(
                                             codeColor = Color(0xFF9EE8FF),
                                             accentColor = colors.accent,
                                             appendCursor = showCursor,
-                                        ),
+                                        ).markTerms(highlights, colors.accent),
                                         style = proseStyle,
                                         modifier = Modifier.weight(1f),
                                     )
@@ -432,13 +433,14 @@ fun JarvisMarkdownText(
                     is MarkdownBlock.CodeBlock -> {
                         MarkdownCodeCard(
                             language = block.language,
+                            highlights = highlights,
                             code = block.code,
                             streamingCursor = streaming && isLast && !block.closed,
                         )
                     }
 
                     is MarkdownBlock.Table -> {
-                        MarkdownTableCard(block)
+                        MarkdownTableCard(block, highlights)
                     }
 
                     MarkdownBlock.Divider -> {
@@ -459,6 +461,7 @@ fun JarvisMarkdownText(
 @Composable
 private fun MarkdownCodeCard(
     language: String,
+    highlights: List<String>,
     code: String,
     streamingCursor: Boolean,
 ) {
@@ -527,7 +530,7 @@ private fun MarkdownCodeCard(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
             Text(
-                text = if (streamingCursor) "$code ▍" else code,
+                text = AnnotatedString(if (streamingCursor) "$code ▍" else code).markTerms(highlights, colors.accent),
                 style = Jarvis.type.body.copy(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 13.5.sp,
@@ -540,11 +543,20 @@ private fun MarkdownCodeCard(
 }
 
 @Composable
-private fun MarkdownTableCard(table: MarkdownBlock.Table) {
+private fun MarkdownTableCard(table: MarkdownBlock.Table, highlights: List<String>) {
     val colors = Jarvis.colors
     val shape = RoundedCornerShape(12.dp)
     val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0)
     if (colCount == 0) return
+    // Give a column the same width on every row, even when some cells wrap.
+    val widths = remember(table) {
+        List(colCount) { col ->
+            val chars = (sequenceOf(table.headers) + table.rows.asSequence()).maxOf { row ->
+                row.getOrNull(col).orEmpty().fold(0) { n, c -> n + if (c.code < 128) 8 else 15 }
+            }
+            (chars + 6).coerceIn(76, 220).dp
+        }
+    }
 
     Column(
         Modifier
@@ -568,9 +580,9 @@ private fun MarkdownTableCard(table: MarkdownBlock.Table) {
                         codeColor = Color(0xFF9EE8FF),
                         accentColor = colors.accent,
                         appendCursor = false,
-                    ),
+                    ).markTerms(highlights, colors.accent),
                     style = Jarvis.type.label.copy(fontWeight = FontWeight.SemiBold, color = colors.textPrimary),
-                    modifier = Modifier.widthIn(min = 76.dp, max = 220.dp),
+                    modifier = Modifier.width(widths[c]),
                 )
             }
         }
@@ -588,9 +600,9 @@ private fun MarkdownTableCard(table: MarkdownBlock.Table) {
                             codeColor = Color(0xFF9EE8FF),
                             accentColor = colors.accent,
                             appendCursor = false,
-                        ),
+                        ).markTerms(highlights, colors.accent),
                         style = Jarvis.type.label.copy(fontSize = 13.5.sp, lineHeight = 19.sp, color = colors.textPrimary),
-                        modifier = Modifier.widthIn(min = 76.dp, max = 220.dp),
+                        modifier = Modifier.width(widths[c]),
                     )
                 }
             }
@@ -629,9 +641,9 @@ internal fun buildInlineMarkdown(
             }
         }
 
-        // 2. Bold **...**
-        if (i + 1 < n && text[i] == '*' && text[i + 1] == '*') {
-            val end = text.indexOf("**", i + 2)
+        // Strong emphasis. Avoid interpreting the middle of an identifier as emphasis.
+        if (text.startsWith("**", i) || (text.startsWith("__", i) && text.getOrNull(i - 1)?.isLetterOrDigit() != true)) {
+            val end = text.indexOf(text.substring(i, i + 2), i + 2)
             if (end > i + 2) {
                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Color.White)) {
                     append(
@@ -661,9 +673,11 @@ internal fun buildInlineMarkdown(
             }
         }
 
-        // 4. Italic *...* (single asterisk not followed by space)
-        if (text[i] == '*' && (i + 1 < n && text[i + 1] != '*' && text[i + 1] != ' ')) {
-            val end = text.indexOf('*', i + 1)
+        // Italic
+        if ((text[i] == '*' || (text[i] == '_' && text.getOrNull(i - 1)?.isLetterOrDigit() != true)) &&
+            i + 1 < n && text[i + 1] != text[i] && text[i + 1] != ' '
+        ) {
+            val end = text.indexOf(text[i], i + 1)
             if (end > i + 1 && text[end - 1] != ' ') {
                 withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
                     append(text.substring(i + 1, end))

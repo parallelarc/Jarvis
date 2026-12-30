@@ -105,12 +105,12 @@ class PhoneNavigationTest {
         }
     }
 
-    @Test fun optimalJarvisDefaultsCannotBeTurnedOffWhileBackupAddressAndReasoningStayEditable() {
+    @Test fun optimalJarvisDefaultsCannotBeTurnedOffWhileNetworkAndReasoningStayEditable() {
         val mutated = JarvisConfig(
             enabled = false,
             serverUrl = "http://192.168.1.8:18768",
             autoDiscover = false,
-            token = "backup-token-1234",
+            token = "network-token-1234",
             reasoningEffort = "HIGH",
             hudEnabled = false,
             handsFreeWake = false,
@@ -126,7 +126,7 @@ class PhoneNavigationTest {
         assertFalse(mutated.fullDuplexBargeIn)
         assertTrue(mutated.continuousFollowUp)
         assertEquals("http://192.168.1.8:18768", mutated.serverUrl)
-        assertEquals("backup-token-1234", mutated.token)
+        assertEquals("network-token-1234", mutated.token)
         assertEquals("high", mutated.reasoningEffort)
     }
 

@@ -28,11 +28,13 @@
 
 **自动跟随。** 手机默认在首次启动和连接断开时[发现在线 Mac](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/TailnetDiscovery.kt)。仅在当前 VPN 有 Tailscale 地址特征时读取 Android 提供的 IPv4 单机路由，排除手机自身和内部 DNS。只请求这些设备默认端口的健康接口，不展开网段。每批最多 6 台，普通候选限时 2 秒。上次对话主机仍在当前 VPN 的单机路由中时，首次查找限时 5 秒。该主机超时或无路由且没找到其他在线主机时，下轮只为它延长到 20 秒（其中 TCP 建连最多 15 秒）。恢复期间将它放到最后一批，其他候选已就绪时最多再等它 5 秒核对冲突。延长等待不增加候选，也不改变身份校验。超过 32 个候选或同时发现多台可用 Jarvis 时暂停自动选择。多机在线时在目标机再次执行 `jarvis start`。已连通时不轮询其他设备。
 
-发现请求和自动连接均绑定该 VPN，不跟随重定向，不带手动令牌。请求头 `X-Jarvis-Discovery: 1` 让 Mac 在健康响应中额外返回 `phoneDiscovery`，按连接来源核对当前[本人 Android 节点](../../server/jarvis/handoff.py)，在 WebSocket 握手时再次核对。仅在服务在线且身份为 `jarvisd` 时尝试连接，收到 `bridge.welcome` 并核对 `state.endpoints.tailscaleUrl` 与目标一致后才发送设备状态。旧服务缺少 `phoneDiscovery` 时沿用其 Tailscale 对端认证。Android 路由本身无法证明设备所有者，自动发现面向可信私人网络。非私人 Tailscale 网络环境下应在备用连接中明确指定可信地址与令牌。
+发现请求和自动连接均绑定该 VPN，不跟随重定向，不带手动令牌。请求头 `X-Jarvis-Discovery: 1` 让 Mac 在健康响应中额外返回 `phoneDiscovery`，按连接来源核对当前[本人 Android 节点](../../server/jarvis/handoff.py)，在 WebSocket 握手时再次核对。仅在服务在线且身份为 `jarvisd` 时尝试连接，收到 `bridge.welcome` 并核对 `state.endpoints.tailscaleUrl` 与目标一致后才发送设备状态。旧服务缺少 `phoneDiscovery` 时沿用其 Tailscale 对端认证。Android 路由本身无法证明设备所有者，自动发现面向可信私人网络。请在可信私人网络中使用自动发现。
 
-**核对连接。** [Mac 连接页](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)的「当前 Mac 地址」来自收到 `bridge.welcome` 的 WebSocket 所用的服务地址，断线后清空。分别标明 IPv6 加密直连、Tailscale 自动连接和备用连接。「测试连接」用当前连接的网络和认证请求 `/api/v1/status`，显示一次请求的往返时间，不测带宽。切换主机后丢弃旧结果。网络读写失败会触发当前 WebSocket 的存活检查，单次 HTTP 超时不会主动断开会话。上次连接的 Mac 没有响应时，即使另一台 Mac 拒绝连接，也先检查两端网络和 Tailscale。网络恢复后自动重试，也可点「重新查找」。可从主界面 Jarvis 状态卡或「我的 → Mac 连接」进入该页。
+**核对连接。** [Mac 连接页](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)的「当前 Mac」突出显示已连接的主机名，下方保留 WebSocket 实际使用的地址，并标明 IPv6 加密直连、Tailscale 自动连接或手动连接。断线后清空名称和地址。旧桥接未提供有效名称时只显示地址。「测试连接」用当前连接的网络和认证请求 `/api/v1/status`，显示一次请求的往返时间，不测带宽。切换主机后丢弃旧结果。网络读写失败会触发当前 WebSocket 的存活检查，单次 HTTP 超时不会主动断开会话。上次连接的 Mac 没有响应时，即使另一台 Mac 拒绝连接，也先检查两端网络和 Tailscale。网络恢复后自动重试，也可点「重新查找」。可从主界面 Jarvis 状态卡或「我的 → Mac 连接」进入该页。
 
-**备用连接。** 自动跟随在手机端锁定开启。没有发现在线服务时，跳过本轮已核对的设备，避免用旧令牌重试已拒绝的地址。[手动选址](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/BridgeLink.kt)先试备用地址。HTTPS 只使用所填地址，HTTP 再依次考虑这台 Mac 上报的同网段 Wi-Fi 地址、Tailscale 地址和 USB 回环，去重后逐个尝试。追加局域网地址和回环要求已配置令牌。备用地址和凭据默认折叠在「备用连接」内。更改地址会清空令牌并关闭优先开关。默认模式编辑这两项不会打断已建立的自动连接。切换优先模式会立即重连。自动连接不覆盖备用配置，HTTP 请求仅走当前自动连接。已完成的待发录音按原 Mac 上报的 Tailscale 地址归属，缺少时沿用备用地址。切到其他 Mac 时留在手机，切回后再补交。
+**高级网络设置。** 手机始终开启自动跟随。[读取配置](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/NetworkSettings.kt)时移除无效地址以及自动发现已覆盖的 Tailscale IPv4 默认端口 HTTP 地址，同时清理关联令牌和线路缓存。保留 HTTPS、局域网、USB 与自定义端口配置。升级不会改写历史和待发录音的主机归属。
+
+没有发现在线服务时，跳过本轮已核对的设备，避免用旧令牌重试已拒绝的地址。[手动选址](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/BridgeLink.kt)先试已配置的直连地址。HTTPS 只使用所填地址，HTTP 再依次考虑这台 Mac 上报的同网段 Wi-Fi 地址、Tailscale 地址和 USB 回环，去重后逐个尝试。追加局域网地址和回环要求已配置令牌。更改地址会清空令牌并关闭优先开关。默认模式编辑这两项不会打断已建立的自动连接。切换优先模式会立即重连。自动连接不覆盖备用配置，HTTP 请求仅走当前自动连接。已完成的待发录音按原 Mac 上报的 Tailscale 地址归属，缺少时使用当前自动连接地址或已配置的直连地址。切到其他 Mac 时留在手机，切回后再补交。
 
 `device.state` 分别声明输入与合成能力。两项同时上报时，手机与 Mac 之间不得传实时音频帧。第 3 节按方向说明兼容行为。
 
@@ -49,7 +51,7 @@
 | `POST /api/v1/chat/audio` | 补交一段眼镜语音，字段与 `mic.audio` 相同（不含 `type`）。重复文件返回 `duplicate: true`。无效标识、不支持的音频、超限或同标识内容冲突时返回错误。 |
 | `GET /api/v1/recordings/{name}` | 按历史记录中的 `audioName` 回听原始录音。不可用时返回 404。 |
 | `POST /api/v1/hud/page` | 镜片多页 HUD 翻页控制（`{"action": "next"\|"prev"\|"first"\|"last"\|"goto"\|"close", "page": 0}`）。手机负责分页时，Mac 发送游标，由手机显示本地页。见[手动阅读](05-display-hud-and-virtual-band.md#手动阅读) |
-| `GET /api/v1/history` | 读取主对话历史、关联图片和已交付的视频元数据。可回听的轮次带 `audioName`，能还原原标识时带 `bridgeTurnId`。成功转写后更新问题文字。 |
+| `GET /api/v1/history` | 默认读取最近 80 个主对话轮次，手机按需扩大到 200 个。同轮多次发言可拆成多条记录。可选 `startedAtMs` 为 Unix 毫秒时间，按分段读取，只有第一段可回退到主轮次开始时间。没有可靠时间时省略。保留关联图片和已交付的视频元数据。可回听的轮次带 `audioName`，能还原原标识时带 `bridgeTurnId`。成功转写后更新问题文字。 |
 | `GET \| POST /api/v1/media` | 仅供进行中的[媒体请求](#34-重传与留存)传送文件和提交校验信息。 |
 | `GET /api/v1/photos/{name}` | 读取按需传回的历史图片或已有的兼容缓存。 |
 | `GET \| POST /api/v1/reasoning` | 查询或设置主对话的 Codex 思考强度（`low\|medium\|high\|xhigh`，默认 `medium`），修改后立即生效并同步 `state.sync`。无效值返回 400。 |
@@ -64,12 +66,12 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ### 连接就绪与熄屏
 
-[手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)收到 `bridge.welcome` 才发布在线状态、上报设备和补交队列。自动发现的 WebSocket 建连含等待欢迎消息最多 20 秒，IPv6 直连、手动和备用连接最多 9 秒。[Mac 端](../../server/jarvis/jarvisd.py)按连接串行写入。新连接通过身份校验后独立发送欢迎消息，旧连接在后台限时关闭，旧写入不能占用新连接的发送锁。补交仍按[原轮次](#34-重传与留存)处理。
+[手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)收到 `bridge.welcome` 才发布在线状态、上报设备和补交队列。自动发现的 WebSocket 建连含等待欢迎消息最多 20 秒，IPv6 直连与手动连接最多 9 秒。[Mac 端](../../server/jarvis/jarvisd.py)按连接串行写入。新连接通过身份校验后独立发送欢迎消息，旧连接在后台限时关闭，旧写入不能占用新连接的发送锁。补交仍按[原轮次](#34-重传与留存)处理。
 
 **恢复连接。** 自动跟随开启时，默认网络或设备路由变化、眼镜唤醒、手动重试都会打断未完成的查找、握手和退避，重新核对当前网络。已连通时只向现有连接发送应用层 `ping`，服务返回 `pong`。收到有效下行就清除未应答计数。底层报告连接关闭或失败后直接重连。Jarvis App 不开关系统 VPN。
 
-- 自动发现和优先 IPv6 直连的连接连续 5 秒没有下行消息后发心跳，前两次各等 3 秒，第三次等 8 秒，期间收到下行就保留原连接。手动和备用连接仅在交互期间定期检查，每隔约 12 秒检查最近 10 秒的下行，各等 8 秒。发送队列有积压时，两种连接都保留最多四次、每次 8 秒的等待。计时使用手机运行时间，排除深睡。
-- 未找到候选时，查找耗时计入 1 至 6 秒的退避。上次主机超时或无路由时，下一轮前只暂停 0.5 至 2 秒，尝试过备用连接后也最多暂停 2 秒。其余情况至少暂停 1 秒。测量恢复速度要从手机到主机的路径恢复算到收到欢迎消息，单独记录此前网络不可用的时长。
+- 自动发现和优先 IPv6 直连的连接连续 5 秒没有下行消息后发心跳，前两次各等 3 秒，第三次等 8 秒，期间收到下行就保留原连接。手动连接仅在交互期间定期检查，每隔约 12 秒检查最近 10 秒的下行，各等 8 秒。发送队列有积压时，两种连接都保留最多四次、每次 8 秒的等待。计时使用手机运行时间，排除深睡。
+- 未找到候选时，查找耗时计入 1 至 6 秒的退避。上次主机超时或无路由时，下一轮前只暂停 0.5 至 2 秒。其余情况至少暂停 1 秒。测量恢复速度要从手机到主机的路径恢复算到收到欢迎消息，单独记录此前网络不可用的时长。
 
 [前台服务](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/GlassesService.kt)仅在眼镜可用且有交互时申请[限时 CPU 唤醒锁](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/InteractionPower.kt)，不点亮屏幕。启动、收音、思考、播报每阶段上限依次为 15、150、30、150 秒。轮次或阶段变化时重新计算，倒计时刷新不续期。全屏网页仅对已启用的本机页面端口按实际入站流量续期，静默 30 秒到期。语音和网页分别结束，最后一项结束、摘下眼镜、眼镜断连或服务停止时释放。仅保持桥接或配对不占锁。
 
@@ -104,15 +106,46 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 | Mac → Android | 用途 |
 | --- | --- |
-| `bridge.welcome`、`state.sync` | 状态同步。 |
+| `bridge.welcome`、`state.sync` | 状态同步。只有鉴权通过的 `bridge.welcome` 携带可选的顶层 `macName`，与 `jarvis status` 的本机名同源。优先取 Tailscale 短名，缺失时取系统主机名。名称仅供显示，不参与选址、鉴权或语音补交。 |
 | `mic.accepted`、`mic.rejected` | 按 `turnId` 确认文件接收或报告拒绝。拒绝带 `error`，存储失败保留待发文件。 |
 | `history.updated` | 提示刷新历史，可能来自转写完成或停止播放后的回答留档。 |
 | `mic.start`、`mic.stop`、`mic.cancel`、`earcon.play` | 收音与提示音控制。`mic.start` 可携带 `handsFree`、`autoEndpoint`、`noSpeechTimeoutSec` 和 `promptHud`。 |
 | `tts.start`、`tts.clause`、`tts.end`、`tts.interrupt` | 播报控制。手机合成使用文本分句。旧桥打断时可用 `promoteBargeTurnId` 沿用插话录音。 |
 | `hud.show`、`hud.close` | 控制提词器。分页文稿另带 `pageIndex`、`pageCount`、`turnId`，翻页指令另带 `pageAction`。 |
-| `chat.turn_started`、`chat.activity`、`chat.delta`、`turn.summary` | 同步对话过程。`pushHud` 控制镜片输出，`listenAfter` 表示 Codex 请求续听。仅等待具体问题的原声时带 `replyTurnId`。 |
+| `chat.turn_started`、`chat.activity`、`chat.delta`、`chat.attachments`、`turn.summary` | 同步对话过程。`pushHud` 控制镜片输出，`listenAfter` 表示 Codex 请求续听。仅等待具体问题的原声时带 `replyTurnId`。 |
 | `conversation.end` | 按 `turnId` 结束眼镜交谈，手机用 `rpc.result` 回传 `requestId` 和 `turnId`。 |
 | `camera.*`、`glasses.control`、`band.control`、`phone.control` | 带 `requestId` 的设备请求。 |
+
+### Agent 内容展示协议 v1
+
+[桥接服务](../../server/jarvis/jarvisd.py)只在手机上报 `device.state.contentVersion=1` 后，向本轮语音输入附加格式说明。回答仍是一份可直接阅读的 Markdown。正文、语音偏移、历史和镜片页共用这份原文。由 [Android 解析器](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/AgentContent.kt)判断哪些段落可以升级显示，不从普通段落猜测数值或补全数据。
+
+下面是示例数据。回答中直接写段落，段间留空行，不包裹代码围栏。
+
+```md
+## 出行建议
+- **午后**适合沿湖散步，傍晚带件薄外套。
+
+### 天气 · 杭州
+- 当前：21°C
+- 降水概率：20%
+
+### 趋势 · 今日气温
+- 08:00：16°C
+- 12:00：23°C
+- 18:00：17°C
+```
+
+| 段落 | 规则 | 手机与全屏镜片 |
+| --- | --- | --- |
+| 正文 | 标题、强调、引用、行内代码、列表和链接文字 | 手机保留表格和代码块。镜片突出重点，代码块提示去电脑查看。 |
+| 图文 | 独立一行写 Markdown 图片，方括号是简短图注，圆括号是本轮成功回执中的 `imageRef` 原值。 | 手机在正文中插图，点按预览。镜片按比例显示图片和图注。加载失败保留说明，不使用另一张图替代。 |
+| 天气、日程、价格、指标 | 标题写成 `### 类型 · 标题`，下方用连续的 `- 标签：值` 列出 1 至 24 行纯文本。优先选三项。 | 手机展示全部字段。镜片每页至多三项，长字段换成可翻页正文。 |
+| 趋势、对比 | 同样的标题与字段，按给定顺序排列 2 至 24 个同单位十进制数。允许负数，单位放在数字后。 | 折线按顺序等距排列。柱形以零为基线，跨页共用量程。手机支持点选、水平拖动、逐项切换和展开明细。镜片趋势页标出区间、末值和极值。 |
+
+格式异常、混合单位、超出范围时保留原文。代码围栏内的示例不触发卡片或取图。加载图片只认本轮唯一匹配的附件，正文里的路径、网址、文件名不触发下载、拍摄或投图。已成功投送的语音轮结果图按 PNG 或 JPEG 保存到本机照片缓存。工具回执带 `voiceTurn` 和随机引用，`chat.attachments`、`turn.summary` 和历史通过 `images[].ref` 保持关联。迟到回执不能替换新轮图片。复制回答、搜索摘要和语音保留图注，隐藏引用。
+
+直接调用 `glasses_hud_show` 时，兼容手机额外收到 `hud.show.document`、`contentVersion` 和 `requestedPage`，以手机回报的 `hud.local_page` 更新初算页码。直接文稿不关联语音附件。旧手机继续接收原有文字页。全屏渲染及回退见[镜片排版](05-display-hud-and-virtual-band.md#12-分页与跟读)。
 
 ### 3.3 手机负责收音和合成的轮次
 

@@ -17,6 +17,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.core.media.localNetworkAllowed
+import com.parallelarc.jarvis.jarvis.AdvancedNetworkSection
 import com.parallelarc.jarvis.jarvis.JarvisBridge
 import com.parallelarc.jarvis.jarvis.JarvisSettingsSection
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -25,9 +26,8 @@ import javax.inject.Inject
 @HiltViewModel
 class AssistantViewModel @Inject constructor(val jarvis: JarvisBridge) : ViewModel()
 
-/** Mac connection status and optional fallback address; all voice & display behaviors stay at their optimal defaults. */
 @Composable
-fun AssistantSettingsScreen(model: AssistantViewModel = hiltViewModel()) {
+fun AssistantSettingsScreen(onNetwork: () -> Unit, model: AssistantViewModel = hiltViewModel()) {
     val context = LocalContext.current
     val offerSettings = rememberPermissionSettings()
     var hearing by rememberOnResume { Need.MIC.granted(context) }
@@ -57,6 +57,13 @@ fun AssistantSettingsScreen(model: AssistantViewModel = hiltViewModel()) {
                 )
             }
         }
-        item(key = "jarvis_bridge") { JarvisSettingsSection(model.jarvis) }
+        item(key = "jarvis_bridge") { JarvisSettingsSection(model.jarvis, onNetwork) }
+    }
+}
+
+@Composable
+fun AdvancedNetworkScreen(model: AssistantViewModel = hiltViewModel()) {
+    SettingsPage(stringResource(R.string.advanced_network_title)) {
+        item(key = "network") { AdvancedNetworkSection(model.jarvis) }
     }
 }

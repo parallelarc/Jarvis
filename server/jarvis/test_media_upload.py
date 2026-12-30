@@ -180,6 +180,23 @@ class MediaTests(unittest.TestCase):
         self.assertTrue(self.response.result(timeout=2).json()["drawn"])
         self.assertEqual(self.client.get(MEDIA, headers=headers).status_code, 404)
 
+    def test_only_transferred_result_is_attached_to_the_current_voice_turn(self):
+        self.state.device["contentVersion"] = 1
+        self.state.turn_source, self.state.phase, self.state.turn_id = "voice", "thinking", "first"
+        self.state.begin_content("first")
+        raw = b"\x89PNG\r\n\x1a\n" + bytes(20)
+        for sent in (False, True):
+            cmd = self.start("show_image", "glasses.control", endpoint="control",
+                             imageBase64=base64.b64encode(raw).decode())
+            self.ws.send_json(dict(type="rpc.result", requestId=cmd["requestId"], ok=True, imageTransferred=sent))
+            result = self.response.result(timeout=2).json()
+            self.assertEqual("imageRef" in result, sent)
+        active = self.client.get("/api/v1/history", headers=AUTH).json()["activeTurn"]
+        image, = active["images"]
+        self.assertEqual(image["ref"], result["imageRef"])
+        self.assertEqual(self.client.get("/api/v1/photos/" + image["filename"], headers=AUTH).content, raw)
+        self.assertNotIn(str(self.root), json.dumps(active))
+
     def test_original_is_opt_in_for_both_photo_tools(self):
         with patch.object(camera, "post_json", AsyncMock(return_value={"ok": False})) as rpc:
             for tool in (camera.glasses_take_photo, camera.glasses_get_photo):

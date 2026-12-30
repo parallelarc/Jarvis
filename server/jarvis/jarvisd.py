@@ -79,6 +79,18 @@ def resolve_audio_cache_dir(app_support: Path = APP_SUPPORT) -> Path:
 
 AUDIO_CACHE_DIR = resolve_audio_cache_dir()
 PHOTO_CACHE_DIR = AUDIO_CACHE_DIR.parent / "photos"
+
+# Only advertise the dialect when the actual phone can render it. A reply stays readable verbatim.
+CONTENT_HINT = (
+    "Jarvis 内容 v1。先用一句话回答，必要时用 Markdown 标题、加粗与列表。"
+    "天气、日程、价格、指标适合卡片；有真实同单位数据才画趋势或对比。"
+    "卡片或图表独立一段，首行写 ### 类型 · 标题，类型只取天气、日程、价格、指标、趋势、对比之一。"
+    "接着每行写 - 标签：值，标签和值用纯文字，卡片优先三项。趋势按时间、对比按类别，2 到 24 行，"
+    "值用十进制数字加相同单位。段后空一行。不要放进代码块。"
+    "结合照片讲解时，只用本轮成功回执里的 imageRef，单独一行写 ![简短图注](imageRef)，括号中替换为原值。"
+    "不用本地路径或外链，不为排版发起拍摄或投图。"
+)
+
 MAX_VOICE_UPLOAD_BYTES = 6 * 1024 * 1024
 # A phone-owned turn is capped at 120 s on the phone; past this the phone is considered gone and the hub resets.
 DIRECT_TURN_WATCHDOG_SEC = 135.0
@@ -489,6 +501,20 @@ def next_phone_clause_end(buf: str, *, first: bool, eof: bool) -> int:
     n = len(buf)
     if n == 0:
         return 0
+    # Keep a streaming caption and its opaque image reference in one clause, even across the usual hard cap.
+    # Bound incomplete syntax so a stray "![" cannot stall the rest of a reply.
+    figure = re.search(r"(?m)^[ \t]*!\[", buf[:120])
+    if figure:
+        start = figure.start()
+        if start and buf[:start].strip() and start <= (34 if first else 88):
+            return start
+        if not buf[:start].strip():
+            block = buf[figure.end():]
+            end = block.find(")", block.find("](")) if "](" in block else -1
+            if end < 0 and not eof and "\n" not in block and len(block) <= 116:
+                return 0
+            if 0 <= end <= 116 and re.fullmatch(r"[^\]\n]{1,100}\]\(图[0-9a-f]{12}", block[:end]):
+                return figure.end() + end + 1
     mask = _markdown_span_mask(buf)
     target = 26 if first else 82
     hard = 34 if first else 88
@@ -642,6 +668,7 @@ class JarvisHubState:
     ) -> None:
         self.token = token
         self.phone_discovery: Callable[[str], bool] = lambda ip: False
+        self.mac_name: Callable[[], str] = lambda: ""
         self.trusted_tailnet_ips: set[str] | None = set(trusted_tailnet_ips) if trusted_tailnet_ips is not None else None
         self.speech = speech or SpeechEngine(load_models=True)
         self.codex = codex or CodexHub()
@@ -719,6 +746,8 @@ class JarvisHubState:
         self._background: set[asyncio.Task] = set()
         self._listen_after: str = ""
         self.question: PendingRecording | None = None
+        self.content_turn = ""
+        self.content_images: list[dict[str, Any]] = []
         self.last_playback: dict | None = None
         self.endpoints: dict[str, Any] = {}
         self.ipv6_url: str | None = None
@@ -930,7 +959,8 @@ class JarvisHubState:
         self.hud_page_offsets = offsets
         self.hud_size_sp = max(24, min(int(size_sp), 56))
         self.hud_page_index = max(0, min(int(page_index), len(pages) - 1))
-        self.hud_turn_id = str(turn_id or "")
+        rich_document = render and not turn_id and self.device.get("contentVersion") == 1
+        self.hud_turn_id = turn_id or ("doc_" + secrets.token_hex(8) if rich_document else "")
         self.hud_active = True
         self.hud_showing_deck = True
         if not render:
@@ -951,6 +981,7 @@ class JarvisHubState:
             pageCount=len(self.hud_pages),
             turnId=self.hud_turn_id,
             pageAction="show", manual=False,
+            **({"document": text, "contentVersion": 1, "requestedPage": page_index} if rich_document else {}),
         )
         return {
             "ok": ok,
@@ -1888,6 +1919,27 @@ class JarvisHubState:
             res["savedPaths"] = saved_paths
         return res
 
+    def begin_content(self, turn_id: str) -> None:
+        self.content_turn = turn_id
+        self.content_images = []
+
+    def reply_images(self, turn_id: str) -> list[dict[str, Any]]:
+        return list(self.content_images) if turn_id == self.content_turn else []
+
+    async def attach_result(self, owner: str, result: dict[str, Any]) -> None:
+        """Only trusted receipts can declare attachments. Text from the model never selects a path."""
+        if not owner or not result.get("ok") or self.device.get("contentVersion") != 1:
+            return
+        path = Path(result.get("savedPath") or "")
+        if path.parent != PHOTO_CACHE_DIR or not path.is_file() or path.is_symlink():
+            return
+        result["imageRef"] = "图" + secrets.token_hex(6)
+        result["voiceTurn"] = owner
+        if self.turn_id != owner or self.content_turn != owner or self.tts_cancel.is_set():
+            return
+        self.content_images.append({"filename": path.name, "ref": result["imageRef"], "exists": True})
+        await self.send_json("chat.attachments", turnId=owner, images=self.reply_images(owner))
+
     async def _submit_without_output(self, prompt: str, audio_path: str | None) -> None:
         """Finish an accepted input without taking over the current presentation."""
         try:
@@ -1985,12 +2037,12 @@ class JarvisHubState:
                 charEnd=char_end,
             )
 
-        attached_images: list[dict[str, Any]] = []
+        self.begin_content(turn_id)
         await self.send_json(
             "chat.turn_started",
             turnId=turn_id,
             transcript=transcript,
-            images=attached_images,
+            images=self.reply_images(turn_id),
             speak=speak_tts,
             # Tells the phone whether this answer is destined for the lens deck it may render itself.
             pushHud=push_to_hud,
@@ -2320,7 +2372,7 @@ class JarvisHubState:
                         await self.present_hud_document(prompt, turn_id=turn_id, render=False)
                     if not await self.send_json(
                         "turn.summary", turnId=turn_id, transcript=transcript, answer=prompt,
-                        listenAfter=True, replyTurnId=pending.reply, images=[],
+                        listenAfter=True, replyTurnId=pending.reply, images=self.reply_images(turn_id),
                         **({"questionTitle": request.title, "options": request.options} if request.options else {}),
                     ):
                         return None
@@ -2337,6 +2389,7 @@ class JarvisHubState:
                             or not self.glasses_available() or not self.device.get("continuousFollowUp")):
                         return None
                     turn_id = pending.reply
+                    self.begin_content(turn_id)
                     last_delta_push = 0.0
                     if isinstance(response, LensChoice):
                         local_audio_path, transcript = None, response.text
@@ -2374,6 +2427,8 @@ class JarvisHubState:
                 codex_kwargs["on_accepted"] = lambda: self.voice_timing.mark(turn_id, "codexAcceptedMs")
             if local_audio_path and self.phone_owns_voice_input():
                 hints = []
+                if self.device.get("contentVersion") == 1:
+                    hints.append(CONTENT_HINT)
                 if self.device.get("conversationEnd") is True:
                     hints.append("结合上下文判断佩戴者是否在结束交谈，若是请直接调用 glasses_end_conversation，安静结束。")
                 if phone_stream and self.device.get("voiceQuestions") is True and self.device.get("continuousFollowUp"):
@@ -2447,7 +2502,7 @@ class JarvisHubState:
                 hud=hud_card,
                 hudPageCount=len(self.hud_pages),
                 listenAfter=self._listen_after == turn_id,
-                images=attached_images,
+                images=self.reply_images(turn_id),
             )
             await self.send_json("state.sync", state=self.snapshot())
             if phone_stream is not None:
@@ -2529,7 +2584,7 @@ class JarvisHubState:
                 transcript=transcript,
                 answer=f"执行出错：{message}",
                 hud=hud,
-                images=attached_images,
+                images=self.reply_images(turn_id),
             )
             if speaker_task is not None:
                 with contextlib.suppress(Exception):
@@ -2914,6 +2969,7 @@ def create_app(state: JarvisHubState) -> Starlette:
                     "transcript": state.speech_turn.preview_text if state.speech_turn else state.last_transcript,
                     "streamingAnswer": state.streaming_answer,
                     "activity": state.active_activity,
+                    "images": state.reply_images(state.turn_id),
                 }
                 if state.phase != "idle"
                 else None
@@ -3145,6 +3201,7 @@ def create_app(state: JarvisHubState) -> Starlette:
                     res["originalPath"] = original["originalPath"]
                 else:
                     res["originalError"] = original.get("error")
+            await state.attach_result(owner, res)
             return await asyncio.to_thread(JSONResponse, res)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
@@ -3157,7 +3214,21 @@ def create_app(state: JarvisHubState) -> Starlette:
         default_timeout = 180.0 if action in ("config_read", "config_set") else 15.0
         timeout = float(body.pop("_timeout", default_timeout))
         try:
+            owner = state.turn_id if state.turn_source == "voice" and state.phase in ("thinking", "speaking") else ""
             res = await state.call_bridge_rpc("glasses.control", timeout=timeout, **body)
+            if (owner and action == "show_image" and state.device.get("contentVersion") == 1
+                    and res.get("ok") and res.get("imageTransferred") and body.get("imageBase64")):
+                # Retain only an explicitly delivered result of this voice turn. Never read a path from the reply.
+                res["voiceTurn"] = owner
+                with contextlib.suppress(OSError, ValueError):
+                    raw = await asyncio.to_thread(base64.b64decode, body["imageBase64"], validate=True)
+                    if 0 < len(raw) <= 8 * 1024 * 1024 and raw.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")):
+                        suffix = ".png" if raw[0] == 137 else ".jpg"
+                        PHOTO_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+                        dest = PHOTO_CACHE_DIR / ("answer_" + secrets.token_hex(12) + suffix)
+                        await asyncio.to_thread(dest.write_bytes, raw)
+                        res["savedPath"] = str(dest)
+                        await state.attach_result(owner, res)
             return JSONResponse(res)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
@@ -3234,7 +3305,7 @@ def create_app(state: JarvisHubState) -> Starlette:
         old_ws = state.bridge_ws
         state.last_playback = None
         state.cancel_question()
-        state.device.update(voiceQuestions=False, assetTransfer=False, mediaHttp=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
+        state.device.update(contentVersion=None, lensContentVersion=0, voiceQuestions=False, assetTransfer=False, mediaHttp=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
         if old_ws is not None:
             for req_id, pending in state.pending_rpc.items():
                 if req_id not in state.media_uploads and not pending.done():
@@ -3257,7 +3328,8 @@ def create_app(state: JarvisHubState) -> Starlette:
 
         portal = PortalProbe(probe_reply)
         try:
-            if not await state.send_json("bridge.welcome", state=state.snapshot(), lensPortal=True):
+            # Only the accepted phone socket needs the name. Keep anonymous health checks anonymous.
+            if not await state.send_json("bridge.welcome", state=state.snapshot(), lensPortal=True, macName=state.mac_name()):
                 return
             while True:
                 message = await ws.receive()
@@ -3303,6 +3375,8 @@ def create_app(state: JarvisHubState) -> Starlette:
                         "ttsEngine",
                         "ttsBackend",
                         "voiceQuestions",
+                        "contentVersion",
+                        "lensContentVersion",
                         "conversationEnd",
                         "assetTransfer",
                         "mediaHttp",
@@ -3599,7 +3673,7 @@ def create_app(state: JarvisHubState) -> Starlette:
             if state.bridge_ws is ws:
                 state.cancel_question()
                 state.bridge_ws = None
-                state.device.update(voiceQuestions=False, assetTransfer=False, mediaHttp=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
+                state.device.update(contentVersion=None, lensContentVersion=0, voiceQuestions=False, assetTransfer=False, mediaHttp=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
                 state.device["phoneConnected"] = False
                 state.device["glassesConnected"] = False
                 # The next bridge may be an older build that still streams PCM and plays server-synthesized audio.

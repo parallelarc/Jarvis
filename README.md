@@ -30,9 +30,21 @@ Jarvis 提问时可以直接回答。带选项的问题读完会在[全屏应用
 ## 安装与首次使用
 
 1. 在 Mac 上登录 Codex，用[一行命令](server/jarvis/README.md#新电脑一行安装)安装并启动 Jarvis Connector。已有代码可直接运行 `./install.sh --start`。在要使用的 Mac 上运行 `jarvis start` 即可[自动接管](server/jarvis/README.md#主机登记与手动上线)，首次也无需选择角色。同一 Tailscale 账号下其他可达的本人 Mac 会停止各自的 Jarvis Connector，启动端显示结果和手机连接地址。用 [`jarvis update` 升级](server/jarvis/README.md#更新与卸载)，在线时自动等空闲后重启，离线时保持离线。`jarvis uninstall` 卸载时可选择保留数据。[换机](server/jarvis/README.md#迁移到另一台-mac)时每台 Mac 使用自己的 Codex 主对话。
-2. 按[开发指南](CONTRIBUTING.md)构建 Jarvis App 并安装到 Android 手机上。已有设备配对时，使用原应用身份与签名覆盖安装。首次配对需要 Meta 机主授权和应用配置。已有眼镜可用[加密配对备份](docs/sdk/06-settings-and-mobileconfig.md#眼镜配对与恢复)恢复。
-3. 默认让手机和 Mac 登录同一私人 Tailscale 账号。也可配置 [IPv6 加密直连](server/jarvis/README.md#ipv6-加密直连)。打开 Jarvis App，默认会[自动发现并跟随在线 Mac](docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)，无需填写 IP。点主界面的 Jarvis 状态卡，或进入「我的 → Mac 连接」，在「当前 Mac 地址」核对实际连接并测试延迟。「备用连接」保留手动配置，换机时无需修改。
+2. 按[手机构建说明](#android-构建与部署)构建 Jarvis App 并安装到 Android 手机上。已有设备配对时，使用原应用身份与签名覆盖安装。首次配对需要 Meta 机主授权和应用配置。已有眼镜可用[加密配对备份](docs/sdk/06-settings-and-mobileconfig.md#眼镜配对与恢复)恢复。
+3. 默认让手机和 Mac 登录同一私人 Tailscale 账号。也可配置 [IPv6 加密直连](server/jarvis/README.md#ipv6-加密直连)。打开 Jarvis App，默认会[自动发现并跟随在线 Mac](docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)，无需填写 IP。点主界面的 Jarvis 状态卡，或进入「我的 → Mac 连接」，在「当前 Mac」核对主机名和地址并测试延迟。Tailscale 换机时会自动跟随。需要 IPv6 直连时，进入「高级网络设置」填写地址和令牌。
 4. 戴上眼镜问一个只读问题，核对眼镜播报、镜片内容和手机历史是否对应同一轮。换网后继续询问，检查是否仍在同一主对话中。
+
+## Android 构建与部署
+
+在仓库根目录使用 JDK 21、Android SDK 37 和仓库的 Gradle Wrapper。设置 `JAVA_HOME`、`ANDROID_HOME`，运行与 [CI](.github/workflows/build.yml) 相同的检查。手机使用离线 Mei 音色时，先按[语音构建说明](docs/sdk/03-voice-wake-and-audio.md#手机离线音色构建)准备模型。
+
+```sh
+./gradlew testDebugUnitTest :app:assembleDebug :app:assembleRelease
+```
+
+已有配对的手机连接 USB 并授权调试。确认目标唯一、没有正在进行的问答、录像或导入。按[交付约定](AGENTS.md#协作与交付)执行 [`app/deploy.sh`](app/deploy.sh)。脚本从本机 `~/.android/jarvis-lab/` 的 `lab.p12` 和 `lab.pass` 加载签名，使用 SDK Build Tools 37.0.0 核对应用身份和证书，执行 `adb install -r` 并比对安装后的 APK。失败时先检查目标、签名和版本，保留现有安装。
+
+安装后核对版本、原配对、设置和手机自动重连。镜片页面改动另做[显示验证](app/src/webProbe/README.md#本机验证)。首次安装需要自行准备签名，未签名的 Release 包无法安装。
 
 ## 开发导航
 

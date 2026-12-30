@@ -42,6 +42,31 @@ h2,p {margin:0}
 #picker > * {flex:none}
 #lens .photo {display:block;width:100%;height:100%;object-fit:contain;background:#000}
 #signal {position:absolute;inset:var(--gutter) 0 auto;z-index:3;text-align:center;color:#ffc179;background:#020509;font-size:26px;line-height:38px}
+#body .ink-heading {color:#e9fcff;font-weight:700;letter-spacing:1px}
+#body .ink-marker,#body .ink-strong {color:var(--cyan);font-weight:700}
+#body .ink-code {color:#8ee6ff;font-family:var(--mono)}
+#body .ink-quote {color:#b6cae0}
+#body .ink-strike {text-decoration:line-through}
+#body .ink-italic {font-style:italic}
+#body .ink-link {color:#b1e8fd;text-decoration:underline}
+#visual {position:absolute;inset:94px var(--gutter) 108px;display:flex;flex-direction:column;justify-content:center;gap:14px;line-height:1.25;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#visual>* {flex:none;min-width:0}
+#visual header,#visual div,#visual footer {display:flex;gap:18px;align-items:center}
+#visual header {padding-bottom:10px}
+#visual small {color:var(--cyan);font-size:.85em;white-space:nowrap}
+#visual strong {font-weight:580}
+#visual div {border-top:2px solid #26394b;padding-top:14px;justify-content:space-between}
+#visual span {color:#bfd0df}
+#visual b {color:#fff;text-align:right;font-weight:550}
+#visual div:first-of-type b {font-size:1.3em;color:var(--cyan)}
+#visual aside {position:relative;height:9px;background:#1c3042}
+#visual aside i {position:absolute;top:0;bottom:0;background:var(--cyan)}
+#visual aside em {position:absolute;top:-4px;bottom:-4px;width:3px;background:#fff}
+#visual svg {width:100%;height:148px}
+#visual footer {justify-content:space-between;font-size:.78em}
+#visual img {flex:1 1 0;min-height:0;width:100%;max-height:312px;object-fit:contain}
+#visual p {text-align:center;font-size:.93em;white-space:pre-line}
+#visual>small {text-align:center}
 [hidden] {display:none!important}
 #lens.guide::after {content:"";position:absolute;inset:0;z-index:100;box-shadow:inset 0 0 0 3px #40ebff;outline:2px dashed #ffce62;outline-offset:-18px;pointer-events:none}
 </style>
@@ -61,6 +86,7 @@ h2,p {margin:0}
       <div class="invite"><h2 id="phase">正在连接</h2><p id="caption"></p></div>
     </section>
     <section id="answer" class="copy" hidden><p class="lines" id="body"></p></section>
+    <section id="visual" hidden></section>
     <section id="picker" hidden><h2 id="question"></h2><div id="options" class="choices" role="listbox" aria-labelledby="question"></div></section>
     <div id="foot" class="lens-foot" hidden>
       <div class="status-line" id="status">

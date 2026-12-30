@@ -71,7 +71,115 @@
     box.style.fontSize = '30px';
     label('action','正在听 · 可滑动查看其他选项');
   }
+  // The phone provides text ranges and normalized values. Never interpret model output as HTML or a URL.
+  function styledText(text, visual) {
+    const body = node('body');
+    body.textContent = '';
+    let cursor = 0;
+    for (const [start,end,style] of visual?.type === 'text' ? visual.spans : []) {
+      if (start < cursor || end > text.length || start >= end) continue;
+      body.append(text.slice(cursor,start));
+      const span = document.createElement('span');
+      span.className = 'ink-' + style;
+      const value = text.slice(start,end);
+      span.textContent = style === 'marker' && /^[-*+]$/.test(value) ? '•' : value;
+      body.append(span);
+      cursor = end;
+    }
+    body.append(text.slice(cursor));
+  }
+  function fitVisual() {
+    const box = node('visual');
+    if (box.hidden || !box.clientWidth) return;
+    for (let px = 32; px >= 22; px -= 2) {
+      box.style.fontSize = px + 'px';
+      if (box.scrollHeight <= box.clientHeight && box.scrollWidth <= box.clientWidth) return;
+    }
+    // A large font or a long value must never clip a number. The native page carries the text fallback.
+    show('visual',false);
+    show('answer',true);
+    label('body',frame.text);
+    fitBody();
+  }
+  function plot(v, box) {
+    const graph = document.createElementNS('http://www.w3.org/2000/svg','svg');
+    graph.setAttribute('viewBox','0 0 528 148');
+    graph.setAttribute('aria-hidden','true');
+    const add = (tag, props) => {
+      const el = document.createElementNS(graph.namespaceURI,tag);
+      for (const [key,value] of Object.entries(props)) el.setAttribute(key,value);
+      graph.append(el);
+    };
+    const step = 502 / (v.rows.length - 1);
+    const points = v.rows.map((row,i) => [13 + i*step,134 - 120*row.fraction]);
+    for (const line of [14,74,134]) add('path',{d:'M13 '+line+'h502',stroke:'#233747','stroke-width':2});
+    add('polyline',{points:points.join(' '),fill:'none',stroke:'var(--cyan)','stroke-width':5,'stroke-linejoin':'round'});
+    points.forEach(([cx,cy],i) => add('circle',{cx,cy,r:i===points.length-1?8:4,fill:i===points.length-1?'#fff':'var(--cyan)'}));
+    box.append(graph);
+  }
+  function displayVisual(f, v, report) {
+    const box = node('visual');
+    show('answer',false);
+    show('visual',true);
+    const item = (parent,tag,content) => {
+      const el = document.createElement(tag);
+      if (content) el.textContent = content;
+      parent.append(el);
+      return el;
+    };
+    if (v.type === 'figure') {
+      const status = item(box,'small',v.loading ? '正在加载图片…' : '图片暂不可用');
+      const image = item(box,'img');
+      image.hidden = true;
+      item(box,'p',v.caption);
+      if (/^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(v.src || '')) {
+        status.textContent = '正在加载图片…';
+        image.onload = image.onerror = e => {
+          if (frame !== f) return;
+          status.hidden = e.type === 'load';
+          image.hidden = !status.hidden;
+          if (!status.hidden) status.textContent = '图片暂不可用';
+          fitVisual();
+          report();
+        };
+        image.src = v.src;
+        return;
+      }
+    } else {
+      const header = item(box,'header');
+      item(header,'small',v.kind);
+      item(header,'strong',v.title);
+      if (v.type === 'card' || v.type === 'bar') {
+        for (const row of v.rows) {
+          const field = item(box,'div');
+          item(field,'span',row.label);
+          item(field,'b',row.value);
+          if (v.type === 'bar') {
+            const track = item(box,'aside');
+            const bar = item(track,'i');
+            bar.style.left = Math.min(v.zero,row.fraction)*100+'%';
+            bar.style.width = Math.abs(v.zero-row.fraction)*100+'%';
+            item(track,'em').style.left = v.zero*100+'%';
+          }
+        }
+      } else {
+        const last = v.rows[v.rows.length-1];
+        const readout = item(box,'div');
+        item(readout,'span',v.rows[0].label + ' — ' + last.label);
+        item(readout,'b',last.value);
+        plot(v,box);
+        const axis = item(box,'footer');
+        const lo = v.rows.reduce((a,b) => a.fraction <= b.fraction ? a : b);
+        const hi = v.rows.reduce((a,b) => a.fraction >= b.fraction ? a : b);
+        item(axis,'span','低 ' + lo.value);
+        item(axis,'span','高 ' + hi.value);
+      }
+    }
+    fitVisual();
+    report();
+  }
   function fitBody() {
+    if (!node('visual').hidden) return fitVisual();
     if (frame?.mode === 'choice') return fitChoices();
     const box = node('answer'), lines = node('body');
     if (!box.clientWidth || !box.clientHeight) return;
@@ -133,6 +241,8 @@
       if (interruptOnPaint === f) interrupt();
       interruptOnPaint = null;
     }));
+    show('visual',false);
+    node('visual').replaceChildren();
     const img = node('picture');
     if (mode === 'image' || mode === 'calibrate') {
       img.onload = () => {
@@ -173,7 +283,8 @@
       node('pager').replaceChildren();
       fitChoices();
     } else {
-      label('body',text);
+      const v = f.visual?.version === 1 ? f.visual : null;
+      styledText(text,v);
       fitBody();
       label('action',actions[mode] || '');
       const live = ['ask','speak','follow'].includes(mode);
@@ -190,6 +301,9 @@
           pager.appendChild(dot);
         }
       }
+    }
+    if (!choice && reading && f.visual?.version === 1 && ['card','line','bar','figure'].includes(f.visual.type)) {
+      return displayVisual(f,f.visual,report);
     }
     report();
   }
@@ -229,7 +343,7 @@
       if (socket !== ws) return;
       send('ready');
       heartbeat = setInterval(() => {
-        if (socket === ws) send('ping:' + received + ':' + (painted?.revision ?? -1));
+        if (socket === ws) send('ping:' + received + ':' + (painted?.revision ?? -1) + ':1');
       },1000);
     };
     ws.onmessage = event => {

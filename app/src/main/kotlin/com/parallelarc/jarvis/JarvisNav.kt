@@ -91,6 +91,7 @@ import com.parallelarc.jarvis.login.NativeLoginPage
 import com.parallelarc.jarvis.settings.AboutScreen
 import com.parallelarc.jarvis.settings.AccountsScreen
 import com.parallelarc.jarvis.settings.AdvancedScreen
+import com.parallelarc.jarvis.settings.AdvancedNetworkScreen
 import com.parallelarc.jarvis.settings.AssistantSettingsScreen
 import com.parallelarc.jarvis.settings.BackupScreen
 import com.parallelarc.jarvis.settings.FlagsScreen
@@ -174,6 +175,9 @@ data object LanguageKey : NavKey
 
 @Serializable
 data object AssistantSettingsKey : NavKey
+
+@Serializable
+data object AdvancedNetworkKey : NavKey
 
 @Serializable
 data object MemoriesKey : NavKey
@@ -385,7 +389,8 @@ internal fun JarvisNav(opens: Flow<OpenRequest>, markAtLaunch: Boolean) {
                     entry<HearingCorrectionKey> { LaunchedEffect(Unit) { back() } }
                     entry<HearingTestKey> { LaunchedEffect(Unit) { back() } }
                     entry<WakeWordKey> { WakeWordScreen() }
-                    entry<AssistantSettingsKey> { AssistantSettingsScreen() }
+                    entry<AssistantSettingsKey> { AssistantSettingsScreen(onNetwork = { open(AdvancedNetworkKey) }) }
+                    entry<AdvancedNetworkKey> { AdvancedNetworkScreen() }
                     entry<IntegrationsKey> { LaunchedEffect(Unit) { back() } }
                     entry<IntegrationKey> { LaunchedEffect(Unit) { back() } }
                 },

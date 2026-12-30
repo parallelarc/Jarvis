@@ -16,7 +16,7 @@
 gh api repos/parallelarc/Jarvis/contents/install.sh -H 'Accept: application/vnd.github.raw+json' | bash -s -- --start
 ```
 
-首次启动[自动登记和接管](#主机登记与手动上线)。在同一私人 Tailscale 账号下，Jarvis App 会自动连接在线的 Jarvis Connector。打开「我的 → Mac 连接」，在「当前 Mac 地址」核对终端显示的地址。以后只需 `jarvis start`。
+首次启动[自动登记和接管](#主机登记与手动上线)。在同一私人 Tailscale 账号下，Jarvis App 会自动连接在线的 Jarvis Connector。打开「我的 → Mac 连接」，在「当前 Mac」核对主机名和连接地址。以后只需 `jarvis start`。
 
 已有本地代码时，在仓库根目录运行 `./install.sh --start`。如果只想安装，去掉本地命令的 `--start` 或把管道末尾换成 `| bash`。默认安装后 Jarvis Connector 保持离线。[换机](#迁移到另一台-mac)时若要迁移媒体，先安装并恢复资料，再手动上线。
 
@@ -70,7 +70,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 首次上线创建本机令牌，按需注册[眼镜工具](../../docs/MCP.md)。每台 Mac 只使用本机的 `master_thread.json` 绑定主对话。没有绑定时新建对话，不按标题查找同名会话。如果本机绑定损坏、对话已归档或无法读取，Jarvis 会拒绝启动。请检查本机数据和 Codex 访问权限。
 
-交互终端优先显示 Tailscale 地址，其次显示局域网地址。重定向输出时省略地址。同一私人 Tailscale 账号下，Jarvis App 自动查找默认端口上的在线 Jarvis Connector。局域网、USB 或自定义端口可在「Mac 连接 → 备用连接」填写备用地址与令牌。可用地址与认证条件见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。
+交互终端优先显示 Tailscale 地址，其次显示局域网地址。重定向输出时省略地址。同一私人 Tailscale 账号下，Jarvis App 自动查找默认端口上的在线 Jarvis Connector。局域网、USB 或自定义端口可在「Mac 连接 → 高级网络设置」填写直连地址和访问令牌。可用地址与认证条件见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。
 
 ## IPv6 加密直连
 
@@ -87,10 +87,10 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
    ```
 
 3. 上例适用于已上线的 Mac。未上线时用 `jarvis start` 代替 `restart`。核对 `jarvis ipv6 status` 中的实际监听状态，启动成功仍需从手机验证可达性。证书更新后在空闲时重启服务。
-4. 进入手机「我的 → Mac 连接 → 备用连接」。填写 `https://mac.example.org:18770`，或填写带方括号的地址，如 `https://[2001:db8::1]:18770`。已通过其他路径连接该 Mac 时，可点「IPv6」填入地址。核对地址后，单独填写本机的 `jarvis.token`，开启「优先 IPv6 直连」。令牌保存在[本机凭据目录](runtime_paths.py)，新装托管版通常是 `~/Library/Application Support/JarvisServer/secrets/`，源码安装默认在仓库的 `secrets/`。请用可信渠道传递，勿粘贴到网址、聊天或日志。
-5. 确认「当前 Mac 地址」和「IPv6 加密直连」，点「测试连接」，再试语音和媒体。直连失败时手机尝试 Tailscale 自动发现。若显示「Tailscale 自动连接」，说明当前走的是回退路径。核对[排查表](../../docs/sdk/08-pitfalls-and-troubleshooting.md)。
+4. 进入手机「我的 → Mac 连接 → 高级网络设置」。填写 `https://mac.example.org:18770`，或填写带方括号的地址，如 `https://[2001:db8::1]:18770`。已通过其他路径连接该 Mac 时，可点「IPv6」填入地址。核对地址后，单独填写本机的 `jarvis.token`，开启「优先 IPv6 直连」。令牌保存在[本机凭据目录](runtime_paths.py)，新装托管版通常是 `~/Library/Application Support/JarvisServer/secrets/`，源码安装默认在仓库的 `secrets/`。请用可信渠道传递，勿粘贴到网址、聊天或日志。
+5. 确认「当前 Mac」显示目标主机名和「IPv6 加密直连」，点「测试连接」，再试语音和媒体。直连失败时手机尝试 Tailscale 自动发现。若显示「Tailscale 自动连接」，说明当前走的是回退路径。核对[排查表](../../docs/sdk/08-pitfalls-and-troubleshooting.md)。
 
-关闭优先开关恢复原有发现顺序。要彻底停止使用直连，清空备用地址，在 Mac 上执行 `jarvis ipv6 disable` 并在空闲时重启服务，撤销相应的防火墙放行。证书和私钥由使用者管理，关闭监听不会删除它们。
+关闭优先开关恢复原有发现顺序。要彻底停止使用直连，清空直连地址，在 Mac 上执行 `jarvis ipv6 disable` 并在空闲时重启服务，撤销相应的防火墙放行。证书和私钥由使用者管理，关闭监听不会删除它们。
 
 ## 操作及影响
 
@@ -120,7 +120,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 | `stop`、`demote` | 停止本机桥接并交还上线资格，保留主机身份。 |
 | `disable` | 停止任务并移除 Jarvis 管理的登录项，保留对话、归档、凭据和 Python 环境。 |
 | `logs` | 跟踪本机服务日志，分享前先脱敏。新服务写到 `~/Library/Logs/Jarvis`。 |
-| `test`、`tools` | 分别运行[服务回归测试](../../CONTRIBUTING.md#2-构建与测试)和[本地工具检查](../../docs/MCP.md#如何核对)。 |
+| `test`、`tools` | 分别运行[服务回归测试](#验证与重新加载)和[本地工具检查](../../docs/MCP.md#如何核对)。 |
 
 </details>
 
@@ -159,9 +159,9 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 2. **仅旧版未登记的桥接需要手动停用。** 在旧机空闲时执行 `jarvis disable`。未注册命令时在仓库根目录用 `server/jarvis/jarvis.sh disable`。同一中心的主机会自动交接。
 3. 在目标机[一行安装并启动](#新电脑一行安装)，已安装时直接运行 `jarvis start`。[自动接管](#主机登记与手动上线)完成后核对终端提示。
 
-在 Jarvis App 的「我的 → Mac 连接」中核对「当前 Mac 地址」，确认已通过 Tailscale 自动连接目标机。先做一次只读问答，再拔掉手机 USB、关闭 Wi-Fi，用移动网络和 Tailscale 复测。若登记中心在 Mac mini，可在 MacBook 断网后验证 Mac mini 能否独立使用。
+在 Jarvis App 的「我的 → Mac 连接」中核对「当前 Mac」的主机名和地址，确认已通过 Tailscale 自动连接目标机。先做一次只读问答，再拔掉手机 USB、关闭 Wi-Fi，用移动网络和 Tailscale 复测。若登记中心在 Mac mini，可在 MacBook 断网后验证 Mac mini 能否独立使用。
 
-**切回旧机。** 使用 SSH 登记时，先确认旧机已加入同一登记中心。在旧机执行 `jarvis start`，Jarvis App 会自动重新连接旧机；非 Tailscale 环境则在备用连接切回旧机的地址和凭据。两台 Mac 的历史不会合并。
+**切回旧机。** 使用 SSH 登记时，先确认旧机已加入同一登记中心。在旧机执行 `jarvis start`，Jarvis App 会自动重新连接旧机。非 Tailscale 环境可在「高级网络设置」切回旧机的地址和凭据。两台 Mac 的历史不会合并。
 
 ### 可选资料迁移
 
@@ -188,4 +188,13 @@ jarvis restore "$HOME/JarvisTransfer/snapshot"
 
 ## 验证与重新加载
 
-按[开发指南](../../CONTRIBUTING.md)运行独立测试。代码变更后在空闲时执行 `restart`，依赖清单变化则先执行 `install --prepare`。分别检查进程变化、`doctor`、手机重连和佩戴状态。`GET /api/v1/health` 仅证明 HTTP 能响应，不能单独确认主对话、手机和眼镜均可用。应用被系统保活也不代表佩戴者听到了声音。
+首次在开发机准备环境时，从仓库根目录执行 `./install.sh`，它会[注册当前用户的命令](#命令和-python-环境)。日常回归执行 `server/jarvis/jarvis.sh test`，使用当前检出的代码独立运行，无需启动桥接。
+
+依赖变化时，在 macOS 的 `server/jarvis` 目录核对[直接依赖](requirements.in)，执行 `uv pip compile --python 3.12 --no-header --no-annotate --no-emit-index-url requirements.in -o requirements.txt` 刷新[锁定清单](requirements.txt)，再验证新环境的安装和完整回归。
+
+按[交付约定](../../AGENTS.md#协作与交付)在目标主机执行，先用 `jarvis status` 和 `jarvis doctor` 确认在线主机、主对话与连接，记录原运行版本。按代码所在位置选择加载方式。
+
+- 安装分支已包含目标提交时，用 [`jarvis update`](#更新与卸载) 等待空闲并加载。直接使用开发仓库时，核实工作区和提交，依赖变化先执行 `jarvis install --prepare`，空闲后执行 `jarvis restart`。
+- 未合入的版本通过已验证的 SSH 连接传输已测试的提交，在目标机独立检出并复测。保留原安装分支、命令入口、数据和凭据目录。按原环境设置绝对路径 `JARVIS_SECRETS_DIR`，从独立检出调用[更新流程](manage.py)的内部入口 `server/jarvis/jarvis.sh _apply_update "$pid" "$revision"`。`pid` 为核实过的原服务进程号，`revision` 为完整提交号。它会复核进程、主对话空闲和接管状态。服务已下线或易主时停止，不执行 `start` 抢回。
+- 核对 `~/Library/Application Support/JarvisServer/session.json` 的 `revision` 字段、手机重连和改动路径。用 MCP 所在目录的 `server/jarvis/jarvis.sh doctor` 核实主对话和工具注册。独立检出与安装目录不同时，诊断会检查各自的脚本路径。若 MCP 代码和依赖均未变化，沿用原安装目录的[工具注册](register_mcp.py)，复核 `jarvis doctor`。仅检查 HTTP 健康接口无法验证问答、手机和眼镜。
+- 独立版本生效期间保留其目录。原命令的下一次 `restart` 或 `update` 会回到安装分支，合入后用 `jarvis update` 核对正式版本。加载失败时按[重试步骤](#更新与卸载)恢复已验证的版本。确认服务和 MCP 均不再使用旧目录后清理。

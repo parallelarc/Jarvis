@@ -157,7 +157,7 @@ def phrase_boundary(pending: str, *, first_chunk: bool = False) -> int:
 def clean_for_tts(text: str) -> str:
     """Strip markdown clutter, URLs, raw paths, and code fences so spoken sentences sound clean and human."""
     s = re.sub(r"```[\s\S]*?```", "，代码已写入会话，", text)
-    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    s = re.sub(r"!?\[([^\]]+)\]\([^)]+\)", r"\1", s)
     s = re.sub(r"https?://\S+", "链接", s)
     # Collapse deep filesystem paths (/Users/foo/bar/baz.py -> baz.py) before unwrapping backticks
     s = re.sub(r"(?:/[A-Za-z0-9._-]+){2,}/([A-Za-z0-9._-]+)", r"\1", s)
@@ -173,7 +173,7 @@ def clean_for_tts(text: str) -> str:
 def _clean_hud_markdown(text: str) -> str:
     cleaned = re.sub(r"```[\s\S]*?```", "[代码详见电脑]", text or "")
     cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
-    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+    cleaned = re.sub(r"!?\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
     cleaned = re.sub(r"(?m)^\s*[-*•]\s+", "• ", cleaned)
     cleaned = re.sub(r"[#*_>~]+", "", cleaned)
     return cleaned.strip()

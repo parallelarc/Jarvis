@@ -119,6 +119,16 @@ class FirstStartTests(unittest.TestCase):
         prompt.assert_not_called()
         manage.launchctl.assert_not_called()
 
+    def test_phone_setup_uses_discovery_only_on_the_default_tailnet_port(self):
+        state = {"endpoints": {"macTailscaleIp": "100.64.0.7"}}
+        with patch.object(manage, "PORT", 18768):
+            manage.show_phone_address(state)
+        self.assertIn("自动连接", "".join(self.output.getvalue().split()))
+        self.assertNotIn("高级网络设置", self.output.getvalue())
+        with patch.object(manage, "PORT", 19000):
+            manage.show_phone_address(state)
+        self.assertIn("高级网络设置", "".join(self.output.getvalue().split()))
+
     def test_running_start_shows_lan_without_restarting_or_printing_loopback(self):
         hosts.report_start(hosts.Session(secrets.token_hex(32)), coordinated=True)
         manage.loaded.return_value = True
@@ -128,6 +138,7 @@ class FirstStartTests(unittest.TestCase):
         reassert.assert_awaited_once()
         self.assertIn("本机已接管 Jarvis", self.output.getvalue())
         self.assertIn(f"http://192.0.2.3:{manage.PORT}", self.output.getvalue())
+        self.assertIn("Mac连接→高级网络设置", "".join(self.output.getvalue().split()))
         manage.show_phone_address({"endpoints": {"macLanIp": "127.0.0.1"}})
         self.assertNotIn("127.0.0.1", self.output.getvalue())
         self.output.isatty.return_value = False

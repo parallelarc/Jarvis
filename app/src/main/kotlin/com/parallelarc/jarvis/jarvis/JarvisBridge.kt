@@ -140,6 +140,7 @@ internal fun reasoningPreferenceUpdate(msg: JSONObject): String? {
 data class JarvisChatImage(
     val filename: String,
     val exists: Boolean = true,
+    val ref: String = "",
 )
 
 data class JarvisChatTurn(
@@ -153,6 +154,7 @@ data class JarvisChatTurn(
     val hasVisualContext: Boolean = false,
     val streaming: Boolean = false,
     val activity: String = "",
+    val startedAtMs: Long? = null,
 )
 
 data class JarvisConfig(
@@ -168,7 +170,7 @@ data class JarvisConfig(
     val fullDuplexBargeIn: Boolean = false,
     val continuousFollowUp: Boolean = true,
 ) {
-    /** Fixed optimal interaction defaults; fallback Mac address/token and Codex reasoning effort stay user-editable. */
+    /** Fixed optimal interaction defaults; advanced network settings and Codex reasoning effort stay user-editable. */
     internal fun enforced(): JarvisConfig = copy(
         enabled = true,
         autoDiscover = true,
@@ -193,6 +195,7 @@ data class JarvisConfig(
 
 data class JarvisState(
     val connectedUrl: String = "",
+    val connectedMacName: String = "",
     val discoveryHint: String = "",
     val autoConnected: Boolean = false,
     val ipv6Connected: Boolean = false,
@@ -208,7 +211,6 @@ data class JarvisState(
     val masterThreadName: String = "Jarvis · 眼镜主控",
     val reasoningEffort: String = CodexReasoningEffort.DEFAULT.wire,
     val macLanUrl: String = "",
-    val macTailscaleUrl: String = "",
     val macIpv6Url: String = "",
     val customWakePhrase: String = "",
     val customWakeEnabled: Boolean = false,
@@ -219,13 +221,17 @@ data class JarvisState(
 ) {
     val connected: Boolean get() = connectedUrl.isNotEmpty()
 
-    // Only publish the accepted socket's address. Advertised shortcuts belong to that socket too.
-    internal fun withRoute(route: BridgeRoute?): JarvisState = copy(
+    // Bind the name and address to the same accepted socket. Never reuse a previous Mac's label.
+    internal fun withRoute(route: BridgeRoute?, welcome: JSONObject? = null): JarvisState = copy(
         connectedUrl = route?.base.orEmpty(),
+        connectedMacName = if (route == null) "" else (welcome?.opt("macName") as? String)
+            ?.trim()?.takeIf { name ->
+                name.length in 1..63 && name != "null" &&
+                    name.none { it.isISOControl() || it.category == CharCategory.FORMAT }
+            }.orEmpty(),
         autoConnected = route?.discovered == true,
         ipv6Connected = route?.ipv6 == true,
         macLanUrl = "",
-        macTailscaleUrl = "",
         macIpv6Url = "",
     )
 
@@ -368,10 +374,15 @@ class JarvisBridge @Inject constructor(
 
     private val _totalMasterTurns = MutableStateFlow(0)
     val totalMasterTurns: StateFlow<Int> = _totalMasterTurns.asStateFlow()
+    private val _historyLimit = MutableStateFlow(80)
+    val historyLimit: StateFlow<Int> = _historyLimit.asStateFlow()
 
-    private val photoBitmapCache = LruCache<String, ImageBitmap>(36)
-    @Volatile private var localHudPages: List<String> = emptyList()
-    @Volatile private var localHudPageOffsets: List<Int> = listOf(0)
+    private val photoBitmapCache = object : LruCache<String, ImageBitmap>(32 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.width * value.height * 4
+    }
+    @Volatile private var localDeck = LocalHudDeck()
+    private val localHudPages get() = localDeck.pages
+    private val localHudPageOffsets get() = localDeck.offsets
 
     private val thinkingHud = ThinkingHud()
     private val xiaoAi = XiaoAiTts(context)
@@ -463,6 +474,10 @@ class JarvisBridge @Inject constructor(
     private var watchingDevice = false
 
     init {
+        liveLens.preview = { turn, photo ->
+            fun belongs() = _history.value.any { it.turnId == turn && photo in it.images }
+            if (!belongs()) null else loadChatPhoto(photo.filename)?.takeIf { belongs() }?.let { lensPreview(it) }
+        }
         liveLens.onPaint = { frame -> voiceTiming?.painted(frame, SystemClock.elapsedRealtime()) }
         liveLens.onInterrupt = ::interruptFromLens
         liveLens.onChoice = ::selectFromLens
@@ -498,32 +513,9 @@ class JarvisBridge @Inject constructor(
     suspend fun openCameraViaVirtualBand() = virtualBand.openCameraViewfinder()
 
     private fun loadConfig(): JarvisConfig {
-        val seedUrl = BuildConfig.JARVIS_SEED_URL.trim()
-        val seedTok = BuildConfig.JARVIS_SEED_TOKEN.trim()
-        val seedUsable = seedUrl.isNotEmpty() && (seedTok.isNotEmpty() || isTailscaleServerUrl(seedUrl))
-        val currentSeedSig = if (seedUsable) "$seedUrl#${seedTok.hashCode()}" else ""
-        val lastAppliedSeedSig = prefs.getString("last_applied_seed_sig", null).orEmpty()
-        if (currentSeedSig.isNotEmpty() && currentSeedSig != lastAppliedSeedSig) {
-            val editor = prefs.edit()
-                .putString("server_url", seedUrl)
-                .putBoolean("prefer_ipv6", false)
-                .putString("last_applied_seed_sig", currentSeedSig)
-                .remove("last_lan_url")
-                .remove("last_tailscale_url")
-            if (seedTok.isNotEmpty()) {
-                editor.putString("token", seedTok)
-            }
-            editor.apply()
-        }
-        val savedUrl = prefs.getString("server_url", null)
-        val savedTok = prefs.getString("token", null)
+        val network = prefs.loadNetwork(BuildConfig.JARVIS_SEED_URL.trim(), BuildConfig.JARVIS_SEED_TOKEN.trim())
         val savedEffort = prefs.getString("reasoning_effort", null)
-        val cfg = JarvisConfig(
-            serverUrl = (savedUrl ?: seedUrl).trim(),
-            token = (savedTok ?: seedTok).trim(),
-            preferIpv6 = prefs.getBoolean("prefer_ipv6", false),
-            reasoningEffort = normalizeReasoningEffort(savedEffort),
-        ).enforced()
+        val cfg = network.copy(reasoningEffort = normalizeReasoningEffort(savedEffort))
         // Normalize any legacy preferences from earlier builds that allowed toggling these defaults.
         if (
             !prefs.getBoolean("enabled", true) ||
@@ -570,7 +562,7 @@ class JarvisBridge @Inject constructor(
     }
 
     /** Keep the last successful conversation view readable when the Mac or Codex is unavailable. */
-    fun refreshHistory(limit: Int = 80) {
+    fun refreshHistory(includeEarlier: Boolean = false) {
         scope.launch(Dispatchers.IO) {
             historyMutex.withLock {
                 _historyLoading.value = true
@@ -583,6 +575,7 @@ class JarvisBridge @Inject constructor(
                     }
                     val cfg = _config.value
                     val host = voiceDestination
+                    val limit = if (includeEarlier) 200 else _historyLimit.value
                     var refreshed = false
                     for (route in httpRoutes(cfg)) {
                         val client = route.client.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
@@ -593,6 +586,7 @@ class JarvisBridge @Inject constructor(
                             }
                         }.getOrNull() ?: continue
                         if (!root.optBoolean("ok") || _config.value != cfg || host != voiceDestination) continue
+                        _historyLimit.value = limit
                         applyHistory(root)
                         refreshed = true
                         root.remove("activeTurn")
@@ -629,6 +623,7 @@ class JarvisBridge @Inject constructor(
                     question = o.optString("question"),
                     answer = o.optString("answer"),
                     audioName = o.optString("audioName"),
+                    startedAtMs = o.optLong("startedAtMs").takeIf { it in 1_000_000_000_000L..9_999_999_999_999L },
                     images = parseChatImages(o.optJSONArray("images")),
                     videoLabels = videoHistoryLabels(o.optJSONArray("videos")),
                     tools = parseStringList(o.optJSONArray("tools")),
@@ -643,11 +638,14 @@ class JarvisBridge @Inject constructor(
             val activeQ = activeObj.optString("transcript")
             val activeA = activeObj.optString("streamingAnswer")
             val activeAct = activeObj.optString("activity")
+            val activeImages = parseChatImages(activeObj.optJSONArray("images"))
             if (activeTid.isNotBlank() && (activeQ.isNotBlank() || activeA.isNotBlank())) {
                 val existingIdx = parsed.indexOfFirst { it.turnId == activeTid }
                 if (existingIdx >= 0) {
                     parsed[existingIdx] = parsed[existingIdx].copy(
                         answer = activeA.ifBlank { parsed[existingIdx].answer },
+                        images = activeImages.ifEmpty { parsed[existingIdx].images },
+                        hasVisualContext = activeImages.isNotEmpty() || parsed[existingIdx].hasVisualContext,
                         streaming = true,
                         activity = activeAct,
                     )
@@ -657,6 +655,8 @@ class JarvisBridge @Inject constructor(
                             turnId = activeTid,
                             question = activeQ,
                             answer = activeA,
+                            images = activeImages,
+                            hasVisualContext = activeImages.isNotEmpty(),
                             streaming = true,
                             activity = activeAct,
                         ),
@@ -729,8 +729,7 @@ class JarvisBridge @Inject constructor(
             sendRpcResult(ws, requestId, receipt.put("ok", false).put("error", "VOICE_TURN_UNAVAILABLE"))
             return
         }
-        localHudPages = emptyList()
-        localHudPageOffsets = listOf(0)
+        localDeck = LocalHudDeck()
         localHudTurnId = ""
         if (_config.value.hudEnabled) closeHud()
         _state.update { state ->
@@ -817,7 +816,7 @@ class JarvisBridge @Inject constructor(
         val firstManualFlip = !localHudManualOverride
         beginManualReading()
         if (act == "close") {
-            localHudPages = emptyList()
+            localDeck = LocalHudDeck()
             localHudTurnId = ""
             closeHud()
             _state.update { it.copy(hudActive = false, hudShowingDeck = false, hudPageIndex = 0) }
@@ -864,28 +863,22 @@ class JarvisBridge @Inject constructor(
         }
     }
 
-    /** Load and LRU-cache an attached turn photo from `jarvisd` (`/api/v1/photos/{filename}`). */
+    /** Only filenames from this turn's attachment list can reach the authenticated Mac photo endpoint. */
     suspend fun loadChatPhoto(filename: String): ImageBitmap? {
-        val safe = filename.trim()
-        if (safe.isEmpty()) return null
-        photoBitmapCache.get(safe)?.let { return it }
+        if (!PHOTO_NAME.matches(filename)) return null
+        val host = voiceDestination
+        val key = "$host/$filename"
+        photoBitmapCache.get(key)?.let { return it }
         val cfg = _config.value
         return withContext(Dispatchers.IO) {
-            photoBitmapCache.get(safe)?.let { return@withContext it }
             for (route in httpRoutes(cfg)) {
+                if (host != voiceDestination || cfg != _config.value) break
                 val client = route.client.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
-                val req = route.request("${route.base}/api/v1/photos/$safe")
-                    .get()
-                    .build()
-                val bytes = runCatching {
-                    client.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) resp.body.bytes() else null
-                    }
-                }.getOrNull() ?: continue
-                val bmp = runCatching {
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                }.getOrNull() ?: continue
-                photoBitmapCache.put(safe, bmp)
+                val req = route.request("${route.base}/api/v1/photos/$filename").get().build()
+                val bytes = photoBytes(client, req) ?: continue
+                val bmp = runCatching { decodeAttachment(bytes) }.getOrNull() ?: continue
+                if (host != voiceDestination || cfg != _config.value) break
+                photoBitmapCache.put(key, bmp)
                 return@withContext bmp
             }
             null
@@ -898,7 +891,7 @@ class JarvisBridge @Inject constructor(
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val fn = o.optString("filename")
-                if (fn.isNotBlank()) add(JarvisChatImage(filename = fn, exists = o.optBoolean("exists", true)))
+                if (fn.isNotBlank()) add(JarvisChatImage(fn, o.optBoolean("exists", true), o.optString("ref")))
             }
         }
     }
@@ -914,13 +907,16 @@ class JarvisBridge @Inject constructor(
     }
 
     fun updateConfig(transform: (JarvisConfig) -> JarvisConfig) {
-        val next = transform(_config.value).enforced()
-        prefs.edit()
+        val current = _config.value
+        val next = transform(current).enforced()
+        val reconnectNeeded = current.requiresReconnect(next, connectedRoute?.discovered == true)
+        val editor = prefs.edit()
+        if (reconnectNeeded || next.serverUrl != current.serverUrl || next.token != current.token) {
+            editor.forgetRoutes()
+        }
+        editor.saveNetwork(next)
             .putBoolean("enabled", next.enabled)
             .putBoolean("auto_discover", next.autoDiscover)
-            .putString("server_url", next.serverUrl.trim())
-            .putBoolean("prefer_ipv6", next.preferIpv6)
-            .putString("token", next.token.trim())
             .putString("reasoning_effort", next.reasoningEffort)
             .putBoolean("hud_enabled", next.hudEnabled)
             .putBoolean("hands_free_wake", next.handsFreeWake)
@@ -931,10 +927,6 @@ class JarvisBridge @Inject constructor(
         val prevDisableMeta = _config.value.disableNativeHeyMeta
         val prevFollowUp = _config.value.continuousFollowUp
         val prevEffort = _config.value.reasoningEffort
-        val reconnectNeeded = _config.value.requiresReconnect(next, connectedRoute?.discovered == true)
-        if (reconnectNeeded || next.serverUrl != _config.value.serverUrl || next.token != _config.value.token) {
-            prefs.edit().remove("last_lan_url").remove("last_tailscale_url").apply()
-        }
         _config.value = next
         if (next.reasoningEffort != prevEffort) {
             _state.update { it.copy(reasoningEffort = next.reasoningEffort) }
@@ -1121,6 +1113,7 @@ class JarvisBridge @Inject constructor(
                         pushDeviceState()
                     }
             }
+            scope.launch { liveLens.contentVersion.collect { pushDeviceState() } }
             scope.launch {
                 virtualBand.state
                     .map { it.ready }
@@ -1197,7 +1190,7 @@ class JarvisBridge @Inject constructor(
         networkHints?.notifyChange()
     }
 
-    /** Never send a test for the current Mac to a saved fallback. */
+    /** Always probe the accepted socket’s route. */
     suspend fun probe(connectedUrl: String): Long = withContext(Dispatchers.IO) {
         val route = checkNotNull(connectedRoute?.takeIf { it.base == connectedUrl })
         val req = route.request("${route.base}/api/v1/status").build()
@@ -1382,12 +1375,12 @@ class JarvisBridge @Inject constructor(
                                 pendingVoiceUpload = null
                                 stopLocalMic()
                                 stopLocalSpeaker()
-                                localHudPages = emptyList()
-                                localHudPageOffsets = listOf(0)
+                                localDeck = LocalHudDeck()
                                 localHudTurnId = ""
                                 _history.value = emptyList()
                                 _historyRefreshFailed.value = false
                                 _totalMasterTurns.value = 0
+                                _historyLimit.value = 80
                                 photoBitmapCache.evictAll()
                                 _state.update { JarvisState() }
                             }
@@ -1397,7 +1390,7 @@ class JarvisBridge @Inject constructor(
                             socket = webSocket
                             hello.complete(Handshake.READY)
                             internetProbes.forEach { it.online(webSocket, msg.optBoolean("lensPortal")) }
-                            _state.update { it.withRoute(route).copy(discoveryHint = "", lastError = "") }
+                            _state.update { it.withRoute(route, msg).copy(discoveryHint = "", lastError = "") }
                         }
                         eventLog.add("Bridge: ready via $path")
                         pushDeviceState(webSocket, initial = true)
@@ -1538,6 +1531,8 @@ class JarvisBridge @Inject constructor(
             .put("ttsEngine", "phone_edge")
             .put("ttsBackend", _speechVoice.value.backend)
             .put("voiceQuestions", true)
+            .put("contentVersion", AGENT_CONTENT_VERSION)
+            .put("lensContentVersion", liveLens.contentVersion.value)
             .put("assetTransfer", true)
             .put("mediaHttp", true)
             .put("conversationEnd", true)
@@ -1746,7 +1741,26 @@ class JarvisBridge @Inject constructor(
                     val text = msg.optString("text")
                     val sizeSp = msg.optInt("sizeSp", 28).coerceIn(24, 56).toDouble()
                     val paged = msg.optBoolean("paged", true)
-                    if (useLocalPage(action, target, localHudTurnId, localHudPages.size)) {
+                    val document = msg.optString("document")
+                    if (action == "show" && target.startsWith("doc_") && document.isNotBlank() &&
+                        msg.optInt("contentVersion") == AGENT_CONTENT_VERSION
+                    ) {
+                        // Explicit Agent documents use the same local pagination and cursor as spoken replies.
+                        val deck = paginateLocalHudWithOffsets(document)
+                        if (deck.pages.isEmpty()) return
+                        synchronized(liveLens) {
+                            localHudTurnId = target
+                            localDeck = deck
+                            remotePage = null
+                            localHudManualOverride = true
+                            val page = msg.optInt("requestedPage", 0).coerceIn(0, deck.pages.lastIndex)
+                            _state.update { it.copy(hudActive = true, hudShowingDeck = deck.pages.size > 1,
+                                hudPageIndex = page, hudPageCount = deck.pages.size) }
+                            routeHud(formatLocalHudPage(deck.pages, page), deckFrame(deck.pages, page, "read"),
+                                PrompterLook(sizeSp = sizeSp, paged = true, followVoice = false))
+                            reportLocalDeck(includePages = true)
+                        }
+                    } else if (useLocalPage(action, target, localHudTurnId, localHudPages.size)) {
                         // jarvisd moved the cursor of a deck this phone paginated itself (REST, MCP or a voice page
                         // command): flip the local pages in step instead of repainting it with jarvisd's own line breaks.
                         localHudManualOverride = true
@@ -1767,7 +1781,7 @@ class JarvisBridge @Inject constructor(
                         if (msg.has("pageIndex")) {
                             remotePage = text
                             // jarvisd paginated and painted this deck itself, so later flips go through it.
-                            localHudPages = emptyList()
+                            localDeck = LocalHudDeck()
                             localHudTurnId = ""
                             localHudManualOverride = true
                             _state.update {
@@ -1786,7 +1800,7 @@ class JarvisBridge @Inject constructor(
                 lensImage.dismiss()
                 if (msg.optBoolean("manual", true)) beginManualReading()
                 remotePage = null
-                localHudPages = emptyList()
+                localDeck = LocalHudDeck()
                 localHudTurnId = ""
                 closeHud()
                 localHudManualOverride = true
@@ -1829,6 +1843,15 @@ class JarvisBridge @Inject constructor(
                     _history.update { cur ->
                         cur.map { if (it.turnId == tid) it.copy(activity = label, streaming = true) else it }
                     }
+                }
+            }
+            "chat.attachments" -> {
+                val tid = msg.optString("turnId")
+                val images = parseChatImages(msg.optJSONArray("images"))
+                if (tid == chatPushHudTurnId && tid.isNotBlank() && images.isNotEmpty()) {
+                    _history.update { list -> list.map {
+                        if (it.turnId == tid) it.copy(images = images, hasVisualContext = true) else it
+                    } }
                 }
             }
             "chat.delta" -> {
@@ -2051,7 +2074,6 @@ class JarvisBridge @Inject constructor(
                 reasoningEffort = remoteEffort?.let(::normalizeReasoningEffort) ?: cur.reasoningEffort,
                 macLanUrl = lanUrl.ifBlank { cur.macLanUrl },
                 macIpv6Url = ipv6Url.ifBlank { cur.macIpv6Url },
-                macTailscaleUrl = tsUrl.ifBlank { cur.macTailscaleUrl },
                 hudActive = hudObj?.optBoolean("active", cur.hudActive) ?: cur.hudActive,
                 hudShowingDeck = hudObj?.optBoolean("showingDeck", cur.hudShowingDeck) ?: cur.hudShowingDeck,
                 hudPageIndex = hudObj?.optInt("pageIndex", cur.hudPageIndex) ?: cur.hudPageIndex,
@@ -2273,6 +2295,7 @@ class JarvisBridge @Inject constructor(
 
     private fun deckFrame(pages: List<String>, idx: Int, mode: String) =
         LensFrame(mode, pages[idx], idx, pages.size, localHudTurnId,
+            visual = localDeck.takeIf { it.pages === pages }?.visuals?.getOrNull(idx),
             followUpTurn = if (mode == "follow") _state.value.turnId else "")
 
     private fun showHudText(text: String, frame: LensFrame = LensFrame("notice", text), streaming: Boolean = false) {
@@ -2549,6 +2572,7 @@ class JarvisBridge @Inject constructor(
         _history.update { list ->
             list + JarvisChatTurn(
                 turnId = optimisticId,
+                startedAtMs = metadata.optLong("speechStartMs").takeIf { it > 0 },
                 question = label,
                 answer = "",
                 streaming = true,
@@ -3038,24 +3062,25 @@ class JarvisBridge @Inject constructor(
     /** Re-paginate the answer and redraw the current page; page starts are tracked as offsets into the answer text. */
     private fun renderLocalHudDocument(turnId: String, text: String, mode: LocalHudMode, force: Boolean): Unit = synchronized(liveLens) {
         if (_state.value.turnId != turnId || !hasGlasses() || !presentation.allows(turnId) || !_config.value.hudEnabled || text.isBlank()) return
-        val deck = paginateLocalHudWithOffsets(text)
+        val images = _history.value.firstOrNull { it.turnId == turnId }?.images.orEmpty()
+        val deck = paginateLocalHudWithOffsets(text, images = images, streaming = !force)
         if (deck.pages.isEmpty()) return
         val sameTurn = localHudTurnId == turnId
-        val previousCount = if (sameTurn) localHudPages.size else 0
+        val previous = if (sameTurn) localDeck else LocalHudDeck()
         if (!sameTurn) {
             localHudTurnId = turnId
             localHudManualOverride = false
             _state.update { it.copy(hudPageIndex = 0) }
         }
         val pageIndex = _state.value.hudPageIndex.coerceIn(0, deck.pages.lastIndex)
-        localHudPages = deck.pages
-        localHudPageOffsets = deck.offsets
+        localDeck = deck
         _state.update {
             it.copy(hudActive = true, hudShowingDeck = deck.pages.size > 1, hudPageIndex = pageIndex, hudPageCount = deck.pages.size)
         }
-        // Only the last page keeps growing while text streams in; earlier pages are final once the deck grows past them.
-        val deckGrew = deck.pages.size != previousCount
-        if (force || deckGrew || pageIndex == deck.pages.lastIndex) {
+        // A bar on a previous page can change scale as more values arrive.
+        if (force || previous.pages.size != deck.pages.size || previous.pages.getOrNull(pageIndex) != deck.pages[pageIndex] ||
+            previous.visuals.getOrNull(pageIndex) != deck.visuals[pageIndex]
+        ) {
             showHudText(
                 formatLocalHudPage(
                     deck.pages,
@@ -4884,8 +4909,6 @@ private val MD_HEADING_PREFIX_RE = Regex("""(?m)^\s{0,3}#{1,6}\s+""")
 private val MD_QUOTE_PREFIX_RE = Regex("""(?m)^\s*>\s?""")
 private val MD_LINK_RE = Regex("""\[([^\]]+)]\([^)]+\)""")
 private val MD_BOLD_RE = Regex("""\*\*([^*]+)\*\*""")
-private const val KINSOKU_CLOSERS = "。，、；：？！）》」』】”’.,!?;:)"
-private const val HUD_CODE_PLACEHOLDER = "[代码详见电脑]"
 private const val SPEECH_SAMPLE_RATE = 24_000
 
 // Phone-rendered speech: 2 s of AudioTrack buffer absorbs synthesizer jitter; the first 120 ms (5,760 B) gates playback
@@ -4915,160 +4938,6 @@ internal fun stripMarkdownForSpeechAndHud(raw: String): String {
         .joinToString("\n")
         .replace(Regex("\n{3,}"), "\n\n")
         .trim()
-}
-
-/** Paginate text locally for Meta Ray-Ban Display 600x600 @ 28sp (30 half-width visual columns, max 7 lines/page). */
-internal fun paginateLocalHud(rawText: String, maxCols: Int = 30): List<String> {
-    val clean = rawText.trim()
-    if (clean.isEmpty()) return emptyList()
-    val wrapped = ArrayList<String>()
-    for (rawLine in clean.split('\n')) {
-        val line = rawLine.trim()
-        if (line.isEmpty()) continue
-        for (range in wrapHudLineRanges(line, maxCols)) wrapped.add(line.substring(range.start, range.end))
-    }
-    if (wrapped.isEmpty()) return emptyList()
-    if (wrapped.size <= 7) return listOf(wrapped.joinToString("\n"))
-    return wrapped.chunked(6).map { it.joinToString("\n") }
-}
-
-internal data class LocalHudDeck(val pages: List<String>, val offsets: List<Int>)
-
-/**
- * Paginate a streamed answer for the lens and report, for every page, the character offset in [rawText] where it
- * starts. Those offsets share their coordinate space with the `charStart` / `charEnd` of jarvisd `tts.clause` events,
- * so playback progress can be mapped onto the page that is being spoken.
- */
-internal fun paginateLocalHudWithOffsets(rawText: String, maxCols: Int = 30): LocalHudDeck {
-    val clean = rawText.trim()
-    if (clean.isEmpty()) return LocalHudDeck(emptyList(), emptyList())
-    val deckOffsetInRaw = rawText.length - rawText.trimStart().length
-    val lines = ArrayList<Pair<String, Int>>()
-    var inCodeFence = false
-    var lineStart = 0
-    for (rawLine in clean.split('\n')) {
-        val lineOffset = lineStart
-        lineStart += rawLine.length + 1
-        val text = rawLine.trim()
-        if (text.isEmpty()) continue
-        val base = deckOffsetInRaw + lineOffset + (rawLine.length - rawLine.trimStart().length)
-        if (text.startsWith("```")) {
-            if (!inCodeFence) {
-                inCodeFence = true
-                lines.add(HUD_CODE_PLACEHOLDER to base)
-            } else {
-                inCodeFence = false
-            }
-            continue
-        }
-        if (inCodeFence) continue
-        val cleaned = stripInlineMarkdownWithOrigin(text)
-        if (cleaned.text.isBlank()) continue
-        for (range in wrapHudLineRanges(cleaned.text, maxCols)) {
-            lines.add(cleaned.text.substring(range.start, range.end) to (base + cleaned.origin[range.start]))
-        }
-    }
-    if (lines.isEmpty()) return LocalHudDeck(emptyList(), emptyList())
-    val pageChunks = if (lines.size <= 7) listOf(lines) else lines.chunked(6)
-    return LocalHudDeck(
-        pages = pageChunks.map { chunk -> chunk.joinToString("\n") { it.first } },
-        offsets = pageChunks.map { chunk -> chunk.first().second },
-    )
-}
-
-private class HudLineRange(val start: Int, val end: Int)
-
-/** Split one already-trimmed line into visual-column-bounded segments, keeping each segment's start / end index. */
-private fun wrapHudLineRanges(line: String, maxCols: Int): List<HudLineRange> {
-    require(maxCols >= 2)
-    val out = ArrayList<HudLineRange>()
-    var start = 0
-    while (start < line.length) {
-        if (line[start] == ' ') {
-            start++
-            continue
-        }
-        var cut = start
-        var cols = 0
-        var space = -1
-        while (cut < line.length) {
-            val cp = line.codePointAt(cut)
-            val width = if (cp < 128) 1 else 2
-            if (cols + width > maxCols) break
-            if (cp == ' '.code) space = cut
-            cols += width
-            cut += Character.charCount(cp)
-        }
-        if (cut < line.length) {
-            if (space > start && isHudWordChar(line[cut]) && isHudWordChar(line[cut - 1])) cut = space
-            // Move the preceding character with a closing mark instead of overflowing the lens.
-            var next = cut
-            while (next < line.length && line[next] == ' ') next++
-            if (next < line.length && line[next] in KINSOKU_CLOSERS) {
-                var back = cut
-                do {
-                    back = line.offsetByCodePoints(back, -1)
-                } while (back > start && (line[back] in KINSOKU_CLOSERS || line[back] == ' '))
-                if (back > start) cut = back
-            }
-        }
-        var end = cut
-        while (end > start && line[end - 1] == ' ') end--
-        out.add(HudLineRange(start, end))
-        start = cut
-    }
-    return out
-}
-
-private fun isHudWordChar(ch: Char): Boolean =
-    ch in 'a'..'z' || ch in 'A'..'Z' || ch in '0'..'9'
-
-/** A line plus, for every kept character, its index in the line the transformations started from. */
-private class OriginText(val text: String, val origin: IntArray)
-
-private fun originReplace(src: OriginText, regex: Regex, keepGroup: Int?): OriginText {
-    val sb = StringBuilder(src.text.length)
-    val origins = IntArray(src.text.length)
-    var n = 0
-    var last = 0
-    for (match in regex.findAll(src.text)) {
-        val from = match.range.first
-        val to = match.range.last + 1
-        if (to <= last) continue
-        for (i in last until from) {
-            sb.append(src.text[i])
-            origins[n++] = src.origin[i]
-        }
-        val kept = if (keepGroup != null) match.groups[keepGroup]?.range else null
-        if (kept != null) {
-            for (i in kept.first..kept.last) {
-                sb.append(src.text[i])
-                origins[n++] = src.origin[i]
-            }
-        }
-        last = to
-    }
-    for (i in last until src.text.length) {
-        sb.append(src.text[i])
-        origins[n++] = src.origin[i]
-    }
-    return OriginText(sb.toString(), origins.copyOf(n))
-}
-
-private val HUD_HEADING_PREFIX = Regex("""^\s{0,3}#{1,6}\s+""")
-private val HUD_QUOTE_PREFIX = Regex("""^\s*>\s?""")
-private val HUD_LINK = Regex("""\[([^\]]+)]\([^)]+\)""")
-private val HUD_BOLD = Regex("""\*\*([^*]+)\*\*""")
-
-/** Remove single-line Markdown markers (headings, quotes, links, bold, backticks) while tracking character origins. */
-private fun stripInlineMarkdownWithOrigin(line: String): OriginText {
-    var out = OriginText(line, IntArray(line.length) { it })
-    out = originReplace(out, HUD_HEADING_PREFIX, null)
-    out = originReplace(out, HUD_QUOTE_PREFIX, null)
-    out = originReplace(out, HUD_LINK, 1)
-    out = originReplace(out, HUD_BOLD, 1)
-    out = originReplace(out, Regex("`"), null)
-    return out
 }
 
 internal fun formatLocalHudPage(pages: List<String>, pageIndex: Int, speaking: Boolean = false, streaming: Boolean = false): String {

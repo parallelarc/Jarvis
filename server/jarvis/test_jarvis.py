@@ -436,6 +436,16 @@ class VoiceQuestionTests(unittest.TestCase):
         saved = json.loads(Path(audio["path"]).with_suffix(".context.txt").read_text())
         self.assertEqual(saved["pageText"], snapshot["pageText"])
 
+    def test_history_time_is_optional_and_never_borrowed_from_another_recording(self):
+        from media_history import history_segments
+        voice = {"type": "userMessage", "content": [{"type": "localAudio", "path": "utt_test.wav"}]}
+        first, second = history_segments([{"startedAt": 1700000000, "items": [voice, voice]}])
+        self.assertEqual(first["startedAtMs"], 1700000000000)
+        self.assertIsNone(second["startedAtMs"])
+        for invalid in (None, -1, 2345, True, "1700000000123"):
+            segment, = history_segments([{"startedAtMs": invalid, "items": [voice]}])
+            self.assertIsNone(segment["startedAtMs"])
+
     def test_delayed_nested_photo_stays_with_its_request(self):
         def envelope(value):
             return {"content": [{"type": "text", "text": json.dumps(value)},
@@ -460,6 +470,8 @@ class VoiceQuestionTests(unittest.TestCase):
             tool["result"] = {**envelope(envelope(envelope(photo))), "structuredContent": photo}
             first, later = self.client.get("/api/v1/history", headers=AUTH).json()["turns"]
             self.assertEqual(first["bridgeTurnId"], "first")
+            self.assertEqual(first["startedAtMs"], 1700000000000)
+            self.assertEqual(later["startedAtMs"], 1700000002000)
             self.assertEqual(first["images"], [{"filename": "example.jpg", "exists": False}])
             self.assertEqual(first["tools"], ["glasses_get_photo"])
             self.assertEqual(later["images"], [])
@@ -470,6 +482,44 @@ class VoiceQuestionTests(unittest.TestCase):
             tool["result"] = result
             history = self.client.get("/api/v1/history", headers=AUTH).json()["turns"]
             self.assertFalse(any(row["images"] for row in history))
+
+    def test_content_v1_is_opt_in_and_hud_and_history_share_the_answer(self):
+        from jarvisd import CONTENT_HINT
+        self.ws.send_json({**PHONE_DEVICE_STATE, "contentVersion": 1})
+        self.question()
+        input_note = self.peer.calls_for("turn/start")[0]["input"][0]["text"]
+        self.assertIn(CONTENT_HINT, input_note)
+        self.assertEqual(strip_system_context_notes(input_note), ("", True))
+        self.assertNotIn("imageRef", self.client.get("/api/v1/history", headers=AUTH).json()["turns"][0]["question"])
+
+    def test_attachment_reference_survives_history_and_a_late_image_cannot_replace_it(self):
+        from unittest.mock import patch
+        folder = self.state.audio_cache_dir.parent
+        self.state.device["contentVersion"] = 1
+        self.state.turn_id = "photo"
+        self.state.begin_content("photo")
+        path = folder / "source.jpg"
+        path.write_bytes(b"fixture")
+        result = {"ok": True, "savedPath": str(path)}
+        with patch("jarvisd.PHOTO_CACHE_DIR", folder):
+            self.client.portal.call(self.state.attach_result, "photo", result)
+            received = self.log.wait_for(lambda m: m["type"] == "chat.attachments")
+            self.assertEqual(received["turnId"], "photo")
+            self.assertRegex(result["imageRef"], r"^图[0-9a-f]{12}$")
+            caption = "![本轮图片](" + result["imageRef"] + ")"
+            self.peer.items = [
+                {"type": "mcpToolCall", "server": "jarvis_glasses", "tool": "glasses_get_photo",
+                 "result": {"structuredContent": result}}, {"type": "agentMessage", "text": caption},
+            ]
+            entry = self.client.get("/api/v1/history", headers=AUTH).json()["turns"][0]
+            self.assertEqual(entry["images"], received["images"])
+            self.assertEqual(entry["answer"], caption)
+            self.assertNotIn(str(folder), json.dumps(received))
+            self.state.turn_id = "new"
+            self.state.begin_content("new")
+            self.client.portal.call(self.state.attach_result, "photo", dict(result))
+            self.client.portal.call(self.state.attach_result, "new", dict(result, ok=False))
+            self.assertEqual(self.state.reply_images("new"), [])
 
     def test_video_is_related_to_the_voice_segment_that_requested_it(self):
         self.peer.items = [
@@ -889,6 +939,24 @@ class VoiceQuestionTests(unittest.TestCase):
 
 
 class JarvisHubTests(unittest.TestCase):
+    def test_versioned_hud_documents_keep_plain_fallback_and_negotiate_cursor(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        state.send_json = AsyncMock(return_value=True)
+        document = "### 趋势 · 价格\n- 周一：3元\n- 周二：4元"
+        asyncio.run(state.present_hud_document(document))
+        self.assertNotIn("document", state.send_json.call_args.kwargs)
+        state.device["contentVersion"] = 1
+        asyncio.run(state.present_hud_document(document, page_index=3))
+        fields = state.send_json.call_args.kwargs
+        self.assertEqual(fields["document"], document)
+        self.assertEqual(fields["requestedPage"], 3)
+        self.assertTrue(fields["turnId"].startswith("doc_"))
+        self.assertIn("价格", fields["text"])
+        self.assertTrue(state.adopt_hud_cursor(1, 2, ["第一页", "第二页"]))
+        self.assertEqual(state.hud_page_index, 1)
+
     def test_voice_snapshots_never_wait_for_subprocesses(self):
         from unittest.mock import patch
 
@@ -2624,6 +2692,16 @@ class JarvisHubTests(unittest.TestCase):
             state.adopt_hud_cursor(0, 2, bad)
             self.assertEqual((state.hud_page_index, len(state.hud_pages)), (1, 2))
 
+    def test_streamed_figure_never_speaks_the_attachment_key(self):
+        caption = "湖岸 (示意) " + "说明，" * 29
+        answer = "先看这张图。\n![" + caption + "](图1234567890af)\n图中的标记。"
+        stream = PhoneClauseStream()
+        clauses = [clause for char in answer for clause in stream.feed(char)] + stream.flush()
+        self.assertEqual("".join(c[1] for c in clauses), answer)
+        spoken = "".join(clean_for_tts(c[1]) for c in clauses)
+        self.assertIn(caption, spoken)
+        self.assertNotIn("1234567890af", spoken)
+
     def test_phone_clause_splitter_covers_the_answer_without_breaking_markdown(self) -> None:
         def check_cover(test: unittest.TestCase, clauses: list[tuple[int, str, int, int]], answer: str) -> list[str]:
             self.assertEqual([c[0] for c in clauses], list(range(len(clauses))))
@@ -3238,8 +3316,10 @@ class JarvisHubTests(unittest.TestCase):
         state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub(),
                                trusted_tailnet_ips={phone})
         headers = {"X-Jarvis-Discovery": "1"}
+        state.mac_name = lambda: "studio-mini"
         with TestClient(create_app(state), client=(phone, 50000)) as client:
             self.assertNotIn("phoneDiscovery", client.get("/api/v1/health").json())
+            self.assertNotIn("macName", client.get("/api/v1/health", headers=headers).json())
             self.assertFalse(client.get("/api/v1/health", headers=headers).json()["phoneDiscovery"])
             allowed = {phone}
             state.phone_discovery = allowed.__contains__
@@ -3251,7 +3331,12 @@ class JarvisHubTests(unittest.TestCase):
             self.assertFalse(state.device["phoneConnected"])
             allowed.add(phone)
             with client.websocket_connect("/ws/bridge", headers=headers) as ws:
-                self.assertEqual(ws.receive_json()["type"], "bridge.welcome")
+                welcome = ws.receive_json()
+                self.assertEqual(welcome["type"], "bridge.welcome")
+                self.assertEqual(welcome["macName"], "studio-mini")
+            state.mac_name = lambda: "renamed-mac"
+            with client.websocket_connect("/ws/bridge", headers=headers) as ws:
+                self.assertEqual(ws.receive_json()["macName"], "renamed-mac")
 
     def test_tailscale_intranet_token_free_auth_and_csrf_origin_guard(self) -> None:
         from starlette.websockets import WebSocketDisconnect

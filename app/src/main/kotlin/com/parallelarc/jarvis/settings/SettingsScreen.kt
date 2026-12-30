@@ -181,7 +181,7 @@ fun SettingsScreen(
             item(key = "jarvis") {
                 Column(Modifier.padding(top = 12.dp)) {
                     val macSummary = if (jSt.connected) {
-                        "已连接 · ${jSt.connectionMode(jCfg)}"
+                        "已连接 · ${jSt.connectionMode()}"
                     } else {
                         "未连接 · 自动查找中"
                     }

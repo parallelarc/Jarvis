@@ -56,7 +56,7 @@
 
 ## 本机验证
 
-在仓库根目录按[开发指南](../../../CONTRIBUTING.md)设置 JDK 和 Android SDK，Python 使用已安装 aiohttp 的环境。下列命令不连接设备。普通构建含镜片 Web App。添加实验开关的 Debug 单测还会编译校准实验的共享逻辑及测试。
+在仓库根目录按[手机构建说明](../../../README.md#android-构建与部署)设置 JDK 和 Android SDK，Python 使用已安装 aiohttp 的环境。下列命令不连接设备。普通构建含镜片 Web App。添加实验开关的 Debug 单测还会编译校准实验的共享逻辑及测试。
 
 ```sh
 node --test app/src/webProbe/test_lens.mjs
@@ -67,13 +67,15 @@ python3 -B -m unittest discover -s app/src/webProbe
   :app:testDebugUnitTest --tests '*.LabCardsTest' --tests '*.LocalCardsTest' --tests '*.LabPageTest' :app:assembleRelease
 ```
 
+浏览器用模拟回答检查富文本、图文、字段、折线、正负值柱形和旧版回退。真机升级后重新打开眼镜中的「Jarvis」。当前连接的心跳带上已绘制编号和页面支持的内容版本，手机匹配绘制回执后才报告 `device.lensContentVersion=1`，页面离开后清零。只收到手机的 `device.contentVersion=1` 不能证明眼镜页面已加载。按[内容协议](../../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#agent-内容展示协议-v1)对照同轮历史与佩戴时的实际画面，分别验证翻页、断线重开、图片迟到及恢复文字。
+
 只在本机预览时，先执行 `work=$(mktemp -d)` 在仓库外创建临时目录，再运行 `python3 -B app/src/webProbe/serve.py --endpoint "$work/endpoint"`。在本机浏览器打开文件中的地址，可查看四角、视窗尺寸和等待连接状态。这个地址仅供本机，不能注册到眼镜。完整图文测试需要同时接入手机端逻辑。
 
 ## 真机准备
 
 确认眼镜已配对，手机不在对话、录像或导入中。登记入口会尝试开启眼镜开发者模式。记录原开关、应用列表和配对状态，备份已安装的 APK 到仓库外。校准实验还需要未登录 Meta。
 
-按[开发指南](../../../CONTRIBUTING.md#3-覆盖安装到已有配对的手机)设置签名环境，使用上文的 `-PwebProbe=true` 构建命令。核对 `app/build/web-probe/outputs/apk/release/app-release.apk` 与已安装包的签名一致，使用 `adb install -r` 覆盖，保留应用数据和配对。普通构建不包含下面的命令入口。
+需要下列调试命令时，按[手机构建说明](../../../README.md#android-构建与部署)准备签名，执行 `app/deploy.sh --web-probe` 安装工具包。普通构建不包含这些命令。验证结束后按[清理步骤](#清理校准实验)恢复。
 
 在仓库根目录另开终端，读取工具包构建产物的应用标识，再使用 ADB 执行。每次设置写入后等 `ready=true`，发出 `read`，读完再用 `status` 核对。不要仅凭写请求已发送判断成功。命令需要有 DUMP 权限。
 
@@ -142,4 +144,4 @@ web_probe status
 
 手动退出网页，执行 `web_probe stop`。如本轮由用户临时授予了网页蓝牙权限，先撤销本轮新增授权，对照实验前备份回读原有列表，保留其他来源和原有权限。等交互空闲，回读设置后执行 `web_probe remove`，仅移除名称和保存地址都匹配的条目。再次回读，确认条目数已回到原值且 `registered=false`，再执行 `web_probe restore`。若返回 `restore requested`，等写入并回读后再执行一次 `restore` 清除备份。确认 `dev` 还原、`saved=false`、`running=false`。如遇条目不符或连接中断，保留备份，核对后再继续。
 
-停止测试服务，删除本轮端点文件。若保留实验包，确认没有仍在运行的实验。需要恢复普通包时，使用 `adb install -r` 覆盖装回同签名备份并核对配对与主连接。
+停止测试服务，删除本轮端点文件。用 `app/deploy.sh` 覆盖安装已验证的普通包，核对配对与主连接。用户要求保留实验包时，确认没有仍在运行的实验。

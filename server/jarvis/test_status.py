@@ -63,6 +63,18 @@ class HealthTests(unittest.IsolatedAsyncioTestCase):
 
 
 class StatusTests(unittest.TestCase):
+    def test_local_name_prefers_this_mac_and_works_without_tailscale(self):
+        net = handoff.Network(7, "local", frozenset(["other"]),
+                              names={"local": "studio-mini", "other": "other-mac"})
+        with patch("manage.os.uname") as uname:
+            self.assertEqual(manage.local_mac_name(net), "studio-mini")
+            uname.assert_not_called()
+            uname.return_value.nodename = "书房-Mac.local"
+            self.assertEqual(manage.local_mac_name(None), "书房-Mac")
+            for invalid in ("localhost", "bad\nname", "  "):
+                uname.return_value.nodename = invalid
+                self.assertEqual(manage.local_mac_name(None), "")
+
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(patch.object(hosts, "ROOT", self.root))
