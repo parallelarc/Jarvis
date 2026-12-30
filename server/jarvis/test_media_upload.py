@@ -1,0 +1,189 @@
+"""Exercise the HTTP media channel and the voice WebSocket together, without a real camera or speaker."""
+import asyncio
+import base64
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from starlette.testclient import TestClient
+
+from device_mcp.glasses import camera
+from jarvisd import JarvisHubState, create_app
+from media_upload import MAX_CHUNK
+from test_jarvis import (AUTH, BRIDGE_URL, PHONE_DEVICE_STATE, TEST_TOKEN, BridgeLog, FakeSpeechEngine,
+                         VoiceCaptureCodex, _fake_sof0_jpeg, _upload)
+
+MEDIA = "/api/v1/media"
+
+
+def receipt(raw, **fields):
+    return dict(ok=True, bytes=len(raw), sha256=hashlib.sha256(raw).hexdigest(), **fields)
+
+
+class MediaTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch("jarvisd.PHOTO_CACHE_DIR", self.root / "photos"))
+        self.state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=VoiceCaptureCodex(),
+                                    audio_cache_dir=self.root / "audio")
+        self.client = self.enterContext(TestClient(create_app(self.state)))
+        self.pool = self.enterContext(ThreadPoolExecutor(3))
+        self.connect()
+
+    def connect(self):
+        self.ws = self.enterContext(self.client.websocket_connect(BRIDGE_URL))
+        self.log = BridgeLog(self.ws)
+        self.ws.send_json({**PHONE_DEVICE_STATE, "assetTransfer": True, "mediaHttp": True})
+        self.ws.send_json({"type": "ping"})
+        self.assertIsNotNone(self.log.wait_for(lambda e: e["type"] == "pong"))
+
+    def start(self, action, kind, endpoint="camera", **args):
+        mark = self.log.mark()
+        self.response = self.pool.submit(self.client.post, "/internal/glasses/" + endpoint, headers=AUTH,
+                                         json=dict(action=action, **args))
+        command = self.log.wait_for(lambda ev: ev["type"] == kind, after=mark)
+        self.assertIsNotNone(command)
+        self.headers = {**AUTH, "X-Jarvis-Request": command["requestId"], "X-Jarvis-Ticket": command["mediaTicket"]}
+        self.addCleanup(self.cancel, command["requestId"])
+        return command
+
+    def cancel(self, req_id):
+        # Don't wait for a real camera timeout if an assertion failed midway.
+        if req_id in self.state.pending_rpc:
+            self.ws.send_json(dict(type="camera.result", requestId=req_id, ok=False, error="TEST_CANCEL"))
+
+    def send(self, data, offset=0, part=0, **headers):
+        h = {**self.headers, "X-Jarvis-Offset": str(offset), "X-Jarvis-Part": str(part), **headers}
+        return self.client.post(MEDIA, content=data, headers=h).status_code
+
+    def finish(self, **metadata):
+        self.assertEqual(200, self.send(json.dumps(metadata).encode(), part="done"))
+        result = self.response.result(timeout=4).json()
+        self.assertFalse(self.state.media_uploads)
+        return result
+
+    def test_slow_video_disk_does_not_block_audio_ack_heartbeat_or_reply(self):
+        self.state.turn_id = "original-turn"
+        command = self.start("video", "camera.asset", captureId="clip")
+        receiver = self.state.media_uploads[command["requestId"]].asset
+        raw = b"\0\0\0\x18ftypmp42" + bytes(MAX_CHUNK + 10)
+        started, release = threading.Event(), threading.Event()
+        write = receiver.write
+
+        def stalled_write(data):
+            started.set()
+            release.wait(timeout=6)
+            write(data)
+
+        with patch.object(receiver, "write", stalled_write):
+            sending = self.pool.submit(self.send, raw[:MAX_CHUNK])
+            try:
+                self.assertTrue(started.wait(2))
+                mark = self.log.mark()
+                self.ws.send_json({"type": "ping"})
+                self.ws.send_json(_upload("next-turn"))
+                for kind in ("pong", "mic.accepted", "tts.end"):
+                    self.assertIsNotNone(self.log.wait_for(lambda e: e["type"] == kind, after=mark, timeout=2), kind)
+                self.assertFalse(sending.done())
+            finally:
+                release.set()
+            self.assertEqual(sending.result(timeout=2), 200)
+        self.assertEqual(self.send(raw[MAX_CHUNK:], MAX_CHUNK), 200)
+        with patch("asset_transfer.video_info", return_value={"videoVerified": True, "audioTracks": 1}):
+            result = self.finish(**receipt(raw, captureId="clip"))
+        self.assertEqual(result["voiceTurn"], "original-turn")
+        self.assertEqual(Path(result["videoPath"]).read_bytes(), raw)
+        self.assertEqual(len(self.state.codex.asked_audio), 1)
+
+    def test_jpeg_retries_across_bridge_replacement_and_rejects_wrong_blocks(self):
+        raw = _fake_sof0_jpeg(1200, 1600) + bytes(120000)
+        cmd = self.start("fetch_hd", "camera.fetch_hd", captureId="one")
+        self.assertNotIn("jpegBase64", cmd)
+        self.assertEqual(self.send(raw, **{"X-Jarvis-Ticket": "wrong"}), 404)
+        self.assertEqual(self.send(raw, Authorization=""), 401)
+        self.assertEqual(self.send(bytes(MAX_CHUNK + 1)), 413)
+        self.assertEqual(self.send(raw, offset=7), 409)
+        self.assertEqual(self.send(raw[:8192]), 200)
+        self.assertEqual(self.send(b"changed"), 409)
+        self.connect()
+        self.assertEqual(self.send(raw[:8192]), 200)  # First response lost. Do not append twice.
+        self.assertEqual(self.send(raw[8192:], 8192), 200)
+        invalid = receipt(raw, captureId="wrong")
+        self.assertEqual(self.send(json.dumps(invalid).encode(), part="done"), 409)
+        result = self.finish(**receipt(raw, captureId="one"))
+        self.assertTrue(result["ok"])
+        self.assertEqual(base64.b64decode(result["jpegBase64"]), raw)
+        self.assertEqual(Path(result["savedPath"]).read_bytes(), raw)
+        self.assertEqual(self.send(raw), 404)
+
+    def test_explicit_original_is_separate_and_retains_the_requesting_turn(self):
+        self.state.turn_source, self.state.phase, self.state.turn_id = "voice", "thinking", "first"
+        jpeg = _fake_sof0_jpeg(1200, 1600)
+        self.start("fetch_hd", "camera.fetch_hd", captureId="photo", original=True)
+        self.state.turn_id = "interruption"
+        self.assertEqual(self.send(jpeg), 200)
+        data = receipt(jpeg, captureId="photo")
+        self.assertEqual(self.send(json.dumps(data).encode(), part="done"), 200)
+        req = self.log.wait_for(lambda e: e["type"] == "camera.asset")
+        self.assertIsNotNone(req)
+        self.addCleanup(self.cancel, req["requestId"])
+        self.assertEqual(req["voiceTurn"], "first")
+        self.assertEqual(req["captureId"], "photo")
+        self.assertNotEqual(req["mediaTicket"], self.headers["X-Jarvis-Ticket"])
+        self.assertEqual(self.send(jpeg), 404)
+        self.headers.update({"X-Jarvis-Request": req["requestId"], "X-Jarvis-Ticket": req["mediaTicket"]})
+        heic = b"\0\0\0\x18ftypheic" + bytes(32000)
+        self.assertEqual(self.send(heic), 200)
+        result = self.finish(**receipt(heic, captureId="photo", source="original"))
+        self.assertEqual(result["voiceTurn"], "first")
+        self.assertEqual(Path(result["savedPath"]).read_bytes(), jpeg)
+        self.assertEqual(Path(result["originalPath"]).read_bytes(), heic)
+
+    def test_broken_original_is_not_published_and_temporary_file_is_removed(self):
+        self.start("video", "camera.asset", captureId="clip")
+        self.assertEqual(self.send(b"\0\0\0\x18ftypmp42"), 200)
+        result = self.finish(**receipt(b"other", captureId="clip"))
+        self.assertFalse(result["delivered"])
+        self.assertEqual(result["error"], "INCOMPLETE_ASSET")
+        self.assertFalse(list((self.root / "assets").iterdir()))
+
+    def test_ordered_frames_require_a_matching_digest_per_frame(self):
+        self.start("video_clip", "band.control", endpoint="band", durationSec=2)
+        frames = [_fake_sof0_jpeg(800, 600), _fake_sof0_jpeg(1600, 900)]
+        for i, data in enumerate(frames):
+            self.assertEqual(self.send(data, part=i), 200)
+        bad = dict(ok=True, captureId="clip", frames=[receipt(d) for d in reversed(frames)])
+        self.assertEqual(self.send(json.dumps(bad).encode(), part="done"), 409)
+        result = self.finish(ok=True, captureId="clip", frames=[receipt(d) for d in frames])
+        self.assertEqual([Path(p).read_bytes() for p in result["savedPaths"]], frames)
+
+    def test_display_download_is_private_bounded_and_expires_after_display_receipt(self):
+        raw = b"\x89PNG\r\n\x1a\n" + bytes(MAX_CHUNK)
+        cmd = self.start("show_image", "glasses.control", endpoint="control",
+                         imageBase64=base64.b64encode(raw).decode())
+        self.assertNotIn("imageBase64", cmd)
+        self.assertEqual(cmd["imageBytes"], len(raw))
+        self.assertEqual(self.send(b"invalid"), 404)
+        headers = {**self.headers, "X-Jarvis-Offset": "0"}
+        self.assertEqual(self.client.get(MEDIA, headers={**headers, "X-Jarvis-Ticket": "bad"}).status_code, 404)
+        first = self.client.get(MEDIA, headers=headers)
+        self.assertEqual(len(first.content), MAX_CHUNK)
+        self.assertEqual(first.headers.get("cache-control"), "no-store")
+        headers["X-Jarvis-Offset"] = str(len(first.content))
+        self.assertEqual(first.content + self.client.get(MEDIA, headers=headers).content, raw)
+        self.ws.send_json(dict(type="rpc.result", requestId=cmd["requestId"], ok=True, drawn=True))
+        self.assertTrue(self.response.result(timeout=2).json()["drawn"])
+        self.assertEqual(self.client.get(MEDIA, headers=headers).status_code, 404)
+
+    def test_original_is_opt_in_for_both_photo_tools(self):
+        with patch.object(camera, "post_json", AsyncMock(return_value={"ok": False})) as rpc:
+            for tool in (camera.glasses_take_photo, camera.glasses_get_photo):
+                asyncio.run(tool())
+                self.assertFalse(rpc.await_args.args[1]["original"])
+                asyncio.run(tool(original=True))
+                self.assertTrue(rpc.await_args.args[1]["original"])

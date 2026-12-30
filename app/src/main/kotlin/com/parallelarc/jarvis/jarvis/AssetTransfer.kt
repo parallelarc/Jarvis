@@ -10,8 +10,6 @@ import com.parallelarc.jarvis.core.media.Kept
 import com.parallelarc.jarvis.core.media.MediaImport
 import java.io.File
 import java.io.InputStream
-import java.security.MessageDigest
-import java.util.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -19,29 +17,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.WebSocket
 import org.json.JSONObject
-
-internal const val ASSET_CHUNK_BYTES = 192 * 1024
-
-/** Keep large assets out of the websocket send queue. Only the matching RPC may consume chunks. */
-internal suspend fun streamAsset(
-    source: InputStream,
-    receipt: JSONObject,
-    send: suspend (Long, String) -> Unit,
-): JSONObject {
-    val digest = MessageDigest.getInstance("SHA-256")
-    val buffer = ByteArray(ASSET_CHUNK_BYTES)
-    var offset = 0L
-    while (true) {
-        val n = source.read(buffer)
-        if (n < 0) break
-        if (n == 0) continue
-        digest.update(buffer, 0, n)
-        send(offset, Base64.getEncoder().encodeToString(if (n == buffer.size) buffer else buffer.copyOf(n)))
-        offset += n
-    }
-    require(offset > 0)
-    return receipt.put("bytes", offset).put("sha256", digest.digest().joinToString("") { "%02x".format(it) })
-}
 
 /** Only the gallery copy of a Display recording contains the composited HUD. */
 internal fun openCaptureSource(
@@ -62,10 +37,14 @@ internal fun openCaptureSource(
     return if (original.isFile) original.inputStream() to "original" else null
 }
 
+/** Snapshot the identifier and its bytes together so a later shutter cannot replace a requested still. */
+internal class LivePhoto(val handle: String, val bytes: ByteArray, val heic: Boolean, val takenAt: Long)
+
 internal class AssetTransfer(
     private val context: Context,
     private val media: MediaImport,
     private val shutter: Shutter,
+    private val livePhoto: () -> LivePhoto?,
     private val ready: (WebSocket) -> Boolean,
 ) {
     private data class Recording(val before: Set<String>, val startedMs: Long, val voiceTurn: String) {
@@ -83,7 +62,7 @@ internal class AssetTransfer(
         recording = null
     }
 
-    suspend fun request(ws: WebSocket, msg: JSONObject) {
+    suspend fun request(ws: WebSocket, msg: JSONObject, upload: MediaTransfer?) {
         val id = msg.getString("requestId")
         val result = JSONObject().put("type", "camera.result").put("requestId", id)
         fun fail(code: String) { result.put("ok", false).put("error", code) }
@@ -131,33 +110,34 @@ internal class AssetTransfer(
             }
             result.put("captureId", handle)
             if (!ready(ws)) return fail("BRIDGE_CHANGED")
-            val kept = when (val outcome = imported(handle, video)) {
-                is CaptureImport.Failed -> return fail(outcome.code)
-                is CaptureImport.Ready -> outcome.kept
+            val still = livePhoto()?.takeIf { !video && it.handle == handle && it.heic }
+            val stream = if (still != null) {
+                result.put("source", "original").put("takenAt", still.takenAt)
+                still.bytes.inputStream()
+            } else {
+                val kept = when (val outcome = imported(handle, video)) {
+                    is CaptureImport.Failed -> return fail(outcome.code)
+                    is CaptureImport.Ready -> outcome.kept
+                }
+                val (input, sourceKind) = openCaptureSource(media.index.originals(kept.handle), video) {
+                    context.contentResolver.openInputStream(Uri.parse(kept.uri))
+                } ?: return fail("SOURCE_UNAVAILABLE")
+                result.put("source", sourceKind).put("takenAt", kept.takenAt)
+                input
             }
-            val (stream, sourceKind) = openCaptureSource(media.index.originals(kept.handle), video) {
-                context.contentResolver.openInputStream(Uri.parse(kept.uri))
-            } ?: return fail("SOURCE_UNAVAILABLE")
-            result.put("source", sourceKind)
-                .put("takenAt", kept.takenAt)
             stream.use { input ->
                 withTimeoutOrNull(165_000L) {
-                    streamAsset(input, result) { offset, payload ->
-                        while (ws.queueSize() > 1024 * 1024 && ready(ws)) delay(25)
-                        check(ready(ws))
-                        check(ws.send(JSONObject().put("type", "camera.chunk").put("requestId", id)
-                            .put("captureId", handle).put("offset", offset).put("data", payload).toString()))
-                    }
+                    checkNotNull(upload).file(input, result)
+                    upload.finish(result.put("ok", true))
                 } ?: return fail("TRANSFER_TIMEOUT")
             }
-            result.put("ok", true)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             fail("ASSET_TRANSFER_FAILED")
         } finally {
             lock.unlock()
-            ws.send(result.toString())
+            if (upload == null || !result.optBoolean("ok")) ws.send(result.toString())
         }
     }
 

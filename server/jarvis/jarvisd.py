@@ -43,6 +43,7 @@ from codex_hub import (
 )
 from voice_archive import VoiceArchive, voice_context
 from asset_transfer import AssetReceiver
+from media_upload import MAX_CHUNK, MediaUpload, carries_media
 from portal_probe import PortalProbe
 from voice_questions import QUESTION_HINT, LensChoice, PendingRecording, Prompt
 from speech_engine import (
@@ -58,6 +59,8 @@ from speech_engine import (
 )
 
 PORT = int(os.getenv("JARVIS_PORT", "18768"))
+# Includes camera import. Leave room for the optional original within the 480 s MCP budget.
+IMAGE_TRANSFER_SECONDS = 165.0
 
 
 def resolve_audio_cache_dir(app_support: Path = APP_SUPPORT) -> Path:
@@ -708,6 +711,8 @@ class JarvisHubState:
         self.active_turn_task: asyncio.Task | None = None
         self.pending_rpc: dict[str, asyncio.Future] = {}
         self.asset_receivers: dict[str, AssetReceiver] = {}
+        self.media_uploads: dict[str, MediaUpload] = {}
+        self.media_downloads: dict[str, tuple[str, str, bytes]] = {}
         self.archive = VoiceArchive(self.audio_cache_dir)
         self._upload_lock = asyncio.Lock()
         self._awaiting_registry: set[str] = set()
@@ -1823,19 +1828,22 @@ class JarvisHubState:
     async def _snap_and_cache_photo(self, high_res: bool = False, *, for_ai_context: bool = True) -> dict[str, Any]:
         res = await self.call_bridge_rpc(
             "camera.snap",
-            timeout=90.0 if high_res else 45.0,
+            timeout=IMAGE_TRANSFER_SECONDS if self.device.get("mediaHttp") else (90.0 if high_res else 45.0),
             highRes=high_res,
             forAiContext=for_ai_context,
         )
-        saved = self._persist_photo_result(res, default_suffix="hd" if res.get("isHd") else "preview")
-        return _vision_result(saved) if for_ai_context else saved
+        saved = await asyncio.to_thread(self._persist_photo_result, res, default_suffix="hd" if res.get("isHd") else "preview")
+        return await asyncio.to_thread(_vision_result, saved) if for_ai_context else saved
 
     async def _fetch_photo(self, capture_id: str = "latest") -> dict[str, Any]:
         # Use the glasses index, never the general phone gallery.
-        result = await self.call_bridge_rpc("camera.fetch_hd", timeout=90.0, captureId=capture_id)
+        result = await self.call_bridge_rpc(
+            "camera.fetch_hd", timeout=IMAGE_TRANSFER_SECONDS if self.device.get("mediaHttp") else 90.0, captureId=capture_id,
+        )
         if result.get("ok") and capture_id != "latest" and result.get("captureId") != capture_id:
             return {"ok": False, "error": "CAPTURE_ID_MISMATCH"}
-        return _vision_result(self._persist_photo_result(result, default_suffix="hd"))
+        saved = await asyncio.to_thread(self._persist_photo_result, result, default_suffix="hd")
+        return await asyncio.to_thread(_vision_result, saved)
 
     def _persist_photo_result(self, res: dict[str, Any], default_suffix: str = "preview") -> dict[str, Any]:
         res.pop("savedPath", None)
@@ -2619,14 +2627,15 @@ class JarvisHubState:
             hud = f"● 正在听 {mm:02d}:{ss:02d}\n{line1}" + (f"\n{line2}" if line2 else "")
             await self.push_hud(hud)
 
-    async def transfer_asset(self, action: str, capture_id: str = "", duration: int = 0) -> dict:
+    async def transfer_asset(self, action: str, capture_id: str = "", duration: int = 0,
+                             *, voice_turn: str | None = None) -> dict:
         if not self.device.get("assetTransfer"):
             return {"ok": False, "error": "ASSET_TRANSFER_UNAVAILABLE", "delivered": False}
         if action in ("photo", "video") and not capture_id.strip():
             return {"ok": False, "error": "CAPTURE_ID_REQUIRED", "delivered": False}
         if action == "timed" and not 1 <= duration <= 120:
             return {"ok": False, "error": "INVALID_DURATION", "delivered": False}
-        owner = self.turn_id
+        owner = self.turn_id if voice_turn is None else voice_turn
         receiver = None
         try:
             if action != "start":
@@ -2650,19 +2659,48 @@ class JarvisHubState:
                               *, receiver: AssetReceiver | None = None, **fields: Any) -> dict[str, Any]:
         if self.bridge_ws is None:
             raise RuntimeError("Android 手机未连接 jarvisd")
+        image = None
+        if self.device.get("mediaHttp") and msg_type == "glasses.control" and fields.get("action") == "show_image":
+            owner = self.bridge_ws
+            image = await asyncio.to_thread(base64.b64decode, fields.pop("imageBase64"), validate=True)
+            if self.bridge_ws is not owner or not 0 < len(image) <= 8 * 1024 * 1024:
+                return {"ok": False, "error": "IMAGE_CANCELLED"}
         req_id = secrets.token_hex(6)
         fut: asyncio.Future = asyncio.get_running_loop().create_future()
         self.pending_rpc[req_id] = fut
-        if receiver is not None:
+        upload = None
+        if image is not None:
+            peer = self.bridge_ws.client.host if self.bridge_ws.client else ""
+            fields["mediaTicket"] = secrets.token_urlsafe(32)
+            fields["imageBytes"] = len(image)
+            self.media_downloads[req_id] = (peer, fields["mediaTicket"], image)
+        elif self.device.get("mediaHttp") and carries_media(msg_type, fields):
+            peer = self.bridge_ws.client.host if self.bridge_ws.client else ""
+            upload = MediaUpload(peer, receiver, fields.get("captureId", ""))
+            self.media_uploads[req_id] = upload
+            fields["mediaTicket"] = upload.ticket
+        elif receiver is not None:
+            # Older phones still use the original WebSocket protocol.
             self.asset_receivers[req_id] = receiver
         try:
             ok = await self.send_json(msg_type, requestId=req_id, **fields)
             if not ok:
                 raise RuntimeError("发送指令到 Android 失败")
-            return await asyncio.wait_for(fut, timeout=timeout)
+            try:
+                return await asyncio.wait_for(fut, timeout=timeout)
+            except asyncio.TimeoutError:
+                if upload:
+                    return {"ok": False, "error": "MEDIA_UPLOAD_TIMEOUT"}
+                raise
         finally:
             self.pending_rpc.pop(req_id, None)
+            self.media_downloads.pop(req_id, None)
             self.asset_receivers.pop(req_id, None)
+            if upload:
+                self.media_uploads.pop(req_id, None)
+                # Never close the destination under a worker writing the last block.
+                async with upload.lock:
+                    pass
 
 
 def create_app(state: JarvisHubState) -> Starlette:
@@ -2689,6 +2727,59 @@ def create_app(state: JarvisHubState) -> Starlette:
         if not state.check_auth(request.headers.get("authorization", ""), request.query_params.get("token", "")):
             return JSONResponse({"ok": False, "error": "UNAUTHORIZED"}, status_code=401)
         return None
+
+    async def media_transfer(request: Request) -> Response:
+        # Only the authenticated peer that received the command can use its short-lived ticket.
+        req_id = request.headers.get("x-jarvis-request", "")
+        ticket = request.headers.get("x-jarvis-ticket", "")
+        future = state.pending_rpc.get(req_id)
+        upload = state.media_uploads.get(req_id) if request.method == "POST" else None
+        download = state.media_downloads.get(req_id) if request.method == "GET" else None
+        if not (upload or download) or not future or future.done():
+            return JSONResponse({"error": "TRANSFER_NOT_ACTIVE"}, status_code=404)
+        peer, expected = (upload.peer, upload.ticket) if upload else download[:2]
+        if (not request.client or peer != request.client.host or not ticket.isascii()
+                or not secrets.compare_digest(ticket, expected)):
+            return JSONResponse({"error": "TRANSFER_NOT_ACTIVE"}, status_code=404)
+        if err := await asyncio.to_thread(require_auth, request):
+            return err
+        if download:
+            try:
+                offset = int(request.headers["x-jarvis-offset"])
+            except (KeyError, ValueError):
+                offset = -1
+            if not 0 <= offset < len(download[2]) or future.done():
+                return JSONResponse({"error": "INVALID_OFFSET"}, status_code=416)
+            return Response(download[2][offset:offset + MAX_CHUNK], media_type="application/octet-stream",
+                            headers={"Cache-Control": "no-store"})
+        part = request.headers.get("x-jarvis-part", "")
+        done = part == "done"
+        limit = 64 * 1024 if done else MAX_CHUNK
+        raw = bytearray()
+        async for block in request.stream():
+            if len(raw) + len(block) > limit:
+                return JSONResponse({"error": "BLOCK_TOO_LARGE"}, status_code=413)
+            raw.extend(block)
+        async with upload.lock:
+            if future.done() or state.media_uploads.get(req_id) is not upload:
+                return JSONResponse({"error": "UPLOAD_NOT_ACTIVE"}, status_code=404)
+            try:
+                if done:
+                    work = asyncio.to_thread(upload.receipt, bytes(raw))
+                else:
+                    work = asyncio.to_thread(upload.append, int(part), int(request.headers["x-jarvis-offset"]), bytes(raw))
+                task = asyncio.create_task(work)
+                try:
+                    result = await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    await task
+                    raise
+            except (KeyError, ValueError, OSError, RecursionError) as exc:
+                code = str(exc) if isinstance(exc, ValueError) and re.fullmatch("[A-Z_]+", str(exc)) else "INVALID_UPLOAD"
+                return JSONResponse({"error": code}, status_code=409)
+            if done and not future.done():
+                future.set_result(result)
+            return JSONResponse({"ok": True})
 
     async def health(request: Request) -> JSONResponse:
         if not state.online():
@@ -3028,17 +3119,17 @@ def create_app(state: JarvisHubState) -> Starlette:
                 n_frames = max(1, min(int(body.get("extractFrames", 4)), 6))
                 res = await state.call_bridge_rpc(
                     "camera.video_clip",
-                    timeout=float(dur) + 50.0,
+                    timeout=IMAGE_TRANSFER_SECONDS if state.device.get("mediaHttp") else float(dur) + 50.0,
                     durationSec=dur,
                     extractFrames=n_frames,
                 )
-                res = state._persist_multi_frame_result(res, default_prefix="videoclip")
-                return JSONResponse(_vision_result(res))
+                res = await asyncio.to_thread(state._persist_multi_frame_result, res, default_prefix="videoclip")
+                return await asyncio.to_thread(lambda: JSONResponse(_vision_result(res)))
             if action == "enable_robusta":
                 res = await state.call_bridge_rpc("camera.enable_robusta", timeout=360.0)
                 return JSONResponse(res)
             if action == "latest_phone":
-                return JSONResponse(await state._fetch_photo())
+                return await asyncio.to_thread(JSONResponse, await state._fetch_photo())
             if action == "fetch_hd":
                 res = await state._fetch_photo(str(body.get("captureId") or "latest"))
             elif action == "snap":
@@ -3048,19 +3139,19 @@ def create_app(state: JarvisHubState) -> Starlette:
             if owner:
                 res["voiceTurn"] = owner
             if res.get("ok") and res.get("captureId") and body.get("original"):
-                original = await state.transfer_asset("photo", res["captureId"])
+                original = await state.transfer_asset("photo", res["captureId"], voice_turn=owner)
                 if original.get("delivered"):
                     res["originalPath"] = original["originalPath"]
                 else:
                     res["originalError"] = original.get("error")
-            return JSONResponse(res)
+            return await asyncio.to_thread(JSONResponse, res)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
     async def internal_glasses_control(request: Request) -> JSONResponse:
         if err := require_localhost(request):
             return err
-        body = await request.json()
+        body = await asyncio.to_thread(json.loads, await request.body())
         action = str(body.get("action", ""))
         default_timeout = 180.0 if action in ("config_read", "config_set") else 15.0
         timeout = float(body.pop("_timeout", default_timeout))
@@ -3084,17 +3175,21 @@ def create_app(state: JarvisHubState) -> Starlette:
                 else (35.0 if action == "take_photo" else 20.0)
             )
         )
+        if state.device.get("mediaHttp") and action in ("take_photo", "video_clip"):
+            default_timeout = IMAGE_TRANSFER_SECONDS
         timeout = float(body.pop("_timeout", default_timeout))
         try:
             res = await state.call_bridge_rpc("band.control", timeout=timeout, **body)
             if action == "take_photo":
-                res = state._persist_photo_result(
-                    res,
+                res = await asyncio.to_thread(
+                    state._persist_photo_result, res,
                     default_suffix="band_hd" if res.get("isHd") else "band_preview",
                 )
             elif action == "video_clip":
-                res = state._persist_multi_frame_result(res, default_prefix="band_videoclip")
-            return JSONResponse(_vision_result(res) if action in ("take_photo", "video_clip") else res)
+                res = await asyncio.to_thread(state._persist_multi_frame_result, res, default_prefix="band_videoclip")
+            if action in ("take_photo", "video_clip"):
+                return await asyncio.to_thread(lambda: JSONResponse(_vision_result(res)))
+            return JSONResponse(res)
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
@@ -3138,10 +3233,10 @@ def create_app(state: JarvisHubState) -> Starlette:
         old_ws = state.bridge_ws
         state.last_playback = None
         state.cancel_question()
-        state.device.update(voiceQuestions=False, assetTransfer=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
+        state.device.update(voiceQuestions=False, assetTransfer=False, mediaHttp=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
         if old_ws is not None:
-            for pending in state.pending_rpc.values():
-                if not pending.done():
+            for req_id, pending in state.pending_rpc.items():
+                if req_id not in state.media_uploads and not pending.done():
                     pending.set_exception(ConnectionError("Android bridge replaced"))
             if state.phase in ("thinking", "speaking"):
                 await state.stop_presentation(notify=False)
@@ -3209,6 +3304,7 @@ def create_app(state: JarvisHubState) -> Starlette:
                         "voiceQuestions",
                         "conversationEnd",
                         "assetTransfer",
+                        "mediaHttp",
                         "fullDuplexBargeIn",
                         "audioInput",
                     ):
@@ -3486,6 +3582,12 @@ def create_app(state: JarvisHubState) -> Starlette:
                     req_id = ev.get("requestId", "")
                     fut = state.pending_rpc.get(req_id)
                     if fut is not None and not fut.done():
+                        if req_id in state.media_uploads:
+                            # A small error is allowed before upload (e.g. camera busy).
+                            # Never treat a WebSocket payload as delivery.
+                            if ev.get("ok") is not False:
+                                continue
+                            ev = {k: ev[k] for k in ("ok", "captureId", "error", "recording", "recordingTurn") if k in ev}
                         fut.set_result(ev)
                 elif kind == "ping":
                     await state.send_json("pong", ts=ev.get("ts"))
@@ -3496,7 +3598,7 @@ def create_app(state: JarvisHubState) -> Starlette:
             if state.bridge_ws is ws:
                 state.cancel_question()
                 state.bridge_ws = None
-                state.device.update(voiceQuestions=False, assetTransfer=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
+                state.device.update(voiceQuestions=False, assetTransfer=False, mediaHttp=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
                 state.device["phoneConnected"] = False
                 state.device["glassesConnected"] = False
                 # The next bridge may be an older build that still streams PCM and plays server-synthesized audio.
@@ -3514,8 +3616,8 @@ def create_app(state: JarvisHubState) -> Starlette:
                         state.mic_ready_event.set()
                 elif state.phase in ("speaking", "thinking"):
                     await state.stop_presentation(notify=False)
-                for fut in state.pending_rpc.values():
-                    if not fut.done():
+                for req_id, fut in state.pending_rpc.items():
+                    if req_id not in state.media_uploads and not fut.done():
                         fut.set_exception(ConnectionError("Android bridge disconnected"))
 
     @contextlib.asynccontextmanager
@@ -3549,6 +3651,7 @@ def create_app(state: JarvisHubState) -> Starlette:
 
     routes = [
         Route("/api/v1/health", health, methods=["GET"]),
+        Route("/api/v1/media", media_transfer, methods=["GET", "POST"]),
         Route("/api/v1/status", get_status, methods=["GET"]),
         Route("/api/v1/talk/toggle", post_toggle, methods=["POST"]),
         Route("/api/v1/talk/start", post_start, methods=["POST"]),

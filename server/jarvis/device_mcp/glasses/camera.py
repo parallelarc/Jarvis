@@ -39,25 +39,25 @@ def media_result(data: dict) -> list[TextContent | ImageContent | ResourceLink]:
 
 
 @service.tool("direct")
-async def glasses_take_photo(high_res: bool = True) -> list[TextContent | ImageContent | ResourceLink]:
-    """按需拍摄当前视角。默认取高清图与可用原件，另附识图 JPEG。originalError 表示未取到原件。失败但有 captureId 时保留编号，后续使用 glasses_get_photo，不要重拍。"""
+async def glasses_take_photo(high_res: bool = True, original: bool = False) -> list[TextContent | ImageContent | ResourceLink]:
+    """按需拍摄当前视角。默认高清拍摄，返回识图 JPEG。需要原件时传 original=true，一并取回可用的 HEIC。originalError 表示未取到原件。失败但有 captureId 时保留编号，后续使用 glasses_get_photo，不要重拍。"""
     data = await post_json(
         "/internal/glasses/camera",
-        {"action": "snap", "highRes": high_res, "original": high_res},
-        timeout=410.0 if high_res else 55.0,
+        {"action": "snap", "highRes": high_res or original, "original": original},
+        timeout=475.0 if original else 175.0,
     )
     return media_result(data)
 
 
 @service.tool("read")
-async def glasses_get_photo(capture_id: str = "latest") -> list[TextContent | ImageContent | ResourceLink]:
-    """按 capture_id 读取眼镜照片，含已导入手机的资产。latest 表示最新一张。识图 JPEG 与原件交付情况分别报告。"""
+async def glasses_get_photo(capture_id: str = "latest", original: bool = False) -> list[TextContent | ImageContent | ResourceLink]:
+    """按 capture_id 读取眼镜照片，含已导入手机的资产。latest 表示最新一张。默认只取识图 JPEG。需要原件或核对细节时传 original=true，另取可用的 HEIC，交付情况分别报告。"""
     if not capture_id.strip():
         return media_result({"ok": False, "error": "CAPTURE_ID_REQUIRED"})
     data = await post_json(
         "/internal/glasses/camera",
-        {"action": "fetch_hd", "captureId": capture_id, "original": True},
-        timeout=410.0,
+        {"action": "fetch_hd", "captureId": capture_id, "original": original},
+        timeout=475.0 if original else 175.0,
     )
     return media_result(data)
 

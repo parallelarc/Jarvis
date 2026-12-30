@@ -89,6 +89,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -437,11 +438,11 @@ class JarvisBridge @Inject constructor(
     private val openSessionsPrefLock = Any()
     @Volatile private var speakerJob: Job? = null
     @Volatile private var speakerQueue: Channel<ByteArray>? = null
-    @Volatile private var lastLiveCaptureId: String = ""
-    @Volatile private var lastLiveRawBytes: ByteArray? = null
-    @Volatile private var lastLiveHeic: Boolean = false
-    @Volatile private var lastLiveTakenAt: Long = 0L
-    private val assetTransfer = AssetTransfer(context, media, shutter) { it === socket && hasGlasses() }
+    @Volatile private var lastLivePhoto: LivePhoto? = null
+    private val mediaLane = Mutex()
+    private val assetTransfer = AssetTransfer(context, media, shutter, { lastLivePhoto }) {
+        it === socket && hasGlasses()
+    }
     private val programmaticCapturesInFlight = AtomicInteger(0)
     @Volatile private var bgSyncJob: Job? = null
     @Volatile private var activeWakeInteractionId: String = ""
@@ -1409,6 +1410,7 @@ class JarvisBridge @Inject constructor(
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finish()
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    if (socket === webSocket) eventLog.add("Bridge: ${t.javaClass.simpleName}")
                     val denied = response?.code == 401 || response?.code == 403
                     finish(if (denied) Handshake.DENIED else Handshake.FAILED)
                 }
@@ -1517,6 +1519,7 @@ class JarvisBridge @Inject constructor(
             .put("ttsBackend", _speechVoice.value.backend)
             .put("voiceQuestions", true)
             .put("assetTransfer", true)
+            .put("mediaHttp", true)
             .put("conversationEnd", true)
             .put("fullDuplexBargeIn", _config.value.fullDuplexBargeIn)
             .put("audioInput", "codex_direct")
@@ -1529,6 +1532,47 @@ class JarvisBridge @Inject constructor(
     private fun markVoiceUploadAcked(turnId: String) {
         if (pendingVoiceUpload?.turnId == turnId) pendingVoiceUpload = null
         scope.launch(Dispatchers.IO) { voiceOutbox.acknowledge(turnId) }
+    }
+
+    private fun launchMedia(ws: WebSocket, msg: JSONObject, work: suspend (MediaTransfer) -> Unit) {
+        val route = connectedRoute ?: return
+        if (socket !== ws) return
+        val id = msg.getString("requestId")
+        val ticket = msg.optString("mediaTicket")
+        if (ticket.isBlank()) {
+            sendCameraError(ws, id, "MEDIA_UPGRADE_REQUIRED")
+            return
+        }
+        val host = voiceDestination
+        val upload = MediaTransfer(route, id, ticket, mediaLane, voiceBusy = {
+            val current = _state.value
+            current.phase == JarvisPhase.STARTING || current.phase == JarvisPhase.RECORDING ||
+                (current.phase == JarvisPhase.THINKING && pendingVoiceUpload?.turnId == current.turnId)
+        }, allowed = { _config.value.enabled && voiceDestination == host && hasGlasses() })
+        scope.launch {
+            try {
+                work(upload)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                sendCameraError(ws, id, "MEDIA_UPLOAD_FAILED")
+            }
+        }
+    }
+
+    private suspend fun sendImages(ws: WebSocket, id: String, payload: JSONObject, upload: MediaTransfer) {
+        val handle = payload.optString("captureId")
+        if (!payload.optBoolean("ok")) return sendCameraError(ws, id, payload.optString("error"), handle)
+        try {
+            if (withTimeoutOrNull(150_000L) { upload.images(payload) } == null) {
+                eventLog.add("Media: image upload timed out")
+                sendCameraError(ws, id, "MEDIA_UPLOAD_TIMEOUT", handle)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            sendCameraError(ws, id, "MEDIA_UPLOAD_FAILED", handle)
+        }
     }
 
     private fun handleServerJson(ws: WebSocket, msg: JSONObject) {
@@ -1862,17 +1906,18 @@ class JarvisBridge @Inject constructor(
                 if (fullAns.isBlank()) finishThinkingHud(tid)
             }
             "camera.asset" -> {
-                scope.launch { assetTransfer.request(ws, msg) }
+                if (msg.optString("action") == "start") scope.launch { assetTransfer.request(ws, msg, null) }
+                else launchMedia(ws, msg) { assetTransfer.request(ws, msg, it) }
             }
             "camera.snap" -> {
                 val reqId = msg.optString("requestId")
                 val highRes = msg.optBoolean("highRes", false)
                 val forAiContext = msg.optBoolean("forAiContext", true)
-                scope.launch { handleCameraSnap(ws, reqId, highRes, forAiContext) }
+                launchMedia(ws, msg) { handleCameraSnap(ws, reqId, highRes, forAiContext, it) }
             }
             "camera.latest_phone" -> {
                 val reqId = msg.optString("requestId")
-                scope.launch { handleCameraFetchHd(ws, reqId, "latest") }
+                launchMedia(ws, msg) { handleCameraFetchHd(ws, reqId, "latest", it) }
             }
             "camera.enable_robusta" -> {
                 val reqId = msg.optString("requestId")
@@ -1881,7 +1926,7 @@ class JarvisBridge @Inject constructor(
             "camera.fetch_hd" -> {
                 val reqId = msg.optString("requestId")
                 val captureId = msg.optString("captureId", "latest")
-                scope.launch { handleCameraFetchHd(ws, reqId, captureId) }
+                launchMedia(ws, msg) { handleCameraFetchHd(ws, reqId, captureId, it) }
             }
             "camera.list" -> {
                 val reqId = msg.optString("requestId")
@@ -1901,15 +1946,19 @@ class JarvisBridge @Inject constructor(
                 val reqId = msg.optString("requestId")
                 val durationSec = msg.optInt("durationSec", 4)
                 val extractFrames = msg.optInt("extractFrames", 4)
-                scope.launch { handleVideoClip(ws, reqId, durationSec, extractFrames) }
+                launchMedia(ws, msg) { handleVideoClip(ws, reqId, durationSec, extractFrames, it) }
             }
             "glasses.control" -> {
                 val reqId = msg.optString("requestId")
-                scope.launch { handleGlassesControl(ws, reqId, msg) }
+                if (msg.optString("action") == "show_image") {
+                    launchMedia(ws, msg) { showLensImage(ws, reqId, msg, it) }
+                } else scope.launch { handleGlassesControl(ws, reqId, msg) }
             }
             "band.control" -> {
                 val reqId = msg.optString("requestId")
-                scope.launch { handleBandControl(ws, reqId, msg) }
+                if (msg.optString("action") in setOf("take_photo", "video_clip")) {
+                    launchMedia(ws, msg) { handleBandControl(ws, reqId, msg, it) }
+                } else scope.launch { handleBandControl(ws, reqId, msg, null) }
             }
             "phone.control" -> {
                 val reqId = msg.optString("requestId")
@@ -3500,11 +3549,14 @@ class JarvisBridge @Inject constructor(
 
     // ---------------- Camera Preview & Full-Resolution HD Airship Pull ----------------
 
-    private suspend fun handleCameraSnap(ws: WebSocket, requestId: String, highRes: Boolean, forAiContext: Boolean = true) {
+    // The optional HEIC follows a separate, explicit request and is never resized.
+    private fun visionJpeg(bytes: ByteArray) = decodeUprightJpeg(bytes, maxSide = 1600, quality = 85)
+
+    private suspend fun handleCameraSnap(ws: WebSocket, requestId: String, highRes: Boolean, forAiContext: Boolean, upload: MediaTransfer) {
         if (assetTransfer.busy) return sendCameraError(ws, requestId, "CAMERA_BUSY")
         val payload = captureBackgroundIspPhotoPayload(highRes = highRes, forAiContext = forAiContext)
         // Preserve the handle even when the shutter worked but the original cannot be imported.
-        ws.send(payload.put("type", "camera.result").put("requestId", requestId).toString())
+        sendImages(ws, requestId, payload, upload)
     }
 
     /** Try a supported camera route. Use original images for AI, reserve previews for the album. */
@@ -3534,7 +3586,7 @@ class JarvisBridge @Inject constructor(
                 if (killswitchOff && micJob?.isActive != true) {
                     val btBytes = runCatching { assistant.capturePhotoOverBluetooth(timeoutMs = 2_200L) }.getOrNull()
                     if (btBytes != null && btBytes.isNotEmpty()) {
-                        val (jpeg, bounds) = decodeUprightJpeg(btBytes, maxSide = 2560, quality = 92)
+                        val (jpeg, bounds) = visionJpeg(btBytes)
                             ?: (btBytes to imageBounds(btBytes))
                         if (minOf(bounds.first, bounds.second) >= 480) {
                             val cid = "ai-bt-${System.currentTimeMillis()}"
@@ -3545,7 +3597,7 @@ class JarvisBridge @Inject constructor(
                                 .put("isHd", true)
                                 .put("width", bounds.first)
                                 .put("height", bounds.second)
-                                .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
+                                .put("jpegBytes", jpeg)
                         }
                     }
                 }
@@ -3576,14 +3628,9 @@ class JarvisBridge @Inject constructor(
                 val now = System.currentTimeMillis()
                 val savedUri = runCatching { live.outputs.savePhoto(snap.bytes, now, heic = snap.heic) }.getOrNull()
                 val captureId = "live-$now"
-                lastLiveCaptureId = captureId
-                lastLiveRawBytes = snap.bytes
-                lastLiveHeic = snap.heic
-                lastLiveTakenAt = now
+                lastLivePhoto = LivePhoto(captureId, snap.bytes, snap.heic, now)
 
-                val maxSide = if (highRes) 4032 else 2560
-                val quality = if (highRes) 95 else 92
-                val (jpeg, bounds) = decodeUprightJpeg(snap.bytes, maxSide = maxSide, quality = quality)
+                val (jpeg, bounds) = visionJpeg(snap.bytes)
                     ?: (snap.bytes to imageBounds(snap.bytes))
                 return JSONObject()
                     .put("ok", true)
@@ -3593,17 +3640,15 @@ class JarvisBridge @Inject constructor(
                     .put("savedToGallery", savedUri != null)
                     .put("width", bounds.first)
                     .put("height", bounds.second)
-                    .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
+                    .put("jpegBytes", jpeg)
             }
 
             val allowWifiHd = (highRes || forAiContext) && micJob?.isActive != true
-            val targetMaxSide = if (highRes) 4032 else 2560
             return collectNativeGlassesPhotoPayload(
                 beforeHandles = beforeHandles,
                 highRes = allowWifiHd,
                 captureMode = triggerMode,
                 forAiContext = forAiContext,
-                targetMaxSide = targetMaxSide,
             )
         } finally {
             programmaticCapturesInFlight.decrementAndGet()
@@ -3619,7 +3664,6 @@ class JarvisBridge @Inject constructor(
         highRes: Boolean,
         captureMode: String,
         forAiContext: Boolean = false,
-        targetMaxSide: Int = 2560,
     ): JSONObject {
         delay(320)
         media.refresh()
@@ -3651,7 +3695,7 @@ class JarvisBridge @Inject constructor(
                 }
             }.getOrNull()
             if (rawBytes != null && rawBytes.isNotEmpty()) {
-                val (jpeg, bounds) = decodeUprightJpeg(rawBytes, maxSide = targetMaxSide, quality = 92)
+                val (jpeg, bounds) = visionJpeg(rawBytes)
                     ?: (rawBytes to imageBounds(rawBytes))
                 return JSONObject()
                     .put("ok", true)
@@ -3660,7 +3704,7 @@ class JarvisBridge @Inject constructor(
                     .put("isHd", true)
                     .put("width", bounds.first)
                     .put("height", bounds.second)
-                    .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
+                    .put("jpegBytes", jpeg)
             }
         }
 
@@ -3681,7 +3725,7 @@ class JarvisBridge @Inject constructor(
                     .put("savedToGalleryPending", true)
             }
             val rawQuick = quickPreview.readBytes()
-            val (jpeg, bounds) = decodeUprightJpeg(rawQuick, maxSide = 2560, quality = 90)
+            val (jpeg, bounds) = visionJpeg(rawQuick)
                 ?: (rawQuick to imageBounds(rawQuick))
             return JSONObject()
                 .put("ok", true)
@@ -3690,7 +3734,7 @@ class JarvisBridge @Inject constructor(
                 .put("isHd", false)
                 .put("width", bounds.first)
                 .put("height", bounds.second)
-                .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
+                .put("jpegBytes", jpeg)
         }
 
         scheduleIdleGallerySync()
@@ -3704,7 +3748,7 @@ class JarvisBridge @Inject constructor(
      * Asynchronously record a short background video clip (`durationSec` = 2..15s) via `AGENTIC_START_RECORDING`
      * without touching the HUD menu, then extract `extractFrames` timeline keyframes as AI visual context.
      */
-    private suspend fun handleVideoClip(ws: WebSocket, requestId: String, durationSec: Int, extractFrames: Int) {
+    private suspend fun handleVideoClip(ws: WebSocket, requestId: String, durationSec: Int, extractFrames: Int, upload: MediaTransfer) {
         bgSyncJob?.cancel()
         if (connection.state.value.link != LinkState.READY) {
             sendCameraError(ws, requestId, "GLASSES_OFFLINE")
@@ -3728,7 +3772,7 @@ class JarvisBridge @Inject constructor(
                 sendCameraError(ws, requestId, payload.optString("error", "VIDEO_CLIP_PULL_FAILED"))
                 return
             }
-            ws.send(payload.put("type", "camera.result").put("requestId", requestId).toString())
+            sendImages(ws, requestId, payload, upload)
         } finally {
             programmaticCapturesInFlight.decrementAndGet()
         }
@@ -3783,7 +3827,7 @@ class JarvisBridge @Inject constructor(
                             .put("timeMs", timeMs)
                             .put("width", bounds.first)
                             .put("height", bounds.second)
-                            .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg)),
+                            .put("jpegBytes", jpeg),
                     )
                 }
             }
@@ -3805,7 +3849,6 @@ class JarvisBridge @Inject constructor(
                 if (firstFrame != null) {
                     put("width", firstFrame.optInt("width"))
                     put("height", firstFrame.optInt("height"))
-                    put("jpegBase64", firstFrame.optString("jpegBase64"))
                 }
             }
     }
@@ -3861,28 +3904,27 @@ class JarvisBridge @Inject constructor(
         }
     }
 
-    private suspend fun handleCameraFetchHd(ws: WebSocket, requestId: String, captureId: String) {
+    private suspend fun handleCameraFetchHd(ws: WebSocket, requestId: String, captureId: String, upload: MediaTransfer) {
         media.refresh()
         delay(400)
         val newestGlassesPhoto = media.captures.value.filter { it.isMedia && !it.isVideo }.maxByOrNull { it.takenAtMillis ?: 0L }
         val newestKeptPhoto = media.index.entries.value.values.filter { it.type.name != "VIDEO" }.maxByOrNull { it.takenAt }
 
-        val liveBytes = lastLiveRawBytes
+        val still = lastLivePhoto
         val newestTime = maxOf(newestGlassesPhoto?.takenAtMillis ?: 0L, newestKeptPhoto?.takenAt ?: 0L)
-        if (liveBytes != null && captureId.isNotBlank() &&
-            (captureId == lastLiveCaptureId || (captureId == "latest" && lastLiveTakenAt > newestTime))) {
-            val (jpeg, bounds) = decodeUprightJpeg(liveBytes, maxSide = 4032, quality = 93)
-                ?: (liveBytes to imageBounds(liveBytes))
-            ws.send(
-                JSONObject().put("type", "camera.result").put("requestId", requestId)
+        if (still != null && captureId.isNotBlank() &&
+            (captureId == still.handle || (captureId == "latest" && still.takenAt > newestTime))) {
+            val (jpeg, bounds) = visionJpeg(still.bytes)
+                ?: (still.bytes to imageBounds(still.bytes))
+            sendImages(ws, requestId,
+                JSONObject()
                     .put("ok", true)
-                    .put("captureId", lastLiveCaptureId)
-                    .put("captureMode", if (lastLiveHeic) "bluetooth_live_heic" else "bluetooth_live_frame")
+                    .put("captureId", still.handle)
+                    .put("captureMode", if (still.heic) "bluetooth_live_heic" else "bluetooth_live_frame")
                     .put("isHd", true)
                     .put("width", bounds.first)
                     .put("height", bounds.second)
-                    .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg))
-                    .toString(),
+                    .put("jpegBytes", jpeg), upload,
             )
             return
         }
@@ -3941,14 +3983,14 @@ class JarvisBridge @Inject constructor(
             sendCameraError(ws, requestId, "HD_READ_FAILED", targetHandle)
             return
         }
-        val (jpeg, bounds) = decodeUprightJpeg(rawBytes, maxSide = 4032, quality = 93)
+        val (jpeg, bounds) = visionJpeg(rawBytes)
             ?: (rawBytes to imageBounds(rawBytes))
-        ws.send(
-            JSONObject().put("type", "camera.result").put("requestId", requestId)
+        sendImages(ws, requestId,
+            JSONObject()
                 .put("ok", true).put("captureId", targetHandle).put("captureMode", "airship_hd")
                 .put("isHd", true)
                 .put("width", bounds.first).put("height", bounds.second)
-                .put("jpegBase64", Base64.getEncoder().encodeToString(jpeg)).toString(),
+                .put("jpegBytes", jpeg), upload,
         )
     }
 
@@ -3968,9 +4010,7 @@ class JarvisBridge @Inject constructor(
         for (c in keptMap.values) {
             if (c.handle !in items) add(c.handle, c.type.name, c.takenAt, false, true)
         }
-        if (lastLiveCaptureId.isNotBlank() && lastLiveRawBytes != null) {
-            add(lastLiveCaptureId, "PHOTO", lastLiveTakenAt, true, true)
-        }
+        lastLivePhoto?.let { add(it.handle, "PHOTO", it.takenAt, true, true) }
         val entries = filterCaptures(items.values, request)
         val arr = JSONArray(entries.drop(request.optInt("offset", 0).coerceAtLeast(0)).take(limit.coerceIn(1, 20)))
         ws.send(
@@ -4031,7 +4071,7 @@ class JarvisBridge @Inject constructor(
         )
     }
 
-    private suspend fun handleBandControl(ws: WebSocket, requestId: String, msg: JSONObject) {
+    private suspend fun handleBandControl(ws: WebSocket, requestId: String, msg: JSONObject, upload: MediaTransfer?) {
         val action = msg.optString("action", "status")
         fun stateJson(): JSONObject {
             val s = virtualBand.state.value
@@ -4087,7 +4127,7 @@ class JarvisBridge @Inject constructor(
                 "take_photo" -> {
                     val highRes = msg.optBoolean("highRes", false)
                     val payload = captureBackgroundIspPhotoPayload(highRes = highRes, forAiContext = true)
-                    sendRpcResult(ws, requestId, payload.put("band", stateJson()))
+                    sendImages(ws, requestId, payload.put("band", stateJson()), checkNotNull(upload))
                 }
                 "video_clip" -> {
                     val cleanSec = msg.optInt("durationSec", 4).coerceIn(2, 15)
@@ -4104,7 +4144,7 @@ class JarvisBridge @Inject constructor(
                     val payload = collectFinishedVideoClipPayload(beforeHandles, extractFrames = wantFrames)
                         .put("durationSec", cleanSec)
                         .put("band", stateJson())
-                    sendRpcResult(ws, requestId, payload)
+                    sendImages(ws, requestId, payload, checkNotNull(upload))
                 }
                 else -> sendRpcResult(ws, requestId, JSONObject().put("ok", false).put("error", "UNKNOWN_BAND_ACTION: $action"))
             }
@@ -4113,7 +4153,9 @@ class JarvisBridge @Inject constructor(
         }
     }
 
-    private suspend fun showLensImage(ws: WebSocket, requestId: String, msg: JSONObject, isDisplay: Boolean) {
+    private suspend fun showLensImage(ws: WebSocket, requestId: String, msg: JSONObject, transfer: MediaTransfer) {
+        val isDisplay = isDisplayBuild(connection.state.value.info?.build) ||
+            connection.state.value.info?.model.equals("greatwhite", ignoreCase = true)
         val turn = _state.value.turnId
         val web = liveLens.active()
         fun blocked(): String? {
@@ -4135,7 +4177,11 @@ class JarvisBridge @Inject constructor(
         var webAck: CompletableDeferred<Boolean>? = null
         try {
             lensImage.show(
-                decode = { LensPhoto.decode(msg.optString("imageBase64"), fullScreen = web) },
+                decode = {
+                    val image = withTimeoutOrNull(15_000L) { transfer.download(msg.getInt("imageBytes")) }
+                        ?: throw ImageFailure("IMAGE_DOWNLOAD_TIMEOUT")
+                    LensPhoto.decode(image, fullScreen = web)
+                },
                 guard = ::blocked,
                 openPanel = { photo ->
                     fun checkOwner() {
@@ -4206,7 +4252,6 @@ class JarvisBridge @Inject constructor(
         val audio = context.getSystemService(AudioManager::class.java)
         val isDisplay = isDisplayBuild(connection.state.value.info?.build) ||
             connection.state.value.info?.model.equals("greatwhite", ignoreCase = true)
-        if (action == "show_image") return showLensImage(ws, requestId, msg, isDisplay)
         try {
             when (action) {
                 "runtime_status" -> {
