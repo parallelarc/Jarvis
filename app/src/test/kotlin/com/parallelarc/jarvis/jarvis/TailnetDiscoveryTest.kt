@@ -28,6 +28,36 @@ class TailnetDiscoveryTest {
     private val client = OkHttpClient()
     private fun base(ip: String) = "http://$ip:18768"
 
+    @Test fun macNameBelongsToTheAcceptedWelcomeEvenWhenTwoHostsShareAnAddress() {
+        val route = BridgeRoute(base(second), client, discovered = true)
+        val welcome = JSONObject().put("type", "bridge.welcome").put("state", JSONObject()
+            .put("ok", true).put("endpoints", JSONObject().put("tailscaleUrl", route.base)))
+        assertTrue(route.acceptsWelcome(welcome))
+        val firstMac = JarvisState().withRoute(route, welcome.put("macName", "  书房 Mac  "))
+        assertEquals("书房 Mac", firstMac.connectedMacName)
+        assertEquals(route.base, firstMac.connectedUrl)
+        assertEquals("", firstMac.withRoute(null).connectedMacName)
+
+        val usb = BridgeRoute("http://127.0.0.1:18768", client)
+        val switched = firstMac.withRoute(usb, welcome.put("macName", "studio-mini"))
+        assertEquals("studio-mini", switched.connectedMacName)
+        assertEquals(usb.base, switched.connectedUrl)
+        assertEquals("", switched.withRoute(usb, JSONObject().put("type", "bridge.welcome")).connectedMacName)
+    }
+
+    @Test fun unusableMacNamesNeverReplaceTheConnectionAddressOrRetainTheOldName() {
+        val route = BridgeRoute("https://example.invalid", client, ipv6 = true)
+        val state = JarvisState(connectedMacName = "previous")
+        for (raw in listOf(JSONObject.NULL, "null", 42, " ", "bad\nname", "bad\u202ename", "x".repeat(64))) {
+            val welcome = JSONObject().put("type", "bridge.welcome")
+                .put("state", JSONObject().put("ok", true)).put("macName", raw)
+            assertTrue(route.acceptsWelcome(welcome))
+            val next = state.withRoute(route, welcome)
+            assertEquals("", next.connectedMacName)
+            assertEquals(route.base, next.connectedUrl)
+        }
+    }
+
     @Test fun activeAddressFollowsAcceptedSocketAndNeverUsesSavedOrAdvertisedAddress() {
         val cfg = JarvisConfig(serverUrl = base(first))
         val state = JarvisState().withRoute(BridgeRoute(base(second), client, discovered = true))

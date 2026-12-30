@@ -193,6 +193,7 @@ data class JarvisConfig(
 
 data class JarvisState(
     val connectedUrl: String = "",
+    val connectedMacName: String = "",
     val discoveryHint: String = "",
     val autoConnected: Boolean = false,
     val ipv6Connected: Boolean = false,
@@ -219,9 +220,14 @@ data class JarvisState(
 ) {
     val connected: Boolean get() = connectedUrl.isNotEmpty()
 
-    // Only publish the accepted socket's address. Advertised shortcuts belong to that socket too.
-    internal fun withRoute(route: BridgeRoute?): JarvisState = copy(
+    // Bind the name and address to the same accepted socket. Never reuse a previous Mac's label.
+    internal fun withRoute(route: BridgeRoute?, welcome: JSONObject? = null): JarvisState = copy(
         connectedUrl = route?.base.orEmpty(),
+        connectedMacName = if (route == null) "" else (welcome?.opt("macName") as? String)
+            ?.trim()?.takeIf { name ->
+                name.length in 1..63 && name != "null" &&
+                    name.none { it.isISOControl() || it.category == CharCategory.FORMAT }
+            }.orEmpty(),
         autoConnected = route?.discovered == true,
         ipv6Connected = route?.ipv6 == true,
         macLanUrl = "",
@@ -1397,7 +1403,7 @@ class JarvisBridge @Inject constructor(
                             socket = webSocket
                             hello.complete(Handshake.READY)
                             internetProbes.forEach { it.online(webSocket, msg.optBoolean("lensPortal")) }
-                            _state.update { it.withRoute(route).copy(discoveryHint = "", lastError = "") }
+                            _state.update { it.withRoute(route, msg).copy(discoveryHint = "", lastError = "") }
                         }
                         eventLog.add("Bridge: ready via $path")
                         pushDeviceState(webSocket, initial = true)

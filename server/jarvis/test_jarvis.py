@@ -3238,8 +3238,10 @@ class JarvisHubTests(unittest.TestCase):
         state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub(),
                                trusted_tailnet_ips={phone})
         headers = {"X-Jarvis-Discovery": "1"}
+        state.mac_name = lambda: "studio-mini"
         with TestClient(create_app(state), client=(phone, 50000)) as client:
             self.assertNotIn("phoneDiscovery", client.get("/api/v1/health").json())
+            self.assertNotIn("macName", client.get("/api/v1/health", headers=headers).json())
             self.assertFalse(client.get("/api/v1/health", headers=headers).json()["phoneDiscovery"])
             allowed = {phone}
             state.phone_discovery = allowed.__contains__
@@ -3251,7 +3253,12 @@ class JarvisHubTests(unittest.TestCase):
             self.assertFalse(state.device["phoneConnected"])
             allowed.add(phone)
             with client.websocket_connect("/ws/bridge", headers=headers) as ws:
-                self.assertEqual(ws.receive_json()["type"], "bridge.welcome")
+                welcome = ws.receive_json()
+                self.assertEqual(welcome["type"], "bridge.welcome")
+                self.assertEqual(welcome["macName"], "studio-mini")
+            state.mac_name = lambda: "renamed-mac"
+            with client.websocket_connect("/ws/bridge", headers=headers) as ws:
+                self.assertEqual(ws.receive_json()["macName"], "renamed-mac")
 
     def test_tailscale_intranet_token_free_auth_and_csrf_origin_guard(self) -> None:
         from starlette.websockets import WebSocketDisconnect

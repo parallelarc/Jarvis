@@ -30,7 +30,7 @@
 
 发现请求和自动连接均绑定该 VPN，不跟随重定向，不带手动令牌。请求头 `X-Jarvis-Discovery: 1` 让 Mac 在健康响应中额外返回 `phoneDiscovery`，按连接来源核对当前[本人 Android 节点](../../server/jarvis/handoff.py)，在 WebSocket 握手时再次核对。仅在服务在线且身份为 `jarvisd` 时尝试连接，收到 `bridge.welcome` 并核对 `state.endpoints.tailscaleUrl` 与目标一致后才发送设备状态。旧服务缺少 `phoneDiscovery` 时沿用其 Tailscale 对端认证。Android 路由本身无法证明设备所有者，自动发现面向可信私人网络。非私人 Tailscale 网络环境下应在备用连接中明确指定可信地址与令牌。
 
-**核对连接。** [Mac 连接页](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)的「当前 Mac 地址」来自收到 `bridge.welcome` 的 WebSocket 所用的服务地址，断线后清空。分别标明 IPv6 加密直连、Tailscale 自动连接和备用连接。「测试连接」用当前连接的网络和认证请求 `/api/v1/status`，显示一次请求的往返时间，不测带宽。切换主机后丢弃旧结果。网络读写失败会触发当前 WebSocket 的存活检查，单次 HTTP 超时不会主动断开会话。上次连接的 Mac 没有响应时，即使另一台 Mac 拒绝连接，也先检查两端网络和 Tailscale。网络恢复后自动重试，也可点「重新查找」。可从主界面 Jarvis 状态卡或「我的 → Mac 连接」进入该页。
+**核对连接。** [Mac 连接页](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)的「当前 Mac」突出显示已连接的主机名，下方保留 WebSocket 实际使用的地址，并标明 IPv6 加密直连、Tailscale 自动连接或备用连接。断线后清空名称和地址。旧桥接未提供有效名称时只显示地址。「测试连接」用当前连接的网络和认证请求 `/api/v1/status`，显示一次请求的往返时间，不测带宽。切换主机后丢弃旧结果。网络读写失败会触发当前 WebSocket 的存活检查，单次 HTTP 超时不会主动断开会话。上次连接的 Mac 没有响应时，即使另一台 Mac 拒绝连接，也先检查两端网络和 Tailscale。网络恢复后自动重试，也可点「重新查找」。可从主界面 Jarvis 状态卡或「我的 → Mac 连接」进入该页。
 
 **备用连接。** 自动跟随在手机端锁定开启。没有发现在线服务时，跳过本轮已核对的设备，避免用旧令牌重试已拒绝的地址。[手动选址](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/BridgeLink.kt)先试备用地址。HTTPS 只使用所填地址，HTTP 再依次考虑这台 Mac 上报的同网段 Wi-Fi 地址、Tailscale 地址和 USB 回环，去重后逐个尝试。追加局域网地址和回环要求已配置令牌。备用地址和凭据默认折叠在「备用连接」内。更改地址会清空令牌并关闭优先开关。默认模式编辑这两项不会打断已建立的自动连接。切换优先模式会立即重连。自动连接不覆盖备用配置，HTTP 请求仅走当前自动连接。已完成的待发录音按原 Mac 上报的 Tailscale 地址归属，缺少时沿用备用地址。切到其他 Mac 时留在手机，切回后再补交。
 
@@ -104,7 +104,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 | Mac → Android | 用途 |
 | --- | --- |
-| `bridge.welcome`、`state.sync` | 状态同步。 |
+| `bridge.welcome`、`state.sync` | 状态同步。只有鉴权通过的 `bridge.welcome` 携带可选的顶层 `macName`，与 `jarvis status` 的本机名同源。优先取 Tailscale 短名，缺失时取系统主机名。名称仅供显示，不参与选址、鉴权或语音补交。 |
 | `mic.accepted`、`mic.rejected` | 按 `turnId` 确认文件接收或报告拒绝。拒绝带 `error`，存储失败保留待发文件。 |
 | `history.updated` | 提示刷新历史，可能来自转写完成或停止播放后的回答留档。 |
 | `mic.start`、`mic.stop`、`mic.cancel`、`earcon.play` | 收音与提示音控制。`mic.start` 可携带 `handsFree`、`autoEndpoint`、`noSpeechTimeoutSec` 和 `promptHud`。 |

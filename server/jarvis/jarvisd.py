@@ -642,6 +642,7 @@ class JarvisHubState:
     ) -> None:
         self.token = token
         self.phone_discovery: Callable[[str], bool] = lambda ip: False
+        self.mac_name: Callable[[], str] = lambda: ""
         self.trusted_tailnet_ips: set[str] | None = set(trusted_tailnet_ips) if trusted_tailnet_ips is not None else None
         self.speech = speech or SpeechEngine(load_models=True)
         self.codex = codex or CodexHub()
@@ -3257,7 +3258,8 @@ def create_app(state: JarvisHubState) -> Starlette:
 
         portal = PortalProbe(probe_reply)
         try:
-            if not await state.send_json("bridge.welcome", state=state.snapshot(), lensPortal=True):
+            # Only the accepted phone socket needs the name. Keep anonymous health checks anonymous.
+            if not await state.send_json("bridge.welcome", state=state.snapshot(), lensPortal=True, macName=state.mac_name()):
                 return
             while True:
                 message = await ws.receive()

@@ -27,7 +27,7 @@ class Network:
     address: str
     peers: frozenset[str]
     phones: frozenset[str] = frozenset()
-    # For local display only. Never use names for authorization or routing.
+    # Display labels only. Never use names for authorization or routing.
     names: dict[str, str] = field(default_factory=dict, compare=False, repr=False)
 
 

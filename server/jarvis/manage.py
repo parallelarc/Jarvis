@@ -210,6 +210,14 @@ async def monitor(session, server, group=None) -> None:
     server.should_exit = True
 
 
+def local_mac_name(net: handoff.Network | None) -> str:
+    """Use the same display name on the phone and in jarvis status, without a DNS lookup."""
+    if net and (name := net.names.get(net.address)):
+        return name
+    name = os.uname().nodename.removesuffix(".local").strip()
+    return name[:63] if name.isprintable() and name.lower() != "localhost" else ""
+
+
 async def run_bridge(session) -> None:
     revision = maintenance.revision()
     import jarvisd
@@ -243,6 +251,7 @@ async def run_bridge(session) -> None:
                 if session.resume == "tailnet" and not group:
                     raise HostError("Tailscale 连接已断开，更新后未重新上线。")
                 took_over = await group.claim(takeover=not session.resume) if group else False
+                state.mac_name = lambda: local_mac_name(group.local if group else None)
                 if group:
                     state.phone_discovery = lambda ip: not group.closed and ip in group.local.phones
                 if not session.valid():
@@ -573,7 +582,7 @@ def status(*, require_local=False) -> None:
         except Problem as exc:
             problem = exc
 
-    local = net.names.get(net.address) if net else None
+    local = local_mac_name(net)
     if running:
         role = "在线" if state else "未就绪"
     else:

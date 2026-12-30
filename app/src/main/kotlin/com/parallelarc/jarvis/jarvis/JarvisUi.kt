@@ -123,15 +123,19 @@ internal fun JarvisState.connectionMode(cfg: JarvisConfig): String = when {
 private fun CurrentMac(bridge: JarvisBridge, cfg: JarvisConfig, st: JarvisState) {
     val scope = rememberCoroutineScope()
     val url = st.connectedUrl
-    var probing by remember(url) { mutableStateOf(false) }
-    var result by remember(url) { mutableStateOf<String?>(null) }
-    var problem by remember(url) { mutableStateOf<String?>(null) }
+    val macName = st.connectedMacName
+    var probing by remember(url, macName) { mutableStateOf(false) }
+    var result by remember(url, macName) { mutableStateOf<String?>(null) }
+    var problem by remember(url, macName) { mutableStateOf<String?>(null) }
     val canRetry = cfg.autoDiscover || cfg.configured
     RowFrame(
-        title = "当前 Mac 地址",
+        title = "当前 Mac",
         sub = if (st.connected) st.connectionMode(cfg) else "未连接 · ${st.connectionHint(cfg)}",
         below = if (st.connected) ({
-            Text(url, style = Jarvis.type.heading, color = Jarvis.colors.accent)
+            Text(macName.ifBlank { url }, style = Jarvis.type.heading, color = Jarvis.colors.accent)
+            if (macName.isNotBlank()) {
+                Text(url, style = Jarvis.type.label, color = Jarvis.colors.textSecondary, modifier = Modifier.padding(top = 4.dp))
+            }
             result?.let { Text(it, style = Jarvis.type.label, color = Jarvis.colors.textSecondary, modifier = Modifier.padding(top = 4.dp)) }
         }) else null,
         busy = probing,
