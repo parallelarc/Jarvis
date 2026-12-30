@@ -26,6 +26,8 @@ internal fun bridgeRoutes(
 ): List<String> {
     if (!config.configured) return emptyList()
     val primary = normalizeHttpBaseUrl(config.serverUrl)
+    // Never send the credentials of a secure endpoint to a cached HTTP fallback.
+    if (primary.startsWith("https://", ignoreCase = true)) return listOf(primary)
     return buildList {
         add(primary)
         if (config.token.isNotBlank() && !lan.isNullOrBlank() && isValidJarvisServerUrl(lan)) {

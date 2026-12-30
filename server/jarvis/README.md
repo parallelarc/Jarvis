@@ -6,7 +6,7 @@
 
 ## 运行条件
 
-用日常登录 Mac 的用户操作。安装需要 Git 和 Python 3，macOS 命令行工具可提供这两项。首次下载依赖需要联网。启动前请登录本机 Codex，默认使用 `~/.codex/app-server-control/app-server-control.sock`。远程使用时在手机和这台 Mac 上登录同一 Tailscale 网络。
+用日常登录 Mac 的用户操作。安装需要 Git 和 Python 3，macOS 命令行工具可提供这两项。首次下载依赖需要联网。启动前请登录本机 Codex，默认使用 `~/.codex/app-server-control/app-server-control.sock`。远程使用时可在手机和这台 Mac 上登录同一 Tailscale 网络，也可使用 [IPv6 加密直连](#ipv6-加密直连)。
 
 ### 新电脑一行安装
 
@@ -53,7 +53,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 **切换的影响。** 旧机立即停止接收新指令，录音、播报、传输和待确认的语音交互可能中断。Jarvis Connector 不退出 Codex，也不向旧机发送任务取消指令。对话和文件留在各自的 Mac 上。若启动失败，请检查本机提示和 `jarvis status`，必要时手动启动原机。
 
-**连接条件。** [自动接管](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)要求本人名下的在线 Mac 能通过 Tailscale IPv4 互访 TCP 18769。无需开放公网端口。连接被拒绝表示没有接管监听，超时或未收到有效确认时停止本次启动。未运行 Tailscale 的独立安装只能在本机使用。旧版、离线、被网络策略隐藏的 Mac 无法自动交接，网络隔离时无法保证跨机互斥。恢复连接后在目标机再次执行 `jarvis start`。
+**连接条件。** [自动接管](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)要求本人名下的在线 Mac 能通过 Tailscale IPv4 互访 TCP 18769。无需开放公网端口。连接被拒绝表示没有接管监听，超时或未收到有效确认时停止本次启动。不运行 Tailscale 时，手机仍可直连独立部署的 Mac，但多台独立部署的 Mac 无法自动交接。旧版、离线、被网络策略隐藏的 Mac 无法自动交接，网络隔离时无法保证跨机互斥。恢复连接后在目标机再次执行 `jarvis start`。
 
 **升级已有安装。** 先在其他 Mac 上停掉不支持自动接管的旧桥接，更新各机后再启动目标机。若有旧登录项，用 `jarvis disable` 清理。已有 SSH 登记的主机继续使用原登记中心，不会在连接失败时另建一份。
 
@@ -71,6 +71,26 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 首次上线创建本机令牌，按需注册[眼镜工具](../../docs/MCP.md)。每台 Mac 只使用本机的 `master_thread.json` 绑定主对话。没有绑定时新建对话，不按标题查找同名会话。如果本机绑定损坏、对话已归档或无法读取，Jarvis 会拒绝启动。请检查本机数据和 Codex 访问权限。
 
 交互终端优先显示 Tailscale 地址，其次显示局域网地址。重定向输出时省略地址。同一私人 Tailscale 账号下，Jarvis App 自动查找默认端口上的在线 Jarvis Connector。局域网、USB 或自定义端口可在「Mac 连接 → 备用连接」填写备用地址与令牌。可用地址与认证条件见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。
+
+## IPv6 加密直连
+
+单台 Mac 可以通过 IPv6 与手机通信，无需手机登录 Tailscale。此入口默认关闭，和原有 IPv4 服务共用同一个主对话。它只负责手机连接，多台 Mac 间的自动接管仍需满足[接管条件](#主机登记与手动上线)。
+
+1. 确认 Mac 有手机可达的 IPv6 地址。公网使用时，把域名的 AAAA 记录指向 Mac 的公网 IPv6，准备与域名匹配且手机信任的完整 PEM 证书链和私钥。也可直接指定本机 IPv6 地址，证书须包含该 IP。运行 Jarvis 的用户须能读取密钥，服务启动时无法交互输入密钥口令。
+2. 将示例域名和文件换成自己的配置。域名模式监听本机所有 IPv6 接口，指定 IP 时只绑定该地址。命令不会修改路由器或防火墙。如需放行，只为手机入口设置 IPv6 TCP 端口，默认 `18770`，不要把 `18768` 或 `18769` 暴露到公网。
+
+   ```sh
+   jarvis ipv6 enable --host mac.example.org --port 18770 \
+     --cert "$HOME/.jarvis-tls/fullchain.pem" --key "$HOME/.jarvis-tls/privkey.pem"
+   jarvis restart
+   jarvis ipv6 status
+   ```
+
+3. 上例适用于已上线的 Mac。未上线时用 `jarvis start` 代替 `restart`。核对 `jarvis ipv6 status` 中的实际监听状态，启动成功仍需从手机验证可达性。证书更新后在空闲时重启服务。
+4. 进入手机「我的 → Mac 连接 → 备用连接」。填写 `https://mac.example.org:18770`，或填写带方括号的地址，如 `https://[2001:db8::1]:18770`。已通过其他路径连接该 Mac 时，可点「IPv6」填入地址。核对地址后，单独填写本机的 `jarvis.token`，开启「优先 IPv6 直连」。令牌保存在[本机凭据目录](runtime_paths.py)，新装托管版通常是 `~/Library/Application Support/JarvisServer/secrets/`，源码安装默认在仓库的 `secrets/`。请用可信渠道传递，勿粘贴到网址、聊天或日志。
+5. 确认「当前 Mac 地址」和「IPv6 加密直连」，点「测试连接」，再试语音和媒体。直连失败时手机尝试 Tailscale 自动发现。若显示「Tailscale 自动连接」，说明当前走的是回退路径。核对[排查表](../../docs/sdk/08-pitfalls-and-troubleshooting.md)。
+
+关闭优先开关恢复原有发现顺序。要彻底停止使用直连，清空备用地址，在 Mac 上执行 `jarvis ipv6 disable` 并在空闲时重启服务，撤销相应的防火墙放行。证书和私钥由使用者管理，关闭监听不会删除它们。
 
 ## 操作及影响
 
@@ -94,6 +114,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 | `start`、`promote` | 手动申请接管并显示手机连接地址。 |
 | `status` | 只读查询同账号 Mac 的桥接，核实本机主对话绑定，显示本机手机和眼镜连接状态。 |
 | `doctor` | 另查 Python 依赖、Codex 登录和本机主对话可读性、MCP 配置和可选转写模型。使用与自动接管相同的命令核对 [Tailscale 状态](../../docs/sdk/08-pitfalls-and-troubleshooting.md)。核心检查失败时返回非零。不会开启麦克风或进行试播。 |
+| `ipv6 status`、`ipv6 enable`、`ipv6 disable` | [检查或配置 IPv6 加密直连](#ipv6-加密直连)，设置在下次启动时生效。 |
 | `addresses` | 在本机显示候选地址。请勿公开设备地址或令牌。 |
 | `restart` | 空闲时重新加载代码，手机会短暂断开。无法确认旧服务空闲时保留现状。 |
 | `stop`、`demote` | 停止本机桥接并交还上线资格，保留主机身份。 |
@@ -134,7 +155,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 **每台 Mac 保留独立的主对话。** Mac mini 使用自己的 Codex 主对话，切回 MacBook 后继续 MacBook 上的对话。无需复制 `master_thread.json`、Codex 数据目录或旧项目路径。需要访问的项目请另行准备。
 
-1. 登录目标机 Codex。远程使用时让手机和目标机加入同一 Tailscale 网络。若要保留语音偏好或媒体，先看[可选资料迁移](#可选资料迁移)。
+1. 登录目标机 Codex。使用自动发现时让手机和目标机加入同一 Tailscale 网络。使用 IPv6 直连时请为目标机单独配置[证书和地址](#ipv6-加密直连)。若要保留语音偏好或媒体，先看[可选资料迁移](#可选资料迁移)。
 2. **仅旧版未登记的桥接需要手动停用。** 在旧机空闲时执行 `jarvis disable`。未注册命令时在仓库根目录用 `server/jarvis/jarvis.sh disable`。同一中心的主机会自动交接。
 3. 在目标机[一行安装并启动](#新电脑一行安装)，已安装时直接运行 `jarvis start`。[自动接管](#主机登记与手动上线)完成后核对终端提示。
 

@@ -721,6 +721,7 @@ class JarvisHubState:
         self.question: PendingRecording | None = None
         self.last_playback: dict | None = None
         self.endpoints: dict[str, Any] = {}
+        self.ipv6_url: str | None = None
         self.voice_timing = VoiceTiming()
         self.direct_turn_watchdog: asyncio.Task | None = None
         self.direct_turn_watchdog_sec: float = DIRECT_TURN_WATCHDOG_SEC
@@ -820,7 +821,7 @@ class JarvisHubState:
             "voice": self.speech.get_voice_config(),
             "reasoningEffort": effort,
             "device": dict(self.device),
-            "endpoints": dict(self.endpoints),
+            "endpoints": dict(self.endpoints, ipv6Url=self.ipv6_url) if self.ipv6_url else dict(self.endpoints),
             "masterThread": {
                 "threadId": self.codex.master_thread_id,
                 "name": self.codex.master_name,

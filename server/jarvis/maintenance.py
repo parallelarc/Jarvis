@@ -212,7 +212,7 @@ def _purge_files() -> list[Path]:
     from migration import MEDIA
     files = [DEFAULT_DATA / "master_thread.json", DEFAULT_DATA / "voice_prefs.json",
              DEFAULT_MODELS.parent / "voice_prefs.json", REPO_ROOT / "secrets/jarvis.token",
-             RUNTIME / "secrets/jarvis.token", RUNTIME / "host.json", RUNTIME / "registry.sqlite3"]
+             RUNTIME / "secrets/jarvis.token", RUNTIME / "ipv6.json", RUNTIME / "host.json", RUNTIME / "registry.sqlite3"]
     for logs in (HOME / "Library/Logs/Jarvis", DEFAULT_MODELS.parent):
         files.extend(logs / name for name in ("jarvisd.log", "jarvisd-error.log"))
     for folder, pattern in MEDIA.items():

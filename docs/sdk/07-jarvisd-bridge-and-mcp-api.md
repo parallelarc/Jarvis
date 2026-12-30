@@ -10,7 +10,7 @@
 
 ## 1. 鉴权与网络接入点
 
-`GET /api/v1/health` 可以匿名访问。其他对外接口和 `/ws/bridge` 优先使用 `Authorization: Bearer <token>`。查询参数仅为兼容保留，不要把令牌拼到网址或日志里。无 `Origin` 的原生请求还可以通过对端地址校验。服务从运行中的 Tailscale 获取地址清单，短时缓存成功结果。仅凭网段或本机存在隧道接口不能放行。无法核实时需要有效令牌。内部工具接口同时检查本机来源和令牌。
+默认 IPv4 入口的 `GET /api/v1/health` 可以匿名访问。其他对外接口和 `/ws/bridge` 优先使用 `Authorization: Bearer <token>`。查询参数仅为兼容保留，不要把令牌拼到网址或日志里。无 `Origin` 的原生请求还可以通过对端地址校验。服务从运行中的 Tailscale 获取地址清单，短时缓存成功结果。仅凭网段或本机存在隧道接口不能放行。无法核实时需要有效令牌。内部工具接口同时检查本机来源和令牌。
 
 [场景 14](../SPEC.md#设备与连接)中的多个连接地址指向同一台电脑、同一个主对话。手动启动时在同一 Tailscale 账号的本人 Mac 之间[自动接管](../../server/jarvis/README.md#主机登记与手动上线)。[换机](../../server/jarvis/README.md#迁移到另一台-mac)时每台 Mac 使用自己的主对话。无本机绑定时创建新对话，已有绑定时只按本机标识读取。
 
@@ -19,15 +19,20 @@
 | 局域网 Wi-Fi | `http://<Mac-LAN-IP>:18768` |
 | USB 回环（`adb reverse tcp:18768 tcp:18768`） | `http://127.0.0.1:18768` |
 | 移动网络下的 Tailscale 地址 | `http://<Mac-Tailscale-IP>:18768` |
+| 可选的 IPv6 加密直连 | `https://mac.example.org:18770` 或 `https://[2001:db8::1]:18770` |
 | 本机工具请求 | `/internal/glasses/*` 和 `/internal/phone/*` |
+
+**优先 IPv6 直连。** [启用独立入口](../../server/jarvis/README.md#ipv6-加密直连)后，状态的 `endpoints.ipv6Url` 提供可手动选择的地址。开启手机优先开关后，[直接连接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/Ipv6Route.kt)先用 IPv6 建立 WSS，校验证书链与主机名，不跟随重定向。收到 `bridge.welcome` 且 `state.ok` 为真才上线。握手失败再查找 Tailscale，发现请求不带手动令牌。如两条路径均不可用，退避后重新尝试直连。已连通时不抢切线路。
+
+[IPv6 入口](../../server/jarvis/ipv6_listener.py)只监听 IPv6，使用 TLS 1.2 或更高版本。所有请求都必须带 Bearer 请求头，包括健康检查。拒绝带 `Origin` 的请求，不接受仅带查询参数的令牌，也不根据隧道地址免验。只开放手机使用的 `/ws/bridge`、健康与状态、历史、录音与照片读取、语音补交、媒体传输和翻页接口。两个监听共用一个服务生命周期、手机连接和媒体请求表。语音和独立媒体连接沿用同一目标和鉴权。
 
 **自动跟随。** 手机默认在首次启动和连接断开时[发现在线 Mac](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/TailnetDiscovery.kt)。仅在当前 VPN 有 Tailscale 地址特征时读取 Android 提供的 IPv4 单机路由，排除手机自身和内部 DNS。只请求这些设备默认端口的健康接口，不展开网段。每批最多 6 台，普通候选限时 2 秒。上次对话主机仍在当前 VPN 的单机路由中时，首次查找限时 5 秒。该主机超时或无路由且没找到其他在线主机时，下轮只为它延长到 20 秒（其中 TCP 建连最多 15 秒）。恢复期间将它放到最后一批，其他候选已就绪时最多再等它 5 秒核对冲突。延长等待不增加候选，也不改变身份校验。超过 32 个候选或同时发现多台可用 Jarvis 时暂停自动选择。多机在线时在目标机再次执行 `jarvis start`。已连通时不轮询其他设备。
 
 发现请求和自动连接均绑定该 VPN，不跟随重定向，不带手动令牌。请求头 `X-Jarvis-Discovery: 1` 让 Mac 在健康响应中额外返回 `phoneDiscovery`，按连接来源核对当前[本人 Android 节点](../../server/jarvis/handoff.py)，在 WebSocket 握手时再次核对。仅在服务在线且身份为 `jarvisd` 时尝试连接，收到 `bridge.welcome` 并核对 `state.endpoints.tailscaleUrl` 与目标一致后才发送设备状态。旧服务缺少 `phoneDiscovery` 时沿用其 Tailscale 对端认证。Android 路由本身无法证明设备所有者，自动发现面向可信私人网络。非私人 Tailscale 网络环境下应在备用连接中明确指定可信地址与令牌。
 
-**核对连接。** [Mac 连接页](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)的「当前 Mac 地址」来自收到 `bridge.welcome` 的 WebSocket 所用的服务地址，断线后清空。自动连接与备用连接分别标明。「测试连接」用当前连接的网络和认证请求 `/api/v1/status`，显示一次请求的往返时间，不测带宽。切换主机后丢弃旧结果。网络读写失败会触发当前 WebSocket 的存活检查，单次 HTTP 超时不会主动断开会话。上次连接的 Mac 没有响应时，即使另一台 Mac 拒绝连接，也先检查两端网络和 Tailscale。网络恢复后自动重试，也可点「重新查找」。可从主界面 Jarvis 状态卡或「我的 → Mac 连接」进入该页。
+**核对连接。** [Mac 连接页](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisUi.kt)的「当前 Mac 地址」来自收到 `bridge.welcome` 的 WebSocket 所用的服务地址，断线后清空。分别标明 IPv6 加密直连、Tailscale 自动连接和备用连接。「测试连接」用当前连接的网络和认证请求 `/api/v1/status`，显示一次请求的往返时间，不测带宽。切换主机后丢弃旧结果。网络读写失败会触发当前 WebSocket 的存活检查，单次 HTTP 超时不会主动断开会话。上次连接的 Mac 没有响应时，即使另一台 Mac 拒绝连接，也先检查两端网络和 Tailscale。网络恢复后自动重试，也可点「重新查找」。可从主界面 Jarvis 状态卡或「我的 → Mac 连接」进入该页。
 
-**备用连接。** 自动跟随在手机端锁定开启。没有发现在线服务时，跳过本轮已核对的设备，避免用旧令牌重试已拒绝的地址。[手动选址](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/BridgeLink.kt)先试备用地址，再依次考虑这台 Mac 上报的同网段 Wi-Fi 地址、Tailscale 地址和 USB 回环，去重后逐个尝试。追加局域网地址和回环要求已配置令牌。备用地址和凭据默认折叠在「备用连接」内。编辑这两项不会打断已建立的自动连接。自动连接不覆盖备用配置，HTTP 请求仅走当前自动连接。已完成的待发录音按原 Mac 上报的 Tailscale 地址归属，缺少时沿用备用地址。切到其他 Mac 时留在手机，切回后再补交。
+**备用连接。** 自动跟随在手机端锁定开启。没有发现在线服务时，跳过本轮已核对的设备，避免用旧令牌重试已拒绝的地址。[手动选址](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/BridgeLink.kt)先试备用地址。HTTPS 只使用所填地址，HTTP 再依次考虑这台 Mac 上报的同网段 Wi-Fi 地址、Tailscale 地址和 USB 回环，去重后逐个尝试。追加局域网地址和回环要求已配置令牌。备用地址和凭据默认折叠在「备用连接」内。更改地址会清空令牌并关闭优先开关。默认模式编辑这两项不会打断已建立的自动连接。切换优先模式会立即重连。自动连接不覆盖备用配置，HTTP 请求仅走当前自动连接。已完成的待发录音按原 Mac 上报的 Tailscale 地址归属，缺少时沿用备用地址。切到其他 Mac 时留在手机，切回后再补交。
 
 `device.state` 分别声明输入与合成能力。两项同时上报时，手机与 Mac 之间不得传实时音频帧。第 3 节按方向说明兼容行为。
 
@@ -59,11 +64,11 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ### 连接就绪与熄屏
 
-[手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)收到 `bridge.welcome` 才发布在线状态、上报设备和补交队列。自动发现的 WebSocket 建连含等待欢迎消息最多 20 秒，手动和备用连接最多 9 秒。[Mac 端](../../server/jarvis/jarvisd.py)按连接串行写入。新连接通过身份校验后独立发送欢迎消息，旧连接在后台限时关闭，旧写入不能占用新连接的发送锁。补交仍按[原轮次](#34-重传与留存)处理。
+[手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)收到 `bridge.welcome` 才发布在线状态、上报设备和补交队列。自动发现的 WebSocket 建连含等待欢迎消息最多 20 秒，IPv6 直连、手动和备用连接最多 9 秒。[Mac 端](../../server/jarvis/jarvisd.py)按连接串行写入。新连接通过身份校验后独立发送欢迎消息，旧连接在后台限时关闭，旧写入不能占用新连接的发送锁。补交仍按[原轮次](#34-重传与留存)处理。
 
 **恢复连接。** 自动跟随开启时，默认网络或设备路由变化、眼镜唤醒、手动重试都会打断未完成的查找、握手和退避，重新核对当前网络。已连通时只向现有连接发送应用层 `ping`，服务返回 `pong`。收到有效下行就清除未应答计数。底层报告连接关闭或失败后直接重连。Jarvis App 不开关系统 VPN。
 
-- 自动发现的连接连续 5 秒没有下行消息后发心跳，前两次各等 3 秒，第三次等 8 秒，期间收到下行就保留原连接。手动和备用连接仅在交互期间定期检查，每隔约 12 秒检查最近 10 秒的下行，各等 8 秒。发送队列有积压时，两种连接都保留最多四次、每次 8 秒的等待。计时使用手机运行时间，排除深睡。
+- 自动发现和优先 IPv6 直连的连接连续 5 秒没有下行消息后发心跳，前两次各等 3 秒，第三次等 8 秒，期间收到下行就保留原连接。手动和备用连接仅在交互期间定期检查，每隔约 12 秒检查最近 10 秒的下行，各等 8 秒。发送队列有积压时，两种连接都保留最多四次、每次 8 秒的等待。计时使用手机运行时间，排除深睡。
 - 未找到候选时，查找耗时计入 1 至 6 秒的退避。上次主机超时或无路由时，下一轮前只暂停 0.5 至 2 秒，尝试过备用连接后也最多暂停 2 秒。其余情况至少暂停 1 秒。测量恢复速度要从手机到主机的路径恢复算到收到欢迎消息，单独记录此前网络不可用的时长。
 
 [前台服务](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/GlassesService.kt)仅在眼镜可用且有交互时申请[限时 CPU 唤醒锁](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/InteractionPower.kt)，不点亮屏幕。启动、收音、思考、播报每阶段上限依次为 15、150、30、150 秒。轮次或阶段变化时重新计算，倒计时刷新不续期。全屏网页仅对已启用的本机页面端口按实际入站流量续期，静默 30 秒到期。语音和网页分别结束，最后一项结束、摘下眼镜、眼镜断连或服务停止时释放。仅保持桥接或配对不占锁。

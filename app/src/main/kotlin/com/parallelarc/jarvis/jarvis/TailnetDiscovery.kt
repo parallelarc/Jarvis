@@ -25,6 +25,7 @@ internal class BridgeRoute(
     val client: OkHttpClient,
     private val token: String = "",
     val discovered: Boolean = false,
+    val ipv6: Boolean = false,
 ) {
     val welcomeTimeoutMs: Long get() = if (discovered) RELAY_TIMEOUT_MS else 9_000L
 
@@ -40,8 +41,9 @@ internal class BridgeRoute(
 
     fun acceptsWelcome(message: JSONObject): Boolean {
         if (message.optString("type") != "bridge.welcome") return false
-        if (!discovered) return true
+        if (!discovered && !ipv6) return true
         val state = message.optJSONObject("state") ?: return false
+        if (ipv6) return state.optBoolean("ok")
         return state.optBoolean("ok") && state.optJSONObject("endpoints")?.optString("tailscaleUrl") == base
     }
 }
