@@ -158,7 +158,7 @@ def agent_config() -> dict:
         "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
     }
     for key in ("JARVIS_APP_SUPPORT", "JARVIS_SECRETS_DIR", "JARVIS_MODELS_HOME",
-                "JARVIS_CODEX_SOCK", "JARVIS_BIND", "JARVIS_VOICE", "JARVIS_TTS_MODE"):
+                "JARVIS_CODEX_SOCK", "JARVIS_CODEX_BIN", "JARVIS_BIND", "JARVIS_VOICE", "JARVIS_TTS_MODE"):
         if key in os.environ:
             env[key] = os.environ[key]
     return {
@@ -316,6 +316,14 @@ def ready() -> dict:
     return state
 
 
+def check_tools():
+    from mcp_check import live
+    try:
+        asyncio.run(live())
+    except Exception:
+        raise Problem("眼镜 MCP 自检失败，未确认桥接可用。请检查 Codex 和连接状态。") from None
+
+
 def wait_ready() -> dict:
     deadline = time.monotonic() + 35
     while True:
@@ -323,11 +331,14 @@ def wait_ready() -> dict:
         if failure:
             raise Problem(failure)
         try:
-            return ready()
+            state = ready()
         except Problem:
             if time.monotonic() >= deadline:
                 raise Problem("服务已加载，仍在等待就绪。请用 jarvis doctor 检查，启动失败后请手动重试。")
             time.sleep(1)
+            continue
+        check_tools()
+        return state
 
 
 def usb_reverse(enable: bool) -> None:
@@ -412,9 +423,10 @@ def start(action: str) -> None:
         thread = binding()
         running = loaded()
         if not running or action != "start":
-            asyncio.run(inspect_codex(thread, require_idle=True))
+            asyncio.run(inspect_codex(thread, startup=not running, require_idle=True))
     if running and action == "start":
         state = ready()
+        check_tools()
         if not (RUNTIME / "session.json").exists():
             raise Problem("旧版桥接正在运行，请先在空闲时停止并完成主机登记。")
         report = hosts.start_report()
@@ -442,12 +454,15 @@ def start(action: str) -> None:
     launch(legacy)
 
 
-def launch(legacy: bool, *, resume: str = "") -> None:
+def launch(legacy: bool, *, resume: str = "", interpreter=None) -> None:
     if legacy:
         AGENT.unlink()
     LOGS.mkdir(parents=True, mode=0o700, exist_ok=True)
     path = RUNTIME / "session.plist"
-    write_agent(path, plistlib.dumps(agent_config()))
+    config = agent_config()
+    if interpreter:
+        config["ProgramArguments"][0] = str(interpreter)
+    write_agent(path, plistlib.dumps(config))
     session = hosts.prepare_start(resume=resume)
     try:
         with ui.progress("启动桥接"):
@@ -477,6 +492,7 @@ def service_to_update(pid: str, revision: str) -> dict | None:
         return None
     report = hosts.start_report()
     if report.get("revision") == revision:
+        check_tools()
         ui.done("桥接已运行最新版本，无需重启。")
         return None
     return report
@@ -504,9 +520,25 @@ def apply_update(pid: str, revision: str) -> None:
                 legacy = installed()
                 asyncio.run(inspect_codex(binding(), require_idle=True))
                 stop(restarting=True, update_pid=pid)
-                launch(legacy, resume=resume)
-                if hosts.start_report().get("revision") != revision:
-                    raise Problem("无法确认桥接已加载新版，请执行 jarvis doctor。")
+                try:
+                    launch(legacy, resume=resume)
+                    if hosts.start_report().get("revision") != revision:
+                        raise Problem("无法确认桥接已加载新版，请执行 jarvis doctor。")
+                except (Problem, HostError) as failure:
+                    previous = os.getenv("JARVIS_PREVIOUS_REVISION")
+                    if not previous or previous != report.get("revision") or previous == revision:
+                        raise
+                    if loaded():
+                        check_idle(ready())
+                        asyncio.run(inspect_codex(binding(), require_idle=True))
+                        stop(restarting=True)
+                    elif job() is not None:
+                        launchctl("bootout", f"{DOMAIN}/{LABEL}")
+                    python = maintenance.restore_update(previous, revision)
+                    launch(False, resume=resume, interpreter=python)
+                    if hosts.start_report().get("revision") != previous:
+                        raise Problem("旧版启动后未通过版本核对。") from failure
+                    raise Problem("新版未通过启动验收，已恢复原版本。") from failure
                 ui.done(f"更新完成，桥接已运行新版  {revision[:7]}")
                 return
         except Busy:
@@ -519,6 +551,7 @@ def apply_update(pid: str, revision: str) -> None:
 def update_command() -> None:
     with exclusive():
         pid = job()
+        previous = maintenance.revision()
         revision = maintenance.update()
         if pid in (None, "-"):
             ui.note("服务保持离线。下次 jarvis start 将使用新版。")
@@ -528,7 +561,11 @@ def update_command() -> None:
     # The dependency lock and Python modules may have changed. Re-enter through the new
     # bootstrap after releasing management.lock, without exporting session secrets.
     script = str(maintenance.SCRIPT)
-    os.execv(script, [script, "_apply_update", pid, revision])
+    try:
+        os.environ["JARVIS_PREVIOUS_REVISION"] = previous
+        os.execv(script, [script, "_apply_update", pid, revision])
+    finally:
+        os.environ.pop("JARVIS_PREVIOUS_REVISION", None)
 
 
 async def peer_status(net: handoff.Network) -> dict[str, str]:
@@ -648,6 +685,8 @@ def doctor() -> bool:
         thread = binding()
         asyncio.run(inspect_codex(thread, check_mcp=True))
         print("Codex 可连接，眼镜 MCP 配置匹配")
+        if loaded():
+            check_tools()
         if thread:
             print("本机主对话可读取")
         else:

@@ -97,6 +97,7 @@ class CliInstallTests(unittest.TestCase):
         self.assertEqual(self.script.read_bytes(), before)
         self.assertTrue(self.entry.is_file())
 
+    @unittest.skipIf(sys.platform == "linux" and Path("/run/systemd/system").exists(), "Mac user installer")
     def test_cli_only_registers_without_preparing_env_or_running_launchctl(self):
         repo = Path(__file__).resolve().parents[2]
         subprocess.run([repo / "install.sh", "--cli-only"], cwd=self.home, env=self.env,

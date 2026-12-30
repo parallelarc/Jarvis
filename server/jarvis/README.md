@@ -6,17 +6,27 @@
 
 ## 运行条件
 
-用日常登录 Mac 的用户操作。安装需要 Git 和 Python 3，macOS 命令行工具可提供这两项。首次下载依赖需要联网。启动前请登录本机 Codex，默认使用 `~/.codex/app-server-control/app-server-control.sock`。远程使用时可在手机和这台 Mac 上登录同一 Tailscale 网络，也可使用 [IPv6 加密直连](#ipv6-加密直连)。
+首次安装需要联网和私有仓库读取权限。Mac 使用日常登录账号，Linux 首次自动配置面向 Ubuntu 24.04、systemd 和有 sudo 权限的管理员。两端都支持 x86_64、ARM64。已有仓库时执行 `./install.sh --start`。首次的 GitHub、Codex、Tailscale 登录和手机绑定按终端提示完成。保留已有账号和主对话。
+
+| 命令 | 行为 |
+| --- | --- |
+| `jarvis install` | 准备运行环境和工具执行器，离线时保持离线。 |
+| `jarvis start` | 补齐依赖并启动。已在线也会检查，正常时不重复重启。 |
+| `jarvis update` | 检查安装分支，准备依赖，在线时等待空闲再加载新版。相同提交也检查运行环境，离线时不接管。 |
+
+[启动程序](bootstrap.sh)按平台验证 uv 下载包并自动准备 Python 3.12。[运行环境](runtime_setup.py)核对锁定的依赖版本和实际导入，残缺或升级时在新目录重建。自动获取经过 SHA-256 校验的同版本 Codex、`codex-code-mode-host` 和 `codex-exec-server`，版本固定在 0.180.0。Mac 优先复用匹配的桌面端组件，独立副本放在 Jarvis 的运行目录，不覆盖 PATH 上其他安装。正常运行时无需重复下载。
+
+**[静默验收](mcp_check.py)** 先用本机临时目录和本地模拟响应运行一次 `functions.exec`，再在已上线的主对话检查 MCP 工具清单，调用 `glasses_status` 并解析回执。不会发起主对话轮次、拍照或播放语音。手机离线、眼镜暂不可用（包括折叠或未佩戴）、手机未回执和工具本身失败分开报告。前三种情况下桥接可以继续等待重连。离线安装或更新时只运行本地检查，真实 MCP 验收在上线时进行。
 
 ### 新电脑一行安装
 
-先打开并登录本机 Codex。Jarvis 使用私有仓库，请先用有读取权限的账号登录 GitHub CLI。确认[安装脚本](../../install.sh)来源后，在 Mac 终端执行下列命令即可安装并启动 Jarvis Connector。
+已有代码时不需要另装 Python、uv 或 Codex CLI。也可以在有 Git 和已登录 GitHub CLI 的终端确认[安装脚本](../../install.sh)来源后，执行以下命令。管道读取远端分支，未合入的改动请用对应的本地工作区。
 
 ```sh
 gh api repos/parallelarc/Jarvis/contents/install.sh -H 'Accept: application/vnd.github.raw+json' | bash -s -- --start
 ```
 
-首次启动[自动登记和接管](#主机登记与手动上线)。在同一私人 Tailscale 账号下，Jarvis App 会自动连接在线的 Jarvis Connector。打开「我的 → Mac 连接」，在「当前 Mac」核对主机名和连接地址。以后只需 `jarvis start`。
+Mac 首次启动[自动登记和接管](#主机登记与手动上线)。在同一私人 Tailscale 账号下，Jarvis App 会自动连接在线的 Jarvis Connector。打开「我的 → Mac 连接」，在「当前 Mac」核对主机名和连接地址。以后只需 `jarvis start`。
 
 已有本地代码时，在仓库根目录运行 `./install.sh --start`。如果只想安装，去掉本地命令的 `--start` 或把管道末尾换成 `| bash`。默认安装后 Jarvis Connector 保持离线。[换机](#迁移到另一台-mac)时若要迁移媒体，先安装并恢复资料，再手动上线。
 
@@ -39,7 +49,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 如果 `~/.local/bin` 尚未加入 PATH，安装会在 zsh 的 `.zshrc` 或 Bash 登录配置中追加一次路径设置，已有内容保持不变。遇到配置文件为软链接、不可写或其他 shell 时会给出手动设置提示。新开终端即可加载已写入的配置。当前窗口可用 `~/.local/bin/jarvis` 或执行 `export PATH="$PATH:$HOME/.local/bin"`。
 
-安装优先使用 uv 或带有 venv 和 pip 的 Python 3.12。两者都没有时，通过 Python 3 在用户目录准备独立的 uv。按[依赖锁定清单](requirements.txt)在 `~/Library/Application Support/JarvisServer/venvs` 建立环境，验证包兼容性和导入。新清单使用独立目录。旧开发机未安装新环境时可以继续使用原有缓存环境。无须在服务器上安装 Android SDK 或构建 APK。
+Mac 的 [Python 依赖清单](requirements.txt)对应 `~/Library/Application Support/JarvisServer/venvs` 下的独立目录。启动会尝试连接本地共享 Codex 控制服务，默认使用 `~/.codex/app-server-control/app-server-control.sock`。私有软件包和缓存保存在 JarvisServer 下。
 
 ## 主机登记与手动上线
 
@@ -74,16 +84,29 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 ## Linux 云端桥接
 
-在已部署的 Linux 主机上直接运行 `jarvis` 或 `jarvis status` 查看桥接版本、当前线路和眼镜上报。`jarvis doctor` 另查 Codex 登录、主对话绑定、IPv6 入口和隧道过滤。`jarvis --version` 显示当前运行版本。`jarvis start` 启用并启动桥接，`jarvis stop` 下线并取消开机启动，`jarvis restart` 在空闲时重启桥接。后两项在无法核实空闲状态时退出，不修改 Codex 登录或主对话。
+在已部署的 Linux 主机上直接运行 `jarvis` 或 `jarvis status` 查看桥接版本、当前线路和眼镜上报。`jarvis doctor` 另查 Codex 登录、工具执行器、主对话绑定、IPv6 入口和隧道过滤。`jarvis --version` 显示当前运行版本。`jarvis start` 启用并启动桥接，`jarvis stop` 下线并取消开机启动，`jarvis restart` 在空闲时重启桥接。后两项在无法核实空闲状态时退出，不修改 Codex 登录或主对话。
 
-[管理命令](linux_cli.py)与服务代码分开安装。在仓库根目录运行 `sudo install -o root -g root -m 0755 server/jarvis/linux_cli.py /usr/local/bin/jarvis`。管理账号需要已有的本机 sudo 权限。命令通过服务账号读取受保护的状态，输出不含令牌、个人对话或设备地址。
+[Linux 安装程序](install_linux.sh)首次创建服务账号、数据目录和 systemd 单元。网络入口默认只允许本机和选定的 Tailscale 手机访问。首次上线需在终端确认同账号下的手机。公网 IPv6 是可选配置。已有部署保留服务单元、过滤策略、配对和凭据。`./install.sh --cli-only` 仅在已有环境使用，用来更新[管理命令](linux_cli.py)及其配套脚本。管理入口位于 `/usr/local/bin/jarvis`，其依赖在 `/opt/jarvis/manager`，不单独拷贝 Python 文件。受信任的管理代码和桥接版本分别维护，`jarvis update` 不执行远端仓库提供的管理员脚本。
 
 [Linux 入口](linux_bridge.py)由独立的 `jarvis` 用户运行。`jarvis-codex.service` 使用 ChatGPT 登录和私有 Unix 套接字，`jarvis-bridge.service` 负责手机连接。Mac 的启动脚本和多机接管机制不管理这两个服务。迁回 Mac 前先停用云端桥接并确认没有连接，避免两台主机同时在线。各端保留各自的主对话。
 
 - **连接**　首次配对由 Tailscale 完成。`/etc/jarvis/phone.json` 中的 `id`、`ip` 分别绑定手机的稳定节点标识和隧道地址。只允许同一账号名下未共享、未加标签的已绑定 Android 设备访问隧道端口。公网只放行目标实例的 IPv6 TCP 18770，保留本机及隧道的 18768 端口限制。
 - **凭据**　`/etc/jarvis/tls/` 中的 `address` 为本机公网 IPv6，`phone.pem` 的 SAN 须包含该地址，`phone.key` 只供服务账号读取。服务另行生成手机令牌，不下发本机管理令牌。地址变化或证书到期前更新这三项，在空闲时重载并通过同一台手机的 Tailscale 连接[同步配对信息](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。私钥、令牌和地址不得提交到仓库。
-- **升级**　经 SSH 核对 `systemctl is-active jarvis-codex jarvis-bridge jarvis-filter` 和 `readlink -f /opt/jarvis/current`。先在隔离目录运行 `python -m unittest test_linux_bridge test_linux_cli test_ipv6_listener test_jarvis test_media_upload test_portal_probe`，保留测试需要的仓库目录和钩子。用本机鉴权的状态接口确认 `phase=idle` 且 `pendingWork=false`，再将验证过的版本放入 `/opt/jarvis/releases/`，原子切换 `/opt/jarvis/current`，同步 `/etc/jarvis/jarvis.env` 的版本名，执行 `sudo systemctl restart jarvis-bridge`。保留原版本目录和环境文件以便回退。凭据、历史与绑定都保留在 `/var/lib/jarvis`。
+- **升级**　在 Linux 主机运行 `jarvis update`，从 Jarvis 私有仓库读取 `main`。新安装通过管理员的 GitHub CLI 读取，已有专用只读密钥时继续使用。后续更新只允许快进。管理命令单独安装，桥接升级不会覆盖它。
 - **验收**　检查本机健康接口、IPv6 监听和 TLS 验证，核实公网无凭据请求被拒绝。在手机连接页核对实际路径。确认回退和切回都保持同一个主对话，并通过 `glasses_status` 检查手机及眼镜的实时回执。不要只依据 Tailscale 节点在线判断实际路径。
+
+### Linux 更新配置与恢复
+
+如使用独立只读密钥，在主机上创建仅 root 可访问的 `/etc/jarvis/update`（权限 0700）。在其中生成专用的 `id_ed25519`，私钥权限 0600，仅将公钥登记为 `parallelarc/Jarvis` 的只读 Deploy Key。在同目录的 `known_hosts` 写入已核验的 `github.com` SSH 主机公钥。仅在尚无 Git 缓存时用 root 创建并配置来源。
+
+```sh
+sudo git init --bare /etc/jarvis/update/source.git
+sudo git --git-dir=/etc/jarvis/update/source.git remote add origin git@github.com:parallelarc/Jarvis.git
+```
+
+`jarvis update` 通过本机 sudo 运行。命令只提取桥接目录和测试所需的 Git 钩子，在 systemd 临时用户、独立网络和临时目录中检查 `/opt/jarvis/venv` 的依赖版本，运行 Linux 桥接、管理命令、IPv6、对话、媒体和镜片联网测试。依赖不符时自动构建并验证新环境，失败保留原版本。获取、测试或等待期间可按 Ctrl+C 取消。
+
+在线时等问答、播报、待确认问题和后台任务结束，再切换 `/opt/jarvis/current`、同步 `/etc/jarvis/jarvis.env` 版本并重启 `jarvis-bridge`。命令核对实际运行版本和原主对话，失败时恢复原目录与配置并验证旧服务。若提示回滚未能验证，检查 `systemctl status jarvis-bridge`、版本配置和 `/opt/jarvis/releases/` 中保留的旧版。原本离线或等待中下线时只更新文件，下次 `jarvis start` 生效。凭据、历史与绑定保留在 `/var/lib/jarvis`。
 
 ## IPv6 加密直连
 
@@ -106,6 +129,8 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 手动配置的主机可选择「发现优先」恢复原有发现顺序。要彻底停止使用直连，清空直连地址，在 Mac 上执行 `jarvis ipv6 disable` 并在空闲时重启服务，撤销相应的防火墙放行。证书和私钥由使用者管理，关闭监听不会删除它们。
 
 ## 操作及影响
+
+下表适用于 Mac。Linux 命令见[云端桥接](#linux-云端桥接)。
 
 | 常用命令 | 用途 |
 | --- | --- |
@@ -149,7 +174,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 **新版何时生效。** 在线时，命令会在前台等问答、播报、传输、待确认操作和 Codex 主对话都空闲，再重启本机桥接。手机会短暂断开并自动重连。命令会核对服务就绪状态和实际加载的提交。已经运行最新版时跳过重启。原本离线、等待期间被停止或已由另一台 Mac 接管时，更新不会主动上线。离线时下次 `jarvis start` 加载新版。
 
-**取消和重试。** 等待空闲时可按 Ctrl+C，已更新的代码保留，原桥接继续运行。再次执行 `jarvis update` 可以继续加载。服务状态或 Codex 空闲情况无法核实时，先用 `jarvis doctor` 检查。若已停止旧服务且新版启动失败，排障后在需要上线的主机手动执行 `jarvis start`。
+**取消和重试。** 等待空闲时可按 Ctrl+C，已更新的代码保留，原桥接继续运行。再次执行 `jarvis update` 可以继续加载。服务状态或 Codex 空闲情况无法核实时，先用 `jarvis doctor` 检查。新版上线验收失败时，若本轮快进前的提交与原进程相符且工作区仍干净，会恢复旧提交和旧环境。无法安全回退时保留用户改动，提示检查。
 
 **从旧命令升级。** 若首次更新后仍提示手动重启，说明本轮由旧命令执行。再执行一次 `jarvis update`，新版命令可识别旧进程并等待空闲后加载。已有 SSH 登记时请先更新固定主机。若管道安装的旧命令尚不支持 `update`，在有仓库访问权限的终端一次性运行 `git -C "$HOME/Library/Application Support/JarvisServer/source" pull --ff-only --no-tags`，再用 `jarvis install` 检查依赖。
 

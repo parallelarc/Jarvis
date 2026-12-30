@@ -6,9 +6,9 @@
 
 > **本文维护规则（Agent）**　用户入口、运行条件或能力边界改变时，按实际使用路径核对简介和上手步骤。只介绍可用功能及限制，计划和实现细节链接到对应文档。（[项目总纲](AGENTS.md)）
 
-Jarvis 让你戴着 Meta Ray-Ban Display 眼镜，用中文请 Mac 上的同一个 Codex 主对话查阅项目、分析报告，听取结论，在镜片上阅读和追问。
+Jarvis 让你戴着 Meta Ray-Ban Display 眼镜，用中文请 Linux 或 Mac 主机上的同一个 Codex 主对话查阅项目、分析报告，听取结论，在镜片上阅读和追问。
 
-在眼镜场景中，手机上的 **Jarvis App** 连接眼镜并提供历史和设置，Mac 上的 **Jarvis Connector** 连接 Codex 主对话。眼镜和小爱同学音箱统称为**设备**。名称和适用范围见[项目术语](docs/SPEC.md#项目术语)。
+在眼镜场景中，手机上的 **Jarvis App** 连接眼镜并提供历史和设置，主机上的 **Jarvis Connector** 连接 Codex 主对话。眼镜和小爱同学音箱统称为**设备**。名称和适用范围见[项目术语](docs/SPEC.md#项目术语)。
 
 日常语音问答无需打开镜片应用。已配置全屏入口的用户可以在眼镜应用列表手动打开「Jarvis」，在同一页查看对话和图片，无需登录 Meta。
 
@@ -29,9 +29,9 @@ Jarvis 提问时可以直接回答。带选项的问题读完会在[全屏应用
 
 ## 安装与首次使用
 
-1. 在 Mac 上登录 Codex，用[一行命令](server/jarvis/README.md#新电脑一行安装)安装并启动 Jarvis Connector。已有代码可直接运行 `./install.sh --start`。在要使用的 Mac 上运行 `jarvis start` 即可[自动接管](server/jarvis/README.md#主机登记与手动上线)，首次也无需选择角色。同一 Tailscale 账号下其他可达的本人 Mac 会停止各自的 Jarvis Connector，启动端显示结果和手机连接地址。用 [`jarvis update` 升级](server/jarvis/README.md#更新与卸载)，在线时自动等空闲后重启，离线时保持离线。`jarvis uninstall` 卸载时可选择保留数据。[换机](server/jarvis/README.md#迁移到另一台-mac)时每台 Mac 使用自己的 Codex 主对话。
+1. 在 Mac 或 [Ubuntu 24.04 主机](server/jarvis/README.md#linux-云端桥接)从仓库执行 `./install.sh --start`，或用[一行命令](server/jarvis/README.md#新电脑一行安装)。按提示完成登录及配对。以后用 `jarvis start` 上线、`jarvis update` 升级。两端自动准备 Python、Codex 和配套执行器，上线后静默验证眼镜 MCP。离线升级保持离线。[Mac 间自动接管](server/jarvis/README.md#主机登记与手动上线)不管理云端主机，切换平台前先让原主机下线。
 2. 按[手机构建说明](#android-构建与部署)构建 Jarvis App 并安装到 Android 手机上。已有设备配对时，使用原应用身份与签名覆盖安装。首次配对需要 Meta 机主授权和应用配置。已有眼镜可用[加密配对备份](docs/sdk/06-settings-and-mobileconfig.md#眼镜配对与恢复)恢复。
-3. 默认让手机和 Mac 登录同一私人 Tailscale 账号。也可配置 [IPv6 加密直连](server/jarvis/README.md#ipv6-加密直连)。打开 Jarvis App，默认会[自动发现并跟随在线 Mac](docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)，无需填写 IP。点主界面的 Jarvis 状态卡，或进入「我的 → Mac 连接」，在「当前 Mac」核对主机名和地址并测试延迟。Tailscale 换机时会自动跟随。需要 IPv6 直连时，进入「高级网络设置」填写地址和令牌。
+3. 默认让手机和桥接主机登录同一私人 Tailscale 账号。也可配置 [IPv6 加密直连](server/jarvis/README.md#ipv6-加密直连)。打开 Jarvis App，默认会[自动发现并跟随在线主机](docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)，无需填写 IP。点主界面的 Jarvis 状态卡，或进入「我的 → Mac 连接」，在「当前 Mac」核对主机名和地址并测试延迟。Tailscale 换机时会自动跟随。需要 IPv6 直连时，进入「高级网络设置」填写地址和令牌。
 4. 戴上眼镜问一个只读问题，核对眼镜播报、镜片内容和手机历史是否对应同一轮。换网后继续询问，检查是否仍在同一主对话中。
 
 ## Android 构建与部署

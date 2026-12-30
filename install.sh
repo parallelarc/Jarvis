@@ -22,6 +22,7 @@ install_jarvis() {
     branch="${JARVIS_INSTALL_BRANCH:-main}"
     git check-ref-format "refs/heads/$branch" >/dev/null || return 2
     root="$HOME/Library/Application Support/JarvisServer/source"
+    if [[ "$(uname -s)" == Linux ]]; then root="$HOME/.local/share/jarvis/source"; fi
     if [[ -e "$root" || -L "$root" ]]; then
       if [[ -L "$root" || ! -d "$root/.git" ||
             "$(git -C "$root" config --get remote.origin.url)" != "$repo" ||
@@ -60,6 +61,11 @@ install_jarvis() {
   if [[ ! -x "$root/server/jarvis/jarvis.sh" ]]; then
     echo "找不到 Jarvis 安装入口，请检查项目目录。" >&2
     return 1
+  fi
+  if [[ "$(uname -s)" == Linux && -d /run/systemd/system ]]; then
+    if [[ "$start_now" == yes ]]; then exec /bin/bash "$root/server/jarvis/install_linux.sh" --start; fi
+    if [[ "$1" == register ]]; then exec /bin/bash "$root/server/jarvis/install_linux.sh" --cli-only; fi
+    exec /bin/bash "$root/server/jarvis/install_linux.sh"
   fi
   if [[ "$start_now" == yes ]]; then
     export JARVIS_SETUP_TITLE="安装与启动"

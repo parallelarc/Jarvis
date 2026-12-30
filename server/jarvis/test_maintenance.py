@@ -50,6 +50,7 @@ class LifecycleTests(unittest.TestCase):
         self.original = self.git("rev-parse", "HEAD", src=True)
         register_cli.register(self.home, self.script)
         self.stop = Mock()
+        self.enterContext(patch.object(manage, "check_tools"))
 
     def git(self, *args, src=False):
         return subprocess.check_output(["git", *args], cwd=self.source if src else self.root,
@@ -124,6 +125,20 @@ class LifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(life.MaintenanceError, "本地改动"):
             life.update()
         self.assertEqual(self.script.read_text(), "my edits")
+
+    def test_rollback_requires_an_unchanged_fast_forward(self):
+        (self.root / "server/jarvis/requirements.txt").write_text("example==1.0")
+        self.publish()
+        prior = life.update()
+        self.publish()
+        failed = life.update()
+        self.put(self.source / "keep-untracked-work")
+        with self.assertRaises(life.MaintenanceError):
+            life.restore_update(prior, failed)
+        self.assertEqual(life.revision(), failed)
+        (self.source / "keep-untracked-work").unlink()
+        self.assertEqual(life.restore_update(prior, failed).name, "python")
+        self.assertEqual(life.revision(), prior)
 
     def test_update_rejects_divergence_or_unexpected_remote(self):
         self.publish()
@@ -247,7 +262,7 @@ class OnlineUpdateTests(unittest.TestCase):
         self.idle = dict(phase="idle", pendingWork=False, awaitingVoiceAnswer=False)
         self.enterContext(patch.multiple(
             manage, RUNTIME=root, AGENT=root / "login.plist", LOGS=root / "logs", job=Mock(return_value="123"),
-            check_environment=Mock(), binding=Mock(return_value="test"), inspect_codex=AsyncMock(),
+            check_environment=Mock(), binding=Mock(return_value="test"), inspect_codex=AsyncMock(), check_tools=Mock(),
             ready=Mock(return_value=self.idle), health=Mock(return_value=self.idle),
             launchctl=Mock(side_effect=self.control), usb_reverse=Mock(), wait_ready=Mock(return_value={})))
         self.sleep = self.enterContext(patch("manage.time.sleep"))
