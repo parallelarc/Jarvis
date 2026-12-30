@@ -80,8 +80,8 @@ class DisplayRecordingTest {
         assertFalse(shouldSwapDualVideoRoles(null, hud600))
     }
 
-    @Test fun hudRectStaysSquareAndInsideFrameForPortraitAndLandscape() {
-        for ((w, h) in listOf(1512 to 2016, 2016 to 1512, 1080 to 1920, 600 to 600)) {
+    @Test fun hudRectUsesJustOverHalfTheShortSideAndKeepsItsSightline() {
+        for ((w, h) in listOf(1080 to 1440, 1440 to 1080, 1512 to 2016, 2016 to 1512, 1080 to 1920, 600 to 600)) {
             val rect = computeHudRect(w, h)
             assertTrue("left >= 0 for ${w}x$h", rect.left >= 0f)
             assertTrue("top >= 0 for ${w}x$h", rect.top >= 0f)
@@ -89,6 +89,9 @@ class DisplayRecordingTest {
             assertTrue("bottom <= 1 for ${w}x$h", rect.bottom <= 1f)
             val pixelW = (rect.right - rect.left) * w
             val pixelH = (rect.bottom - rect.top) * h
+            assertEquals(minOf(w, h) * 0.54f, pixelW, 0.01f)
+            assertEquals(0.50f, (rect.left + rect.right) / 2, 1e-5f)
+            assertEquals(0.52f, (rect.top + rect.bottom) / 2, 1e-5f)
             assertTrue("square HUD for ${w}x$h: ${pixelW}x$pixelH", abs(pixelW - pixelH) < 1f)
         }
     }

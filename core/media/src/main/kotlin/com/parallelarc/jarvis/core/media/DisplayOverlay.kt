@@ -57,9 +57,8 @@ internal fun shouldSwapDualVideoRoles(mainMeta: VideoTrackMeta?, secondaryMeta: 
 }
 
 /**
- * Places the square 600×600 Display HUD cleanly over the POV video: large enough to read comfortably on a phone
- * (72% of the frame's shorter side), horizontally centered and nudged slightly below vertical center to mirror the
- * glasses' natural waveguide sightline.
+ * Size the square HUD from the shorter side so portrait and landscape leave the same
+ * margin around the display. Keep the sightline slightly below the frame center.
  */
 internal fun computeHudRect(outWidth: Int, outHeight: Int): HudRect {
     require(outWidth > 0 && outHeight > 0) { "invalid output size ${outWidth}x$outHeight" }
@@ -127,8 +126,8 @@ private fun activeDimension(format: MediaFormat, sizeKey: String, minCropKey: St
 
 /**
  * Composites Meta Ray-Ban Display's separate 600×600 waveguide screen recording onto the POV camera video in a single
- * GPU pass. Pure black pixels in the screen track stay completely transparent (matching additive waveguide optics),
- * while bright UI text, icons, cards and images stay crisp and legible over both dark and bright real-world scenes.
+ * GPU pass. The rounded backing dims the scene uniformly. Bright HUD graphics remain legible
+ * independently of that tint. When the display sleeps the camera continues unobscured.
  */
 @OptIn(UnstableApi::class)
 internal class DisplayOverlayEffect(private val displayFile: File) : GlEffect {
@@ -207,11 +206,39 @@ private class DisplayOverlayProgram(
         }
 
         const val VERTEX = """
+#extension GL_OES_EGL_image_external : require
+precision highp float;
 attribute vec4 aFramePosition;
+uniform samplerExternalOES uHudSampler;
+uniform mat4 uHudTransform;
+uniform float uHudCropX;
+uniform float uHasHud;
 varying vec2 vTexSamplingCoord;
+varying float vDisplayVisibility;
+
+// The four vertices make the same frame-wide decision. Probe the active display only,
+// without reading pixels back to the CPU or applying a separate key to each fragment.
+float displayVisibility() {
+  if (uHasHud < 0.5) return 0.0;
+  float peak = 0.0;
+  for (int y = 0; y < 50; ++y) {
+    for (int x = 0; x < 50; ++x) {
+      // Stagger the 12px tiles so a thin line cannot fall between whole rows of probes.
+      vec2 tile = vec2(float(x), float(y));
+      vec2 uv = (tile * 12.0 + mod(tile.yx * vec2(5.0, 7.0), 12.0) + 0.5) / 600.0;
+      vec2 coord = (uHudTransform * vec4(uv.x * uHudCropX, uv.y, 0.0, 1.0)).xy;
+      vec3 c = texture2D(uHudSampler, coord).rgb;
+      peak = max(peak, max(c.r, max(c.g, c.b)));
+      if (peak >= 0.10) return 1.0;
+    }
+  }
+  return smoothstep(0.05, 0.10, peak);
+}
+
 void main() {
   gl_Position = aFramePosition;
   vTexSamplingCoord = aFramePosition.xy * 0.5 + 0.5;
+  vDisplayVisibility = displayVisibility();
 }
 """
 
@@ -223,8 +250,10 @@ uniform samplerExternalOES uHudSampler;
 uniform vec4 uHudRect;
 uniform mat4 uHudTransform;
 uniform float uHudCropX;
-uniform float uHasHud;
+varying float vDisplayVisibility;
 varying vec2 vTexSamplingCoord;
+
+const float BACKDROP_OPACITY = 0.44;
 
 // Local UVs span the active 600x600 display, before uHudCropX removes any codec padding.
 const float HALF_TEXEL = 0.5 / 600.0;
@@ -242,13 +271,9 @@ vec3 sampleHud(vec2 uv) {
   return texture2D(uHudSampler, clamp(hudCoord.xy, 0.0, 1.0)).rgb;
 }
 
-float maxRgb(vec3 c) {
-  return max(c.r, max(c.g, c.b));
-}
-
 void main() {
   vec4 bg = texture2D(uTexSampler, vTexSamplingCoord);
-  if (uHasHud < 0.5) {
+  if (vDisplayVisibility <= 0.0) {
     gl_FragColor = bg;
     return;
   }
@@ -264,26 +289,17 @@ void main() {
     return;
   }
 
-  vec3 hud = sampleHud(local);
-  float lum = maxRgb(hud);
-
-  // A 3x3 tent filter keeps contrast tight to the glyph. Widely spaced taps stamp extra copies.
-  vec2 d = vec2(HALF_TEXEL);
-  float coverage = 0.25 * (
-      maxRgb(sampleHud(local - d)) +
-      maxRgb(sampleHud(local + d)) +
-      maxRgb(sampleHud(local + vec2(d.x, -d.y))) +
-      maxRgb(sampleHud(local + vec2(-d.x, d.y))));
-  float edge = 0.80 * smoothstep(0.07, 0.20, coverage);
-  vec3 dimmedBg = bg.rgb * (1.0 - edge * cornerMask);
-
-  // Keep near-black compression noise and faint glow transparent on bright backgrounds.
-  float cardAlpha = smoothstep(0.065, 0.20, lum) * 0.90;
-  float brightAlpha = smoothstep(0.20, 0.45, lum) * 0.10;
-  float fgAlpha = clamp(cardAlpha + brightAlpha, 0.0, 1.0) * cornerMask;
-  vec3 vividHud = clamp(pow(max(hud, vec3(0.0001)), vec3(0.86)) * 1.12, 0.0, 1.0);
-
-  gl_FragColor = vec4(mix(dimmedBg, vividHud, fgAlpha), bg.a);
+  // External YUV decoders can return slightly negative RGB around black and saturated
+  // edges. A fractional power of a negative value is undefined on the GPU.
+  vec3 rgb = max(sampleHud(local), vec3(0.0001));
+  vec3 hud = min(pow(rgb, vec3(0.78)) * 1.12, vec3(1.0));
+  // Keep the camera visible through black. Reserve the same headroom in each
+  // channel for the display so colored icons stay saturated over a bright scene.
+  vec3 backdrop = bg.rgb * (1.0 - BACKDROP_OPACITY);
+  vec3 light = hud * 0.94;
+  float peak = max(light.r, max(light.g, light.b));
+  vec3 panel = light + backdrop * (1.0 - peak);
+  gl_FragColor = vec4(mix(bg.rgb, panel, vDisplayVisibility * cornerMask), bg.a);
 }
 """
     }
@@ -467,7 +483,7 @@ private class DisplayVideoDecoder(
     }
 }
 
-private const val HUD_SHORT_SIDE_SHARE = 0.72f
+private const val HUD_SHORT_SIDE_SHARE = 0.54f
 private const val HUD_CENTER_X = 0.50f
 private const val HUD_CENTER_Y = 0.52f
 private const val MAX_WAKE_OFFSET_US = 60_000_000L

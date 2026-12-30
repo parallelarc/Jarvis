@@ -71,9 +71,11 @@ Meta Ray-Ban Display 的 Display recording 在同一条 `Capture` 中产生两�
 
 - [Captures.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Captures.kt) 通过 `Capture.display` 识别附加镜片轨并纳入 `wanted`，避免普通导入丢弃镜片轨并在随后删除眼镜原件。
 - [MediaImport.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/MediaImport.kt) 在附加 Wi-Fi 链路发送 `requestCapture` 后，若 Airship 队列变空或短暂静默时仍有镜片轨未到达，会在同一会话内显式发起 `requestAsset` 补拉。蓝牙补传时也会逐项请求已标为送达的所需资产。
-- [Assembly.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Assembly.kt) 在双视频到齐后，经 [DisplayOverlay.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/DisplayOverlay.kt) 与 [FinishVideo.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/FinishVideo.kt) 核对主辅角色，先对外景视频做防抖或横屏裁切，再在 GPU 单次着色器管线中按时间戳同步叠加镜片轨（纯黑背景保持透明、亮色文字与图像清晰可见，保留 `608→600` 边裁切与稀疏可变帧率末帧保持）。同时在本地原件目录保留 `original.mp4` 与 `display.mp4`。若合成失败，仍回落保存外景视频而不丢片。
+- [Assembly.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Assembly.kt) 在双视频到齐后，经 [DisplayOverlay.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/DisplayOverlay.kt) 与 [FinishVideo.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/FinishVideo.kt) 核对主辅角色，先对外景视频做防抖或横屏裁切，再由 GPU 按时间戳同步叠加镜片轨，保留 `608→600` 边裁切与稀疏可变帧率末帧保持。同时在本地原件目录保留 `original.mp4` 与 `display.mp4`。若合成失败，仍回落保存外景视频而不丢片。
 
-镜片文字仅在相邻像素加强对比度。用 `node --test core/media/src/test/test_display_overlay.mjs` 运行[合成回归测试](../../core/media/src/test/test_display_overlay.mjs)（可用 `PLAYWRIGHT_CORE` 和 `CHROMIUM_PATH` 指定本机依赖）。测试以单个亮点检查两种轨宽下的描边范围、背景透明度和填充裁切。真机复测时，分别对着亮屏和暗处录制主页，暂停检查时间、图标和字幕周围有无错位重影。
+镜片面板保持正方形，边长为成片短边的 54%，水平居中，中心位于距顶部 52% 画面高度处。亮屏时，圆角面板的黑底按 44% 不透明度叠加，透出 56% 外景。文字和图标单独叠加亮度，三个颜色通道按同一比例保留外景，避免彩色图标在亮背景上泛白。搜索栏和滚动渐变连续过渡。顶点着色器在有效画面内交错采样以估计整帧亮度。首帧到达前、全黑或只有微弱底光时只显示外景。相册里已合成的视频沿用原来的效果，需用保留的双轨重新合成才能更新。
+
+用 `node --test core/media/src/test/test_display_overlay.mjs` 运行[合成回归测试](../../core/media/src/test/test_display_overlay.mjs)（可用 `PLAYWRIGHT_CORE` 和 `CHROMIUM_PATH` 指定本机依赖）。测试两种轨宽下的暗色渐变、面板内外透明度、单点重影和填充裁切。真机复测时，分别对着亮屏和暗处滚动应用列表，暂停检查搜索栏、第一排图标和文字边缘，确认没有露底、异常色块或重影。
 
 ## 4. `svc20` Airship 收尾
 
