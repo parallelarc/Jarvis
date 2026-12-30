@@ -55,7 +55,7 @@ class JarvisBridgeTest {
         val output = java.io.ByteArrayOutputStream()
         val receipt = streamAsset(bytes.inputStream(), org.json.JSONObject()) { offset, data ->
             assertEquals(output.size().toLong(), offset)
-            output.write(java.util.Base64.getDecoder().decode(data))
+            output.write(data)
         }
         assertArrayEquals(bytes, output.toByteArray())
         assertEquals(bytes.size.toLong(), receipt.getLong("bytes"))

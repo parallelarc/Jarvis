@@ -62,6 +62,9 @@ class AssetReceiver:
             piece = base64.b64decode(data, validate=True)
         except ValueError as error:
             raise ValueError("INVALID_ASSET_CHUNK") from error
+        self.write(piece)
+
+    def write(self, piece: bytes) -> None:
         self.file.write(piece)
         self.length += len(piece)
         self.digest.update(piece)

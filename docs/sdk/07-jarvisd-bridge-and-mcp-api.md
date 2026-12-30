@@ -45,6 +45,7 @@
 | `GET /api/v1/recordings/{name}` | 按历史记录中的 `audioName` 回听原始录音。不可用时返回 404。 |
 | `POST /api/v1/hud/page` | 镜片多页 HUD 翻页控制（`{"action": "next"\|"prev"\|"first"\|"last"\|"goto"\|"close", "page": 0}`）。手机负责分页时，Mac 发送游标，由手机显示本地页。见[手动阅读](05-display-hud-and-virtual-band.md#手动阅读) |
 | `GET /api/v1/history` | 读取主对话历史、关联图片和已交付的视频元数据。可回听的轮次带 `audioName`，能还原原标识时带 `bridgeTurnId`。成功转写后更新问题文字。 |
+| `GET \| POST /api/v1/media` | 仅供进行中的[媒体请求](#34-重传与留存)传送文件和提交校验信息。 |
 | `GET /api/v1/photos/{name}` | 读取按需传回的历史图片或已有的兼容缓存。 |
 | `GET \| POST /api/v1/reasoning` | 查询或设置主对话的 Codex 思考强度（`low\|medium\|high\|xhigh`，默认 `medium`），修改后立即生效并同步 `state.sync`。无效值返回 400。 |
 | `GET \| POST /api/v1/voice` | 查询或设置 Mac 兼容路径的音色与合成模式。手机端固定本地离线音色，忽略这些设置。支持 `preview: true` 试听 |
@@ -163,7 +164,10 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 **录音与派生文本**　应用支持目录下的 `audio_cache` 保存原声，默认在 `~/Library/Application Support/Jarvis` 下。原件按轮次命名，不按数量淘汰。同名 `.context.txt`、`.transcript.txt` 和 `.answer.txt` 分别保存有效的设备上下文、成功的转写与回答。历史按 `localAudio` 文件关联，转写失败不影响原声提交或回听。手机的历史快照和按需下载的录音仅供本地查阅。
 
-**媒体。** `photos` 保存识图 JPEG 与兼容抽帧，`assets` 保存按需传回的完整文件。仅当手机上报 `assetTransfer` 时使用 `camera.asset`。单块解码后最多 192 KiB。只接收当前连接、对应请求的分块。`camera.result` 给出最终 `bytes` 与 `sha256`。断线、顺序错误或校验失败时清理临时文件，不能将开启录像当作文件交付。见[媒体分册](04-camera-and-media-pipeline.md#22-短视频)。
+**媒体。** 手机上报 `mediaHttp` 后，控制请求携带独立的短期凭据。`camera.asset` 还要求 `assetTransfer`。[手机](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/MediaTransfer.kt)固定使用发起请求的 Mac 路由、独立 HTTP 连接池和调度器。WebSocket 只下发命令、传送状态和小型回执。识图 JPEG、抽帧、HEIC、完整 MP4 和 Mac 发往镜片的图片走 `/api/v1/media`。旧手机仍使用旧协议。先升级 Mac，再升级手机。新手机遇到缺少凭据的旧服务会返回 `MEDIA_UPGRADE_REQUIRED`，不会回退到语音连接传文件。
+
+- 接口沿用桥接身份校验，另核对请求编号、原手机来源地址和本次请求的凭据。GET 按偏移读取镜片图片，图片显示仍以镜片回执为准。POST 在请求头指定帧序号和偏移，正文直接发送二进制。手机同时最多传送一块，收音和等待录音确认期间让出后续分块。根据响应时间调节上传块大小，范围 8 至 512 KiB。
+- [接收端](../../server/jarvis/media_upload.py)按序确认。短暂中断后重试未确认块，回执丢失时相同块不重复写入。更换语音连接不取消同一请求的上传。仅在本次请求有效期间支持续传，超时或重启后须重新按资产编号读取。完成时单独提交长度与 SHA-256，校验后才向工具交付。`photos` 保存识图 JPEG 与兼容抽帧，`assets` 保存完整文件，失败清理临时文件。视频来源和音轨核对见[媒体分册](04-camera-and-media-pipeline.md#22-短视频)。
 
 [历史分段](../../server/jarvis/media_history.py)以原声为界。设备工具可能在下一段录音之后才完成。优先按调用开始时的 `voiceTurn` 关联同轮原声。旧回执缺少标识时，用工具开始时间排除尚未开口的后续输入，缺少可靠时序时保持原顺序。检查多层 `content` 文本封装、结构化副本和失败结果，避免遗漏或重复。[历史解析](../../server/jarvis/codex_hub.py)读取工具结果的 `savedPath`、`savedPaths` 和已交付的 `videoPath`，向手机历史提供图片和视频元数据。[手机历史](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisMarkdown.kt)为新旧工具保留中文名称。调用记录和文件可用标记都不能证明执行成功或模型理解了文件。
 

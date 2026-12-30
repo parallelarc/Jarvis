@@ -12,7 +12,6 @@ import com.parallelarc.jarvis.dat.DatLayout
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
-import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
@@ -90,9 +89,7 @@ internal class LensPhoto(val bytes: ByteArray, val png: Boolean) {
     val transferred = CompletableDeferred<Unit>()
 
     companion object {
-        fun decode(data: String, fullScreen: Boolean = false): LensPhoto {
-            require(data.length in 1..11_184_812)
-            val raw = Base64.getDecoder().decode(data)
+        fun decode(raw: ByteArray, fullScreen: Boolean = false): LensPhoto {
             require(raw.size in 1..8 * 1024 * 1024)
             val source = ImageDecoder.createSource(ByteBuffer.wrap(raw))
             val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
@@ -159,7 +156,7 @@ class LensImage @Inject constructor() {
     }
 
     internal suspend fun show(
-        decode: () -> LensPhoto,
+        decode: suspend () -> LensPhoto,
         guard: () -> String?,
         openPanel: suspend (LensPhoto) -> Unit,
         reply: (JSONObject) -> Unit,
