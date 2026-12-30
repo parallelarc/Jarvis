@@ -658,10 +658,12 @@ class CodexHub:
                             paths = data.get("savedPaths") or [data.get("savedPath")]
                             if isinstance(paths, list):
                                 for path in paths:
-                                    if isinstance(path, str) and path.endswith(".jpg"):
+                                    if isinstance(path, str) and path.endswith((".jpg", ".jpeg", ".png")):
                                         name = Path(path).name
                                         if not any(i["filename"] == name for i in images):
-                                            images.append({"filename": name, "exists": True})
+                                            ref = data.get("imageRef")
+                                            images.append({"filename": name, "exists": True,
+                                                           **({"ref": ref} if isinstance(ref, str) and re.fullmatch(r"图[0-9a-f]{12}", ref) else {})})
                     badge = tl or srv or "mcp"
                     if badge not in tools:
                         tools.append(badge)

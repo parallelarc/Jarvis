@@ -112,9 +112,40 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 | `mic.start`、`mic.stop`、`mic.cancel`、`earcon.play` | 收音与提示音控制。`mic.start` 可携带 `handsFree`、`autoEndpoint`、`noSpeechTimeoutSec` 和 `promptHud`。 |
 | `tts.start`、`tts.clause`、`tts.end`、`tts.interrupt` | 播报控制。手机合成使用文本分句。旧桥打断时可用 `promoteBargeTurnId` 沿用插话录音。 |
 | `hud.show`、`hud.close` | 控制提词器。分页文稿另带 `pageIndex`、`pageCount`、`turnId`，翻页指令另带 `pageAction`。 |
-| `chat.turn_started`、`chat.activity`、`chat.delta`、`turn.summary` | 同步对话过程。`pushHud` 控制镜片输出，`listenAfter` 表示 Codex 请求续听。仅等待具体问题的原声时带 `replyTurnId`。 |
+| `chat.turn_started`、`chat.activity`、`chat.delta`、`chat.attachments`、`turn.summary` | 同步对话过程。`pushHud` 控制镜片输出，`listenAfter` 表示 Codex 请求续听。仅等待具体问题的原声时带 `replyTurnId`。 |
 | `conversation.end` | 按 `turnId` 结束眼镜交谈，手机用 `rpc.result` 回传 `requestId` 和 `turnId`。 |
 | `camera.*`、`glasses.control`、`band.control`、`phone.control` | 带 `requestId` 的设备请求。 |
+
+### Agent 内容展示协议 v1
+
+[桥接服务](../../server/jarvis/jarvisd.py)只在手机上报 `device.state.contentVersion=1` 后，向本轮语音输入附加格式说明。回答仍是一份可直接阅读的 Markdown。正文、语音偏移、历史和镜片页共用这份原文。由 [Android 解析器](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/AgentContent.kt)判断哪些段落可以升级显示，不从普通段落猜测数值或补全数据。
+
+下面是示例数据。回答中直接写段落，段间留空行，不包裹代码围栏。
+
+```md
+## 出行建议
+- **午后**适合沿湖散步，傍晚带件薄外套。
+
+### 天气 · 杭州
+- 当前：21°C
+- 降水概率：20%
+
+### 趋势 · 今日气温
+- 08:00：16°C
+- 12:00：23°C
+- 18:00：17°C
+```
+
+| 段落 | 规则 | 手机与全屏镜片 |
+| --- | --- | --- |
+| 正文 | 标题、强调、引用、行内代码、列表和链接文字 | 手机保留表格和代码块。镜片突出重点，代码块提示去电脑查看。 |
+| 图文 | 独立一行写 Markdown 图片，方括号是简短图注，圆括号是本轮成功回执中的 `imageRef` 原值。 | 手机在正文中插图，点按预览。镜片按比例显示图片和图注。加载失败保留说明，不使用另一张图替代。 |
+| 天气、日程、价格、指标 | 标题写成 `### 类型 · 标题`，下方用连续的 `- 标签：值` 列出 1 至 24 行纯文本。优先选三项。 | 手机展示全部字段。镜片每页至多三项，长字段换成可翻页正文。 |
+| 趋势、对比 | 同样的标题与字段，按给定顺序排列 2 至 24 个同单位十进制数。允许负数，单位放在数字后。 | 折线按顺序等距排列。柱形以零为基线，跨页共用量程。手机支持点选、水平拖动、逐项切换和展开明细。镜片趋势页标出区间、末值和极值。 |
+
+格式异常、混合单位、超出范围时保留原文。代码围栏内的示例不触发卡片或取图。加载图片只认本轮唯一匹配的附件，正文里的路径、网址、文件名不触发下载、拍摄或投图。已成功投送的语音轮结果图按 PNG 或 JPEG 保存到本机照片缓存。工具回执带 `voiceTurn` 和随机引用，`chat.attachments`、`turn.summary` 和历史通过 `images[].ref` 保持关联。迟到回执不能替换新轮图片。复制回答、搜索摘要和语音保留图注，隐藏引用。
+
+直接调用 `glasses_hud_show` 时，兼容手机额外收到 `hud.show.document`、`contentVersion` 和 `requestedPage`，以手机回报的 `hud.local_page` 更新初算页码。直接文稿不关联语音附件。旧手机继续接收原有文字页。全屏渲染及回退见[镜片排版](05-display-hud-and-virtual-band.md#12-分页与跟读)。
 
 ### 3.3 手机负责收音和合成的轮次
 

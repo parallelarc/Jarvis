@@ -471,7 +471,7 @@ internal object EdgeReadAloudDrm {
  */
 internal fun cleanTextForPhoneTts(raw: String): String {
     var s = raw.replace(Regex("```[\\s\\S]*?```"), "，代码已写入会话，")
-    s = s.replace(Regex("\\[([^\\]]+)]\\([^)]+\\)"), "$1")
+    s = s.replace(Regex("!?\\[([^\\]]+)]\\([^)]+\\)"), "$1")
     s = s.replace(Regex("https?://\\S+"), "链接")
     s = s.replace(Regex("(?m)^\\s*#{1,6}\\s*"), "")
     s = s.replace(Regex("(?m)^\\s*[-*+>]\\s+"), "")

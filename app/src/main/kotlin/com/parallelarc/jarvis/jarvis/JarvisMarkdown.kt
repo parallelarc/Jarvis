@@ -71,7 +71,7 @@ internal sealed interface MarkdownBlock {
     )
 }
 
-private val HEADING_RE = Regex("""^\s{0,3}(#{1,4})\s+(.+?)\s*#*\s*$""")
+private val HEADING_RE = Regex("""^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$""")
 private val FENCE_RE = Regex("""^\s{0,3}(`{3,}|~{3,})\s*([A-Za-z0-9_+.-]*)\s*$""")
 private val DIVIDER_RE = Regex("""^\s{0,3}(?:-\s*-\s*-[-\s]*|\*\s*\*\s*\*[\*\s]*|_\s*_\s*_[_\s]*)$""")
 private val UL_RE = Regex("""^(\s*)[-*•+]\s+(.+)$""")
@@ -128,10 +128,10 @@ internal fun parseMarkdownBlocks(raw: String): List<MarkdownBlock> {
             continue
         }
 
-        // 3. Heading (# .. ####)
+        // 3. Heading (# .. ######)
         val headingMatch = HEADING_RE.matchEntire(line)
         if (headingMatch != null) {
-            val lvl = headingMatch.groupValues[1].length.coerceIn(1, 4)
+            val lvl = headingMatch.groupValues[1].length.coerceIn(1, 6)
             blocks.add(MarkdownBlock.Heading(lvl, headingMatch.groupValues[2]))
             i++
             continue
@@ -548,6 +548,15 @@ private fun MarkdownTableCard(table: MarkdownBlock.Table, highlights: List<Strin
     val shape = RoundedCornerShape(12.dp)
     val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0)
     if (colCount == 0) return
+    // Give a column the same width on every row, even when some cells wrap.
+    val widths = remember(table) {
+        List(colCount) { col ->
+            val chars = (sequenceOf(table.headers) + table.rows.asSequence()).maxOf { row ->
+                row.getOrNull(col).orEmpty().fold(0) { n, c -> n + if (c.code < 128) 8 else 15 }
+            }
+            (chars + 6).coerceIn(76, 220).dp
+        }
+    }
 
     Column(
         Modifier
@@ -573,7 +582,7 @@ private fun MarkdownTableCard(table: MarkdownBlock.Table, highlights: List<Strin
                         appendCursor = false,
                     ).markTerms(highlights, colors.accent),
                     style = Jarvis.type.label.copy(fontWeight = FontWeight.SemiBold, color = colors.textPrimary),
-                    modifier = Modifier.widthIn(min = 76.dp, max = 220.dp),
+                    modifier = Modifier.width(widths[c]),
                 )
             }
         }
@@ -593,7 +602,7 @@ private fun MarkdownTableCard(table: MarkdownBlock.Table, highlights: List<Strin
                             appendCursor = false,
                         ).markTerms(highlights, colors.accent),
                         style = Jarvis.type.label.copy(fontSize = 13.5.sp, lineHeight = 19.sp, color = colors.textPrimary),
-                        modifier = Modifier.widthIn(min = 76.dp, max = 220.dp),
+                        modifier = Modifier.width(widths[c]),
                     )
                 }
             }
@@ -632,9 +641,9 @@ internal fun buildInlineMarkdown(
             }
         }
 
-        // 2. Bold **...**
-        if (i + 1 < n && text[i] == '*' && text[i + 1] == '*') {
-            val end = text.indexOf("**", i + 2)
+        // Strong emphasis. Avoid interpreting the middle of an identifier as emphasis.
+        if (text.startsWith("**", i) || (text.startsWith("__", i) && text.getOrNull(i - 1)?.isLetterOrDigit() != true)) {
+            val end = text.indexOf(text.substring(i, i + 2), i + 2)
             if (end > i + 2) {
                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Color.White)) {
                     append(
@@ -664,9 +673,11 @@ internal fun buildInlineMarkdown(
             }
         }
 
-        // 4. Italic *...* (single asterisk not followed by space)
-        if (text[i] == '*' && (i + 1 < n && text[i + 1] != '*' && text[i + 1] != ' ')) {
-            val end = text.indexOf('*', i + 1)
+        // Italic
+        if ((text[i] == '*' || (text[i] == '_' && text.getOrNull(i - 1)?.isLetterOrDigit() != true)) &&
+            i + 1 < n && text[i + 1] != text[i] && text[i + 1] != ' '
+        ) {
+            val end = text.indexOf(text[i], i + 1)
             if (end > i + 1 && text[end - 1] != ' ') {
                 withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
                     append(text.substring(i + 1, end))

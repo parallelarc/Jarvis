@@ -483,6 +483,44 @@ class VoiceQuestionTests(unittest.TestCase):
             history = self.client.get("/api/v1/history", headers=AUTH).json()["turns"]
             self.assertFalse(any(row["images"] for row in history))
 
+    def test_content_v1_is_opt_in_and_hud_and_history_share_the_answer(self):
+        from jarvisd import CONTENT_HINT
+        self.ws.send_json({**PHONE_DEVICE_STATE, "contentVersion": 1})
+        self.question()
+        input_note = self.peer.calls_for("turn/start")[0]["input"][0]["text"]
+        self.assertIn(CONTENT_HINT, input_note)
+        self.assertEqual(strip_system_context_notes(input_note), ("", True))
+        self.assertNotIn("imageRef", self.client.get("/api/v1/history", headers=AUTH).json()["turns"][0]["question"])
+
+    def test_attachment_reference_survives_history_and_a_late_image_cannot_replace_it(self):
+        from unittest.mock import patch
+        folder = self.state.audio_cache_dir.parent
+        self.state.device["contentVersion"] = 1
+        self.state.turn_id = "photo"
+        self.state.begin_content("photo")
+        path = folder / "source.jpg"
+        path.write_bytes(b"fixture")
+        result = {"ok": True, "savedPath": str(path)}
+        with patch("jarvisd.PHOTO_CACHE_DIR", folder):
+            self.client.portal.call(self.state.attach_result, "photo", result)
+            received = self.log.wait_for(lambda m: m["type"] == "chat.attachments")
+            self.assertEqual(received["turnId"], "photo")
+            self.assertRegex(result["imageRef"], r"^图[0-9a-f]{12}$")
+            caption = "![本轮图片](" + result["imageRef"] + ")"
+            self.peer.items = [
+                {"type": "mcpToolCall", "server": "jarvis_glasses", "tool": "glasses_get_photo",
+                 "result": {"structuredContent": result}}, {"type": "agentMessage", "text": caption},
+            ]
+            entry = self.client.get("/api/v1/history", headers=AUTH).json()["turns"][0]
+            self.assertEqual(entry["images"], received["images"])
+            self.assertEqual(entry["answer"], caption)
+            self.assertNotIn(str(folder), json.dumps(received))
+            self.state.turn_id = "new"
+            self.state.begin_content("new")
+            self.client.portal.call(self.state.attach_result, "photo", dict(result))
+            self.client.portal.call(self.state.attach_result, "new", dict(result, ok=False))
+            self.assertEqual(self.state.reply_images("new"), [])
+
     def test_video_is_related_to_the_voice_segment_that_requested_it(self):
         self.peer.items = [
             {"type": "userMessage", "content": [{"type": "localAudio", "path": "/voice/utt_1.m4a"}]},
@@ -901,6 +939,24 @@ class VoiceQuestionTests(unittest.TestCase):
 
 
 class JarvisHubTests(unittest.TestCase):
+    def test_versioned_hud_documents_keep_plain_fallback_and_negotiate_cursor(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
+        state.send_json = AsyncMock(return_value=True)
+        document = "### 趋势 · 价格\n- 周一：3元\n- 周二：4元"
+        asyncio.run(state.present_hud_document(document))
+        self.assertNotIn("document", state.send_json.call_args.kwargs)
+        state.device["contentVersion"] = 1
+        asyncio.run(state.present_hud_document(document, page_index=3))
+        fields = state.send_json.call_args.kwargs
+        self.assertEqual(fields["document"], document)
+        self.assertEqual(fields["requestedPage"], 3)
+        self.assertTrue(fields["turnId"].startswith("doc_"))
+        self.assertIn("价格", fields["text"])
+        self.assertTrue(state.adopt_hud_cursor(1, 2, ["第一页", "第二页"]))
+        self.assertEqual(state.hud_page_index, 1)
+
     def test_voice_snapshots_never_wait_for_subprocesses(self):
         from unittest.mock import patch
 
@@ -2635,6 +2691,16 @@ class JarvisHubTests(unittest.TestCase):
         for bad in (["只有一页"], [False, "乙"], ["", "乙"], "甲乙"):
             state.adopt_hud_cursor(0, 2, bad)
             self.assertEqual((state.hud_page_index, len(state.hud_pages)), (1, 2))
+
+    def test_streamed_figure_never_speaks_the_attachment_key(self):
+        caption = "湖岸 (示意) " + "说明，" * 29
+        answer = "先看这张图。\n![" + caption + "](图1234567890af)\n图中的标记。"
+        stream = PhoneClauseStream()
+        clauses = [clause for char in answer for clause in stream.feed(char)] + stream.flush()
+        self.assertEqual("".join(c[1] for c in clauses), answer)
+        spoken = "".join(clean_for_tts(c[1]) for c in clauses)
+        self.assertIn(caption, spoken)
+        self.assertNotIn("1234567890af", spoken)
 
     def test_phone_clause_splitter_covers_the_answer_without_breaking_markdown(self) -> None:
         def check_cover(test: unittest.TestCase, clauses: list[tuple[int, str, int, int]], answer: str) -> list[str]:

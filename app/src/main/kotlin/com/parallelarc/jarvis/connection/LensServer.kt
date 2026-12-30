@@ -94,7 +94,17 @@ internal class LensServer(
                         val writer = launch {
                             lens.frames.combine(refresh) { frame, _ -> frame }.collectLatest { f ->
                                 if (!lens.isOwner(owner)) return@collectLatest
-                                outgoing.send(Frame.Text(f.json()))
+                                val image = f.visual?.image?.takeIf { it.exists }
+                                if (image != null) {
+                                    // Emit the caption immediately. A page turn cancels this load, including its HTTP call.
+                                    outgoing.send(Frame.Text(f.json(loading = true)))
+                                    val preview = withTimeoutOrNull(8_000) { lens.preview(f.turn, image) }
+                                    if (lens.isOwner(owner) && lens.frames.value.revision == f.revision) {
+                                        outgoing.send(Frame.Text(f.json(preview)))
+                                    }
+                                } else {
+                                    outgoing.send(Frame.Text(f.json()))
+                                }
                             }
                         }
                         try {
@@ -107,11 +117,12 @@ internal class LensServer(
                                 }
                                 if (input == "ping" || input.startsWith("ping:")) {
                                     if (!lens.heartbeat(owner)) break
-                                    val fields = input.split(':', limit = 3)
+                                    val fields = input.split(':', limit = 4)
                                     val received = fields.getOrNull(1)?.toIntOrNull()
                                     // A camera overlay can swallow the last draw but leave the socket alive.
                                     // Always re-read through the same writer. Never replay a stale page or input.
                                     val painted = fields.getOrNull(2)?.toLongOrNull()
+                                    lens.confirmContent(owner, painted, fields.getOrNull(3)?.toIntOrNull())
                                     val revision = lens.frames.value.revision
                                     if (painted == null || painted == revision) {
                                         missing = null
@@ -243,7 +254,9 @@ internal class LensServer(
     }
 }
 
-private fun LensFrame.json() = JSONObject().put("revision", revision).put("mode", mode).put("text", text)
+internal fun LensFrame.json(preview: String? = null, loading: Boolean = false) = JSONObject()
+    .put("revision", revision).put("mode", mode).put("text", text)
+    .put("visual", visual?.json(preview)?.apply { if (loading) put("loading", true) })
     .apply { if (mode == "choice") put("options", org.json.JSONArray(options)) }
     .apply { if (localSelection != null) put("gestureOnly", true) }
     .put("index", index).put("count", count).put("picture", picture).toString()

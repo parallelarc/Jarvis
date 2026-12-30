@@ -55,7 +55,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -324,7 +323,7 @@ internal fun JarvisChatScreen(
                                 onReplay = { replay = if (replay == turn.audioName) null else turn.audioName },
                                 onOpenPhoto = { preview = it },
                                 onCopy = { part ->
-                                    copy(context, if (part == CopyPart.QUESTION) turn.question else turn.answer, "Jarvis")
+                                    copy(context, if (part == CopyPart.QUESTION) turn.question else readableAnswer(turn.answer), "Jarvis")
                                     copied = turn.turnId to part
                                 },
                             )
@@ -408,7 +407,7 @@ private fun HistoryFilters(kind: HistoryKind, select: (HistoryKind) -> Unit) {
 private fun HistoryResult(turn: JarvisChatTurn, terms: List<String>, time: String, onClick: () -> Unit) {
     val colors = Jarvis.colors
     val details = remember(turn) { (turn.videoLabels + turn.tools.map(::humanizeToolName)).distinct().joinToString(" · ") }
-    val summary = if (terms.any { details.contains(it, ignoreCase = true) }) details else turn.answer.ifBlank { details }
+    val summary = if (terms.any { details.contains(it, ignoreCase = true) }) details else readableAnswer(turn.answer).ifBlank { details }
     Column(Modifier.fillMaxWidth().clickable(onClickLabel = "查看前后对话", onClick = onClick)
         .padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -443,6 +442,11 @@ private fun ChatTurnRow(
     onCopy: (CopyPart) -> Unit,
 ) {
     val colors = Jarvis.colors
+    val blocks = remember(turn.answer, turn.streaming) { agentContent(turn.answer, turn.streaming) }
+    val otherPhotos = remember(blocks, turn.images) {
+        val embedded = blocks.filterIsInstance<AgentBlock.Figure>().mapNotNull { it.attachment(turn.images) }.toSet()
+        turn.images.filterNot { it in embedded }
+    }
     var toolsExpanded by rememberSaveable(turn.turnId, selected) {
         mutableStateOf(terms.any { term -> turn.tools.any { humanizeToolName(it).contains(term, ignoreCase = true) } })
     }
@@ -458,20 +462,20 @@ private fun ChatTurnRow(
                     Text(label, modifier = Modifier.padding(bottom = 6.dp),
                         style = Jarvis.type.label, color = colors.textSecondary)
                 }
-                if (turn.images.isNotEmpty()) {
-                    val single = turn.images.size == 1
+                if (otherPhotos.isNotEmpty()) {
+                    val single = otherPhotos.size == 1
                     FlowRow(
                         modifier = Modifier.padding(bottom = 8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        turn.images.forEach { img ->
+                        otherPhotos.forEach { img ->
                             key(img.filename, img.exists) {
-                                ChatPhotoThumb(img, single, bridge) { onOpenPhoto(img.filename) }
+                                ChatPhotoThumb(img, single, bridge::photoOrNull) { onOpenPhoto(img.filename) }
                             }
                         }
                     }
-                } else if (turn.hasVisualContext && turn.videoLabels.isEmpty()) {
+                } else if (turn.hasVisualContext && turn.images.isEmpty() && turn.videoLabels.isEmpty()) {
                     Row(
                         Modifier
                             .padding(bottom = 6.dp)
@@ -618,14 +622,44 @@ private fun ChatTurnRow(
                     }
                 }
 
-                // Unboxed Markdown prose
-                if (turn.answer.isNotBlank()) {
-                    JarvisMarkdownText(
-                        markdown = turn.answer,
-                        highlights = terms,
-                        streaming = turn.streaming,
-                        modifier = Modifier.fillMaxWidth().padding(start = 2.dp),
+                AgentAnswer(blocks, turn.streaming, turn.images, terms, bridge::photoOrNull, onOpenPhoto)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AgentAnswer(
+    blocks: List<AgentBlock>,
+    streaming: Boolean,
+    images: List<JarvisChatImage>,
+    terms: List<String>,
+    loadPhoto: suspend (String) -> ImageBitmap?,
+    onOpenPhoto: (String) -> Unit,
+) {
+    val colors = Jarvis.colors
+    Column(Modifier.fillMaxWidth().padding(start = 2.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        blocks.forEachIndexed { index, block ->
+            key(block.start) {
+                when (block) {
+                    is AgentBlock.Prose -> JarvisMarkdownText(
+                        block.markdown, streaming && index == blocks.lastIndex,
+                        Modifier.fillMaxWidth(), terms,
                     )
+                    is AgentBlock.Panel -> AgentPanel(block, terms)
+                    is AgentBlock.Figure -> {
+                        val image = block.attachment(images)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (image != null) {
+                                ChatPhotoThumb(image, true, loadPhoto, inline = true) { onOpenPhoto(image.filename) }
+                            } else {
+                                Text(if (streaming) "正在同步图片…" else "未收到这张图片",
+                                    style = Jarvis.type.label, color = colors.textTertiary)
+                            }
+                            Text(AnnotatedString(block.caption).markTerms(terms, colors.accent),
+                                style = Jarvis.type.body, color = colors.textSecondary)
+                        }
+                    }
                 }
             }
         }
@@ -733,13 +767,15 @@ private suspend fun JarvisBridge.photoOrNull(filename: String): ImageBitmap? = t
 private fun ChatPhotoThumb(
     image: JarvisChatImage,
     single: Boolean,
-    bridge: JarvisBridge,
+    loadPhoto: suspend (String) -> ImageBitmap?,
+    inline: Boolean = false,
     onClick: () -> Unit,
 ) {
     var loading by remember(image) { mutableStateOf(image.exists) }
-    val bitmap by produceState<ImageBitmap?>(null, image) {
+    var bitmap by remember(image) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(image) {
         if (image.exists) {
-            value = bridge.photoOrNull(image.filename)
+            bitmap = loadPhoto(image.filename)
             loading = false
         }
     }
@@ -747,7 +783,8 @@ private fun ChatPhotoThumb(
     val shape = RoundedCornerShape(16.dp)
     Box(
         Modifier
-            .size(width = if (single) 136.dp else 100.dp, height = if (single) 172.dp else 128.dp)
+            .then(if (inline) Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 300.dp)
+                else Modifier.size(width = if (single) 136.dp else 100.dp, height = if (single) 172.dp else 128.dp))
             .clip(shape)
             .background(colors.raised)
             .border(0.5.dp, colors.hairline, shape)
@@ -759,8 +796,8 @@ private fun ChatPhotoThumb(
             Image(
                 bitmap = bmp,
                 contentDescription = "对话附图",
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
+                modifier = if (inline) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
+                contentScale = if (inline) ContentScale.Fit else ContentScale.Crop,
             )
         } else if (!image.exists) {
             Text("图片已失效", style = Jarvis.type.label, color = colors.textSecondary)

@@ -28,6 +28,10 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.platform.AndroidUiFrameClock
 import androidx.compose.ui.platform.WindowRecomposerPolicy
 import androidx.compose.ui.platform.createLifecycleAwareWindowRecomposer
@@ -53,6 +57,11 @@ import com.parallelarc.jarvis.gallery.rememberPlayback
 import com.parallelarc.jarvis.home.Memories
 import com.parallelarc.jarvis.home.MomentCard
 import com.parallelarc.jarvis.home.PhoneShot
+import com.parallelarc.jarvis.jarvis.AgentAnswer
+import com.parallelarc.jarvis.jarvis.JarvisChatImage
+import com.parallelarc.jarvis.jarvis.AgentBlock
+import com.parallelarc.jarvis.jarvis.AgentPanel
+import com.parallelarc.jarvis.jarvis.agentContent
 import com.parallelarc.jarvis.jarvis.ChatHistoryState
 import com.parallelarc.jarvis.jarvis.HistorySearchBack
 import com.parallelarc.jarvis.jarvis.rememberChatHistoryState
@@ -131,6 +140,60 @@ class InteractionTest {
             event.recycle()
             frames(1)
         }
+    }
+
+    @Test fun inlineImageRequestsOnlyTheMatchedAttachmentAndClearsThePriorTarget() = screen {
+        val blocks = agentContent("![示意图](图1234567890af)")
+        var attachments by mutableStateOf(listOf(JarvisChatImage("wrong.jpg", ref = "图1234567890aa")))
+        val loaded = mutableListOf<String>()
+        val opened = mutableListOf<String>()
+        setContent {
+            JarvisTheme {
+                AgentAnswer(blocks, false, attachments, emptyList(), { loaded.add(it); image(200) }, { opened.add(it) })
+            }
+        }
+        frames()
+        assertTrue(loaded.isEmpty())
+        attachments = attachments + JarvisChatImage("correct.jpg", ref = "图1234567890af")
+        frames()
+        tap(180f, 100f)
+        assertEquals(listOf("correct.jpg"), loaded)
+        assertEquals(listOf("correct.jpg"), opened)
+        attachments = emptyList()
+        frames()
+        tap(180f, 100f)
+        assertEquals(1, opened.size)
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test fun chartRespondsToTapDragStepAndExpand() = screen {
+        val panel = agentContent("### 趋势 · 气温\n- 上午：16°C\n- 中午：23°C\n- 晚上：17°C").single() as AgentBlock.Panel
+        setContent { JarvisTheme { AgentPanel(panel, emptyList()) } }
+        frames()
+        val content = findViewById<android.view.ViewGroup>(android.R.id.content)
+        val host = (content.getChildAt(0) as android.view.ViewGroup).getChildAt(0) as RootForTest
+        fun nodes() = host.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+        fun description(prefix: String) = nodes().first {
+            it.config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()?.startsWith(prefix) == true
+        }.boundsInWindow
+        fun text(label: String) = nodes().first {
+            it.config.getOrNull(SemanticsProperties.Text)?.firstOrNull()?.text == label
+        }.boundsInWindow.center
+        val chart = description("晚上，17°C")
+        tap(chart.center.x, chart.center.y)
+        frames(5)
+        description("中午，23°C")
+        drag(chart.center.x, chart.center.y, -chart.width * .45f, 0f, cancel = false)
+        frames(5)
+        description("上午，16°C")
+        description("下一个数据点").center.let { tap(it.x, it.y) }
+        frames(5)
+        description("中午，23°C")
+        text("查看全部 3 项数据").let { tap(it.x, it.y) }
+        frames(5)
+        text("收起数据")
+        text("17°C")
+        text("16°C")
     }
 
     private val uri = Uri.parse("content://fixture/item")

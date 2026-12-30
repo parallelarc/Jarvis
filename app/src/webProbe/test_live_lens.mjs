@@ -110,6 +110,47 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
       return metrics;
     };
     let revision = 0;
+    const content = async (visual,text='附图与文字') => {
+      await render({mode:'read',revision:++revision,text,index:0,count:4,visual:{version:1,...visual}});
+      const fits = await page.locator('#visual').evaluate(el => !el.hidden &&
+        el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight);
+      assert.equal(fits, ['card','bar','line','figure'].includes(visual.type) && visual.version !== 2);
+    };
+    await content({type:'text',spans:[[0,4,'heading'],[5,6,'marker'],[7,9,'strong']]},'出行建议\n- 午后出发');
+    assert.equal(await page.locator('.ink-heading').textContent(),'出行建议');
+    assert.equal(await page.locator('.ink-marker').textContent(),'•');
+    assert.equal(await page.locator('.ink-strong').textContent(),'午后');
+    const rows = [{label:'杭州',value:'-2°C',fraction:0},{label:'上海',value:'+1°C',fraction:.6},
+      {label:'苏州',value:'+3°C',fraction:1}];
+    await content({type:'bar',kind:'对比',title:'比昨日气温',rows,zero:.4});
+    const bars = await page.locator('#visual i').evaluateAll(els => els.map(e=>[e.style.left,e.style.width]));
+    assert.deepEqual(bars,[['0%','40%'],['40%','20%'],['40%','60%']]);
+    await content({type:'line',kind:'趋势',title:'今日气温',rows});
+    assert.equal(await page.locator('#visual circle').count(),3);
+    assert.equal(await page.locator('#visual footer').innerText().then(t=>t.includes('低 -2°C') && t.includes('高 +3°C')),true);
+    await content({type:'card',kind:'天气',title:'<em>今天</em>',rows});
+    assert.equal(await page.locator('#visual strong').textContent(),'<em>今天</em>');
+    assert.equal(await page.locator('#visual em').count(),0);
+    await content({type:'figure',src:'https://example.org/a.jpg',caption:'步道'});
+    assert.equal(await page.locator('#visual img').getAttribute('src'),null);
+    const src = await page.evaluate(() => {
+      const c = document.createElement('canvas'), ctx=c.getContext('2d');
+      c.width=528; c.height=290;
+      const sky=ctx.createLinearGradient(0,0,0,210);
+      sky.addColorStop(0,'#36648d'); sky.addColorStop(1,'#ffbb88');
+      ctx.fillStyle=sky; ctx.fillRect(0,0,528,210);
+      ctx.fillStyle='#ffe5ae'; ctx.beginPath(); ctx.arc(365,137,42,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle='#1d4655'; ctx.beginPath(); ctx.moveTo(0,140); ctx.lineTo(102,96);
+      ctx.lineTo(330,196); ctx.lineTo(528,125); ctx.lineTo(528,207); ctx.lineTo(0,207); ctx.fill();
+      ctx.fillStyle='#388699'; ctx.fillRect(0,207,528,83);
+      return c.toDataURL('image/jpeg');
+    });
+    await content({type:'figure',src,caption:'沿湖步道 · 向西看日落'});
+    assert.ok(await page.locator('#visual img').isVisible());
+    assert.equal(await page.locator('#visual p').innerText(),'沿湖步道 · 向西看日落');
+    await content({type:'card',version:2},'原始文字');
+    assert.equal(await page.locator('#body').innerText(),'原始文字');
+    assert.equal(await page.locator('#visual img').count(),0);
     for (const [width,height] of [[600,600],[480,600],[720,480]]) {
       await page.setViewportSize({width,height});
       for (const [mode,text] of [['home',''],['start',''],['listen','00:05'],['think','Jarvis 正在重试 · 123 秒']]) {
