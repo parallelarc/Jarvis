@@ -2,7 +2,7 @@
 
 > **本文维护规则（Agent）**　运行依赖、启动方式或服务行为变化时，对照[安装入口](jarvis.sh)、[服务管理](manage.py)、[更新与卸载](maintenance.py)、[终端界面](terminal.py)、[主机登记](hosts.py)、[迁移工具](migration.py)和[服务入口](jarvisd.py)更新步骤及验证边界。只记录可复用的操作，不记录特定机器的配置或运行结果。（[项目总纲](../../AGENTS.md)）
 
-本手册介绍如何在 Mac 上安装、启动和维护 Jarvis Connector。Jarvis App 和设备的名称见[项目术语](../../docs/SPEC.md#项目术语)。
+本手册介绍如何在 Mac 上安装、启动和维护 Jarvis Connector，以及[如何维护 Linux 云端桥接](#linux-云端桥接)。Jarvis App 和设备的名称见[项目术语](../../docs/SPEC.md#项目术语)。
 
 ## 运行条件
 
@@ -72,6 +72,19 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 交互终端优先显示 Tailscale 地址，其次显示局域网地址。重定向输出时省略地址。同一私人 Tailscale 账号下，Jarvis App 自动查找默认端口上的在线 Jarvis Connector。局域网、USB 或自定义端口可在「Mac 连接 → 高级网络设置」填写直连地址和访问令牌。可用地址与认证条件见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。
 
+## Linux 云端桥接
+
+在已部署的 Linux 主机上直接运行 `jarvis` 或 `jarvis status` 查看桥接版本、当前线路和眼镜上报。`jarvis doctor` 另查 Codex 登录、主对话绑定、IPv6 入口和隧道过滤。`jarvis --version` 显示当前运行版本。`jarvis start` 启用并启动桥接，`jarvis stop` 下线并取消开机启动，`jarvis restart` 在空闲时重启桥接。后两项在无法核实空闲状态时退出，不修改 Codex 登录或主对话。
+
+[管理命令](linux_cli.py)与服务代码分开安装。在仓库根目录运行 `sudo install -o root -g root -m 0755 server/jarvis/linux_cli.py /usr/local/bin/jarvis`。管理账号需要已有的本机 sudo 权限。命令通过服务账号读取受保护的状态，输出不含令牌、个人对话或设备地址。
+
+[Linux 入口](linux_bridge.py)由独立的 `jarvis` 用户运行。`jarvis-codex.service` 使用 ChatGPT 登录和私有 Unix 套接字，`jarvis-bridge.service` 负责手机连接。Mac 的启动脚本和多机接管机制不管理这两个服务。迁回 Mac 前先停用云端桥接并确认没有连接，避免两台主机同时在线。各端保留各自的主对话。
+
+- **连接**　首次配对由 Tailscale 完成。`/etc/jarvis/phone.json` 中的 `id`、`ip` 分别绑定手机的稳定节点标识和隧道地址。只允许同一账号名下未共享、未加标签的已绑定 Android 设备访问隧道端口。公网只放行目标实例的 IPv6 TCP 18770，保留本机及隧道的 18768 端口限制。
+- **凭据**　`/etc/jarvis/tls/` 中的 `address` 为本机公网 IPv6，`phone.pem` 的 SAN 须包含该地址，`phone.key` 只供服务账号读取。服务另行生成手机令牌，不下发本机管理令牌。地址变化或证书到期前更新这三项，在空闲时重载并通过同一台手机的 Tailscale 连接[同步配对信息](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。私钥、令牌和地址不得提交到仓库。
+- **升级**　经 SSH 核对 `systemctl is-active jarvis-codex jarvis-bridge jarvis-filter` 和 `readlink -f /opt/jarvis/current`。先在隔离目录运行 `python -m unittest test_linux_bridge test_linux_cli test_ipv6_listener test_jarvis test_media_upload test_portal_probe`，保留测试需要的仓库目录和钩子。用本机鉴权的状态接口确认 `phase=idle` 且 `pendingWork=false`，再将验证过的版本放入 `/opt/jarvis/releases/`，原子切换 `/opt/jarvis/current`，同步 `/etc/jarvis/jarvis.env` 的版本名，执行 `sudo systemctl restart jarvis-bridge`。保留原版本目录和环境文件以便回退。凭据、历史与绑定都保留在 `/var/lib/jarvis`。
+- **验收**　检查本机健康接口、IPv6 监听和 TLS 验证，核实公网无凭据请求被拒绝。在手机连接页核对实际路径。确认回退和切回都保持同一个主对话，并通过 `glasses_status` 检查手机及眼镜的实时回执。不要只依据 Tailscale 节点在线判断实际路径。
+
 ## IPv6 加密直连
 
 单台 Mac 可以通过 IPv6 与手机通信，无需手机登录 Tailscale。此入口默认关闭，和原有 IPv4 服务共用同一个主对话。它只负责手机连接，多台 Mac 间的自动接管仍需满足[接管条件](#主机登记与手动上线)。
@@ -87,10 +100,10 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
    ```
 
 3. 上例适用于已上线的 Mac。未上线时用 `jarvis start` 代替 `restart`。核对 `jarvis ipv6 status` 中的实际监听状态，启动成功仍需从手机验证可达性。证书更新后在空闲时重启服务。
-4. 进入手机「我的 → Mac 连接 → 高级网络设置」。填写 `https://mac.example.org:18770`，或填写带方括号的地址，如 `https://[2001:db8::1]:18770`。已通过其他路径连接该 Mac 时，可点「IPv6」填入地址。核对地址后，单独填写本机的 `jarvis.token`，开启「优先 IPv6 直连」。令牌保存在[本机凭据目录](runtime_paths.py)，新装托管版通常是 `~/Library/Application Support/JarvisServer/secrets/`，源码安装默认在仓库的 `secrets/`。请用可信渠道传递，勿粘贴到网址、聊天或日志。
-5. 确认「当前 Mac」显示目标主机名和「IPv6 加密直连」，点「测试连接」，再试语音和媒体。直连失败时手机尝试 Tailscale 自动发现。若显示「Tailscale 自动连接」，说明当前走的是回退路径。核对[排查表](../../docs/sdk/08-pitfalls-and-troubleshooting.md)。
+4. 进入手机「我的 → Mac 连接 → 高级网络设置」。填写 `https://mac.example.org:18770`，或填写带方括号的地址，如 `https://[2001:db8::1]:18770`。已通过其他路径连接该 Mac 时，可点「IPv6」填入地址。核对地址后，单独填写本机的 `jarvis.token`，选择「自动」或「仅 IPv6」。令牌保存在[本机凭据目录](runtime_paths.py)，新装托管版通常是 `~/Library/Application Support/JarvisServer/secrets/`，源码安装默认在仓库的 `secrets/`。请用可信渠道传递，勿粘贴到网址、聊天或日志。
+5. 确认「当前 Mac」显示目标主机名和「IPv6 加密直连」，点「测试连接」，再试语音和媒体。「自动」模式直连失败会显示已回退到 Tailscale。「仅 IPv6」失败时提示并重试，不切换线路。核对[排查表](../../docs/sdk/08-pitfalls-and-troubleshooting.md)。
 
-关闭优先开关恢复原有发现顺序。要彻底停止使用直连，清空直连地址，在 Mac 上执行 `jarvis ipv6 disable` 并在空闲时重启服务，撤销相应的防火墙放行。证书和私钥由使用者管理，关闭监听不会删除它们。
+手动配置的主机可选择「发现优先」恢复原有发现顺序。要彻底停止使用直连，清空直连地址，在 Mac 上执行 `jarvis ipv6 disable` 并在空闲时重启服务，撤销相应的防火墙放行。证书和私钥由使用者管理，关闭监听不会删除它们。
 
 ## 操作及影响
 

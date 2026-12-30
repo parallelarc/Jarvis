@@ -22,7 +22,11 @@
 | 可选的 IPv6 加密直连 | `https://mac.example.org:18770` 或 `https://[2001:db8::1]:18770` |
 | 本机工具请求 | `/internal/glasses/*` 和 `/internal/phone/*` |
 
-**优先 IPv6 直连。** [启用独立入口](../../server/jarvis/README.md#ipv6-加密直连)后，状态的 `endpoints.ipv6Url` 提供可手动选择的地址。开启手机优先开关后，[直接连接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/Ipv6Route.kt)先用 IPv6 建立 WSS，校验证书链与主机名，不跟随重定向。收到 `bridge.welcome` 且 `state.ok` 为真才上线。握手失败再查找 Tailscale，发现请求不带手动令牌。如两条路径均不可用，退避后重新尝试直连。已连通时不抢切线路。
+**优先 IPv6 直连。** [启用独立入口](../../server/jarvis/README.md#ipv6-加密直连)后，状态的 `endpoints.ipv6Url` 提供可手动选择的地址。手机选「自动」或「仅 IPv6」后，[直接连接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/Ipv6Route.kt)先用 IPv6 建立 WSS，校验证书链与主机名，不跟随重定向。收到 `bridge.welcome` 且 `state.ok` 为真才上线。「自动」在握手失败后查找 Tailscale，发现请求不带手动令牌。「仅 IPv6」不执行隧道发现、隧道配对或手动地址回退，认证失败、证书失效或网络不可用时保留原选择并提示重试。如两条路径均不可用，退避后重新尝试直连。手动配置的连接保持当前可用线路。
+
+**云端自动配对。** [Linux 服务](../../server/jarvis/linux_bridge.py)只向已核验并绑定的 Android 设备响应配对请求。手机在 Tailscale 自动发现的 WebSocket 握手中带上 `X-Jarvis-Pair-IPv6: 1`，服务在该连接的 `bridge.welcome.ipv6Pairing` 中返回 `url`、`certificate` 和 `token`。这些凭据不出现在状态、日志或公网欢迎消息中。手机核对发现地址、IPv6 字面量和证书 SAN，独立信任该证书并固定公钥。手动填写的其他主机配置不被覆盖。
+
+自动模式只向绑定主机的 Tailscale 地址回退。网络变化或回退期间约每 45 秒，手机在空闲时通过 IPv6 检查带认证的 `/api/v1/status`。同一主机在线且没有待处理工作时才切回。直连失败保留可用的回退连接，不尝试公网 IPv4。
 
 [IPv6 入口](../../server/jarvis/ipv6_listener.py)只监听 IPv6，使用 TLS 1.2 或更高版本。所有请求都必须带 Bearer 请求头，包括健康检查。拒绝带 `Origin` 的请求，不接受仅带查询参数的令牌，也不根据隧道地址免验。只开放手机使用的 `/ws/bridge`、健康与状态、历史、录音与照片读取、语音补交、媒体传输和翻页接口。两个监听共用一个服务生命周期、手机连接和媒体请求表。语音和独立媒体连接沿用同一目标和鉴权。
 

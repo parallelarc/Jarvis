@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hmac
 from dataclasses import asdict, dataclass
 import ipaddress
 import json
@@ -90,7 +91,7 @@ def save(endpoint: Endpoint | None) -> None:
         path.replace(SETTINGS)
 
 
-def phone_only(app, state):
+def phone_only(app, state, *, phone_token: str | None = None):
     """Never expose localhost controls, query credentials or token-free discovery via this listener."""
     from starlette.responses import Response
 
@@ -108,19 +109,27 @@ def phone_only(app, state):
             allowed = path in get_paths or path.startswith(("/api/v1/photos/", "/api/v1/recordings/"))
         else:
             allowed = scope["method"] == "POST" and path in post_paths
-        if not (allowed and b"origin" not in headers and auth.isascii() and state.check_auth(auth.decode(), "")):
+        if phone_token is None:
+            authorized = auth.isascii() and state.check_auth(auth.decode(), "")
+        else:
+            authorized = bool(phone_token) and hmac.compare_digest(auth, b"Bearer " + phone_token.encode())
+        if not (allowed and b"origin" not in headers and authorized):
             if websocket:
                 await send({"type": "websocket.close", "code": 4401})
             else:
                 await Response(status_code=401)(scope, receive, send)
             return
+        if phone_token is not None:
+            # Only translate a phone credential after checking the public route allowlist.
+            clean = [(k, v) for k, v in scope["headers"] if k != b"authorization"]
+            scope = dict(scope, headers=clean + [(b"authorization", b"Bearer " + state.token.encode())])
         await app(scope, receive, send)
 
     return gate
 
 
 @contextlib.contextmanager
-def bridge_server(config, state, endpoint: Endpoint | None):
+def bridge_server(config, state, endpoint: Endpoint | None, *, phone_token: str | None = None):
     """Reserve the optional socket before host handoff. Share shutdown, tasks and application state."""
     import uvicorn
     if endpoint is None:
@@ -135,7 +144,7 @@ def bridge_server(config, state, endpoint: Endpoint | None):
             sock.bind((endpoint.host if ":" in endpoint.host else "::", endpoint.port))
         except OSError:
             raise IPv6Error("IPv6 端口无法绑定，请检查 IPv6 支持和端口占用。") from None
-        secured = uvicorn.Config(phone_only(config.app, state), lifespan="off", proxy_headers=False,
+        secured = uvicorn.Config(phone_only(config.app, state, phone_token=phone_token), lifespan="off", proxy_headers=False,
                                  log_level="warning", access_log=False, ws_max_size=config.ws_max_size)
         secured.load()
 

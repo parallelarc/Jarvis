@@ -24,7 +24,7 @@ internal fun bridgeRoutes(
     lan: String?,
     onLink: (String) -> Boolean,
 ): List<String> {
-    if (!config.configured) return emptyList()
+    if (config.ipv6Only || !config.configured) return emptyList()
     val primary = normalizeHttpBaseUrl(config.serverUrl)
     // Never send the credentials of a secure endpoint to a cached HTTP fallback.
     if (primary.startsWith("https://", ignoreCase = true)) return listOf(primary)

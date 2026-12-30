@@ -42,7 +42,7 @@ import com.parallelarc.jarvis.settings.SheetAnswers
 import com.parallelarc.jarvis.settings.SheetBody
 import com.parallelarc.jarvis.settings.SheetField
 import com.parallelarc.jarvis.settings.SheetTitle
-import com.parallelarc.jarvis.settings.ToggleRow
+import com.parallelarc.jarvis.settings.PillsRow
 import com.parallelarc.jarvis.settings.ValueRow
 import com.parallelarc.jarvis.ui.JarvisIcons
 import com.parallelarc.jarvis.ui.paste
@@ -81,6 +81,7 @@ fun JarvisHomeCard(
         st.lastError == "选项未送达，请重新提问" || st.lastError == "眼镜收音中断" -> st.lastError
         st.lastError.startsWith("CODEX_ERROR:") -> "请在 Mac 上查看 Jarvis 状态"
         st.lastError.isNotBlank() -> "请重试或点此检查 Mac 连接"
+        st.autoConnected && cfg.routing == BridgeRouting.AUTOMATIC -> "IPv6 暂不可用，已切换到 Tailscale"
         st.customWakePhrase.isNotBlank() -> "说「${st.customWakePhrase}」或长按右镜腿"
         else -> "长按右镜腿说话，或在「我的」录入唤醒词"
     }
@@ -107,14 +108,22 @@ fun JarvisHomeCard(
     }
 }
 
-private fun JarvisState.connectionHint(cfg: JarvisConfig): String = when {
+internal fun JarvisConfig.routingLabel(mode: BridgeRouting = routing): String = when (mode) {
+    BridgeRouting.AUTOMATIC -> "自动"
+    BridgeRouting.IPV6_ONLY -> "仅 IPv6"
+    BridgeRouting.DISCOVERY -> if (pairedTailnet.isNotBlank()) "仅 Tailscale" else "发现优先"
+}
+
+internal fun JarvisState.connectionHint(cfg: JarvisConfig): String = when {
+    cfg.ipv6Only -> "仅 IPv6 · " + discoveryHint.ifBlank { "正在直连" }
     lastError == "Token 校验失败" -> "请在高级网络设置中检查访问令牌"
     else -> discoveryHint.ifBlank { if (cfg.preferIpv6) "正在通过 IPv6 连接 Mac" else "正在通过 Tailscale 查找 Mac" }
 }
 
-internal fun JarvisState.connectionMode(): String = when {
+internal fun JarvisState.connectionMode(cfg: JarvisConfig? = null): String = when {
     !connected -> "未连接"
     ipv6Connected -> "IPv6 加密直连"
+    autoConnected && cfg?.routing == BridgeRouting.AUTOMATIC -> "已回退到 Tailscale · IPv6 暂不可用"
     autoConnected -> "Tailscale 自动连接"
     else -> "手动连接"
 }
@@ -130,7 +139,7 @@ private fun CurrentMac(bridge: JarvisBridge, cfg: JarvisConfig, st: JarvisState)
     val canRetry = cfg.autoDiscover || cfg.configured
     RowFrame(
         title = "当前 Mac",
-        sub = if (st.connected) st.connectionMode() else "未连接 · ${st.connectionHint(cfg)}",
+        sub = if (st.connected) st.connectionMode(cfg) else "未连接 · ${st.connectionHint(cfg)}",
         below = if (st.connected) ({
             Text(macName.ifBlank { url }, style = Jarvis.type.heading, color = Jarvis.colors.accent)
             if (macName.isNotBlank()) {
@@ -162,7 +171,7 @@ private fun CurrentMac(bridge: JarvisBridge, cfg: JarvisConfig, st: JarvisState)
                 }
             }, enabled = !probing, quiet = true)
         } else if (canRetry) {
-            ActionPill(if (cfg.autoDiscover) "重新查找" else "重试", bridge::retryConnection, quiet = true)
+            ActionPill(if (cfg.ipv6Only) "重试 IPv6" else if (cfg.autoDiscover) "重新查找" else "重试", bridge::retryConnection, quiet = true)
         }
     }
 }
@@ -173,7 +182,7 @@ fun JarvisSettingsSection(bridge: JarvisBridge, onNetwork: () -> Unit) {
     val st by bridge.state.collectAsStateWithLifecycle()
     Rows(
         { CurrentMac(bridge, cfg, st) },
-        { ValueRow(stringResource(R.string.advanced_network_title), value = null, onClick = onNetwork) },
+        { ValueRow(stringResource(R.string.advanced_network_title), value = cfg.routingLabel(), onClick = onNetwork) },
     )
 }
 
@@ -187,6 +196,25 @@ internal fun AdvancedNetworkSection(bridge: JarvisBridge) {
     val st by bridge.state.collectAsStateWithLifecycle()
     var editing by rememberSaveable { mutableStateOf<NetworkField?>(null) }
     Rows(
+        {
+            val modes = listOf(BridgeRouting.AUTOMATIC, BridgeRouting.IPV6_ONLY, BridgeRouting.DISCOVERY)
+            PillsRow(
+                title = "连接方式",
+                options = modes.map { it to cfg.routingLabel(it) },
+                selected = cfg.routing,
+                locked = st.active || (!cfg.ipv6Ready && !cfg.ipv6Only),
+                sub = when {
+                    st.active -> "对话结束后可切换连接方式"
+                    cfg.ipv6Only && !cfg.ipv6Ready -> "请补全直连地址和访问令牌。当前不会使用 Tailscale"
+                    !cfg.ipv6Ready -> "配置 HTTPS 直连地址和访问令牌后，可选择 IPv6"
+                    cfg.ipv6Only -> "只使用 IPv6 加密直连。连接失败时持续重试，不使用 Tailscale"
+                    cfg.preferIpv6 -> "优先使用 IPv6，失败时切到 Tailscale，恢复后空闲时切回"
+                    cfg.pairedTailnet.isNotBlank() -> "仅通过 Tailscale 连接已配对的主机"
+                    else -> "先通过 Tailscale 查找主机，找不到时尝试手动地址"
+                },
+                onPick = { mode -> bridge.updateConfig { it.copy(routing = mode) } },
+            )
+        },
         {
             ValueRow(
                 title = NetworkField.ADDRESS.title,
@@ -204,20 +232,6 @@ internal fun AdvancedNetworkSection(bridge: JarvisBridge) {
                 },
                 locked = cfg.serverUrl.isBlank(),
                 onClick = { editing = NetworkField.TOKEN },
-            )
-        },
-        {
-            ToggleRow(
-                title = "优先 IPv6 直连",
-                on = cfg.preferIpv6,
-                locked = !cfg.ipv6Ready || st.active,
-                sub = when {
-                    st.active -> "对话结束后可切换连接方式"
-                    !ipv6Endpoint(cfg.serverUrl) -> "填写 Mac 的 HTTPS 地址和访问令牌后可开启"
-                    !cfg.ipv6Ready -> "填写访问令牌后可开启"
-                    else -> "开启后优先通过 IPv6 连接，失败时自动尝试 Tailscale"
-                },
-                onChange = { enabled -> bridge.updateConfig { it.copy(preferIpv6 = enabled) } },
             )
         },
     )
@@ -259,6 +273,8 @@ private fun ConnectionEditor(
     val waitForIdle = st.active && (cfg.preferIpv6 || !st.autoConnected)
     val hint = when {
         waitForIdle -> "修改当前连接会触发重连，请在对话空闲时保存。"
+        token && cfg.ipv6Only -> "清空令牌会暂停 IPv6 直连，不会切换到 Tailscale。"
+        token && cfg.pairedTailnet.isNotBlank() -> "手机令牌由已配对的主机提供。请勿填入主机管理令牌。"
         token -> "从目标 Mac 复制 jarvis.token。清空令牌会关闭优先 IPv6 直连。"
         else -> "填写 Mac 的 HTTPS 域名或带方括号的 IPv6 地址。更改或清空地址会同时清除访问令牌。"
     }
