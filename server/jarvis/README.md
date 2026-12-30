@@ -120,7 +120,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 | `stop`、`demote` | 停止本机桥接并交还上线资格，保留主机身份。 |
 | `disable` | 停止任务并移除 Jarvis 管理的登录项，保留对话、归档、凭据和 Python 环境。 |
 | `logs` | 跟踪本机服务日志，分享前先脱敏。新服务写到 `~/Library/Logs/Jarvis`。 |
-| `test`、`tools` | 分别运行[服务回归测试](../../CONTRIBUTING.md#2-构建与测试)和[本地工具检查](../../docs/MCP.md#如何核对)。 |
+| `test`、`tools` | 分别运行[服务回归测试](#验证与重新加载)和[本地工具检查](../../docs/MCP.md#如何核对)。 |
 
 </details>
 
@@ -188,4 +188,13 @@ jarvis restore "$HOME/JarvisTransfer/snapshot"
 
 ## 验证与重新加载
 
-按[开发指南](../../CONTRIBUTING.md)运行独立测试。代码变更后在空闲时执行 `restart`，依赖清单变化则先执行 `install --prepare`。分别检查进程变化、`doctor`、手机重连和佩戴状态。`GET /api/v1/health` 仅证明 HTTP 能响应，不能单独确认主对话、手机和眼镜均可用。应用被系统保活也不代表佩戴者听到了声音。
+首次在开发机准备环境时，从仓库根目录执行 `./install.sh`，它会[注册当前用户的命令](#命令和-python-环境)。日常回归执行 `server/jarvis/jarvis.sh test`，使用当前检出的代码独立运行，无需启动桥接。
+
+依赖变化时，在 macOS 的 `server/jarvis` 目录核对[直接依赖](requirements.in)，执行 `uv pip compile --python 3.12 --no-header --no-annotate --no-emit-index-url requirements.in -o requirements.txt` 刷新[锁定清单](requirements.txt)，再验证新环境的安装和完整回归。
+
+按[交付约定](../../AGENTS.md#协作与交付)在目标主机执行，先用 `jarvis status` 和 `jarvis doctor` 确认在线主机、主对话与连接，记录原运行版本。按代码所在位置选择加载方式。
+
+- 安装分支已包含目标提交时，用 [`jarvis update`](#更新与卸载) 等待空闲并加载。直接使用开发仓库时，核实工作区和提交，依赖变化先执行 `jarvis install --prepare`，空闲后执行 `jarvis restart`。
+- 未合入的版本通过已验证的 SSH 连接传输已测试的提交，在目标机独立检出并复测。保留原安装分支、命令入口、数据和凭据目录。按原环境设置绝对路径 `JARVIS_SECRETS_DIR`，从独立检出调用[更新流程](manage.py)的内部入口 `server/jarvis/jarvis.sh _apply_update "$pid" "$revision"`。`pid` 为核实过的原服务进程号，`revision` 为完整提交号。它会复核进程、主对话空闲和接管状态。服务已下线或易主时停止，不执行 `start` 抢回。
+- 核对 `~/Library/Application Support/JarvisServer/session.json` 的 `revision` 字段、手机重连和改动路径。用 MCP 所在目录的 `server/jarvis/jarvis.sh doctor` 核实主对话和工具注册。独立检出与安装目录不同时，诊断会检查各自的脚本路径。若 MCP 代码和依赖均未变化，沿用原安装目录的[工具注册](register_mcp.py)，复核 `jarvis doctor`。仅检查 HTTP 健康接口无法验证问答、手机和眼镜。
+- 独立版本生效期间保留其目录。原命令的下一次 `restart` 或 `update` 会回到安装分支，合入后用 `jarvis update` 核对正式版本。加载失败时按[重试步骤](#更新与卸载)恢复已验证的版本。确认服务和 MCP 均不再使用旧目录后清理。

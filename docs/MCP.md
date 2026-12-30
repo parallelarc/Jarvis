@@ -42,7 +42,7 @@
 
 ## 如何核对
 
-从仓库根目录在[本机开发环境](../CONTRIBUTING.md#2-构建与测试)执行。只导入声明并枚举本地工具，不写 Codex 配置、不调用设备。
+从仓库根目录在[Mac 本机测试环境](../server/jarvis/README.md#验证与重新加载)执行。只导入声明并枚举本地工具，不写 Codex 配置、不调用设备。
 
 ```sh
 server/jarvis/jarvis.sh tools

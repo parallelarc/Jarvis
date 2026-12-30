@@ -79,12 +79,25 @@ sequenceDiagram
 
 **采集时间与页面。** `durationMs` 是整段录音时长。`PhoneAudioTurnRecorder` 按超过静音阈值的首尾帧估算人声起止时间，以第一帧的手机时钟和样本偏移换算。插话计入起始缓冲。人声判断受噪声与采集延迟影响。页面与播报状态在唤醒、开启追问或插话切换时记录，早于收音提示。特别验证等待追问期间发生翻页、打断或延迟补交的情况。字段与验证见[语音上下文](07-jarvisd-bridge-and-mcp-api.md#语音上下文)。
 
+### 手机离线音色构建
+
+要在 arm64 手机上使用 NeuTTS，首次构建前准备含子模块的 [NeuTTS 源码](https://github.com/neuphonic/neutts) 和 [Mini 1 模型](https://huggingface.co/neuphonic/neutts-mini-1)，遵守随附许可。将两个目录分别设为 `NEUTTS_SRC` 和 `NEUTTS_MODELS`。模型目录保留 `neutts-backbone-q8_0.gguf`、`neutts-decoder-q8_0.gguf`、`LICENSE`、`THIRD_PARTY_NOTICES.md` 和 `licenses/`。配置 `ANDROID_HOME`、`ANDROID_NDK`（r28 以上），确保 JDK、CMake 和 Python 3 可用。
+
+```sh
+NEUTTS_TELEMETRY_DEFAULT=0 NEUTTS_TELEMETRY_URL="" "$NEUTTS_SRC/runtime/scripts/build_android.sh"
+bash app/prepare-neutts.sh "$NEUTTS_SRC" "$NEUTTS_MODELS"
+```
+
+[准备脚本](../../app/prepare-neutts.sh)校验两个权重的 SHA-256，把原生库、模型、Mei 音色和许可放到本地 `.gradle/neutts`。改动 JNI、更换运行库或从多音色包升级时重新运行准备脚本。权重与生成物不入库。未准备模型的开发构建需要手机已安装小爱语音引擎和离线中文音色。
+
+按[手机构建说明](../../README.md#android-构建与部署)验证。重点核对 [NeuTTS 的音色迁移、分句和失败恢复](../../app/src/test/kotlin/com/parallelarc/jarvis/jarvis/NeuTtsTest.kt)及[小爱的引擎与音频完整性](../../app/src/test/kotlin/com/parallelarc/jarvis/jarvis/XiaoAiTtsTest.kt)。真机先用固定文本静默检查分句首尾。在线服务连通性测试无法验证实际选择的音色或眼镜听感。
+
 ### 合成、播放与翻页
 
 - `tts.start(mode = "phone")` 开始播报，`tts.clause` 携带文本与原文偏移，`tts.end` 表示服务端已发完。[PhoneNeuralTts.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/PhoneNeuralTts.kt) 中的 `PhoneClauseSpeaker` 按顺序播放，允许下一句合成与当前句播放重叠。
 - 每次回答固定使用手机端确定的音色，不再暴露音色切换或试听按钮。合成失败时停止本轮播报，保留原文，不切换引擎或播放替代语音。
 - [NeuTts.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/NeuTts.kt) 校验本地资源，预热 Mini 1 和固定音色 Mei。内置模型的安装包将旧的小爱、Wei、Hao 偏好统一迁移到 Mei。仅在送入本地模型前处理时刻和常见英文名称，例如将 `3:45` 读作“三点四十五分”，将 `Wi-Fi`、`App` 读作“无线网络”、“应用”。按改写后的长度优先在标点处分段，镜片偏移和历史沿用原文。[JNI](../../app/src/main/cpp/neutts_jni.c) 通过回调传回 24 kHz 单声道 PCM16，取消后在回调处停止。模型在手机上运行，关闭遥测。
-- [XiaoAiTts.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/XiaoAiTts.kt) 仅用于未内置 NeuTTS 权重的构建，显式连接小爱语音引擎（`com.xiaomi.mibrain.speech`）。为防止 Android 自动改用其他引擎，启动合成前要求可用服务只有小爱。固定请求引擎声明为可离线使用、已安装的中文音色 `zh`。环境要求与验证见[开发指南](../../CONTRIBUTING.md#2-构建与测试)。
+- [XiaoAiTts.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/XiaoAiTts.kt) 仅用于未内置 NeuTTS 权重的构建，显式连接小爱语音引擎（`com.xiaomi.mibrain.speech`）。为防止 Android 自动改用其他引擎，启动合成前要求可用服务只有小爱。固定请求引擎声明为可离线使用、已安装的中文音色 `zh`。
 - **离线限制**　小爱语音引擎在单独断网时能完成固定中文样句的合成。允许联网时，即使指定相同音色并请求内嵌合成，策略仍由系统引擎决定，实测其进程有网络流量。不可承诺纯离线，验证方法见[排障手册](08-pitfalls-and-troubleshooting.md#语音)。
 - 小爱每句使用独立标识，等待 `synthesizeToFile` 完成，再校验内存中的 WAV 并转成 24 kHz 单声道 PCM16。播放器只接收这一份音频。文件完整性和实际发音需分别验证。
 - 送入小爱前，对独立的连续中文数数短句去掉数字间的顿号或逗号，镜片和历史保留原文。
