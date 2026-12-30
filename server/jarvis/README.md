@@ -47,6 +47,10 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 **Mac mini 和 MacBook 轮流用。** 在两台 Mac 上更新 Jarvis Connector 并登录同一 Tailscale 账号。在 Mac mini 上执行 `jarvis start` 后，MacBook 上的 Jarvis Connector 会下线。Mac mini 就绪后，终端提示「本机已接管 Jarvis，其他主机已下线」。切回来时在 MacBook 上执行同一命令。Jarvis App 默认在原连接断开后重新发现并连接新主机，无需改填 IP。
 
+**只查看，不切换。** 在任一台 Mac 上执行 `jarvis status`。即使本机从未上线，也会按 Tailscale 设备名列出同一私人账号下当前可见的在线 Mac。看到「在线（远程）」表示那台 Mac 的 Jarvis 桥接已响应，无需在本机执行 `jarvis start`。多台同时响应时会逐台列出并提示冲突。手机、眼镜和主对话详情只显示本机结果。
+
+远程查询使用本机配置的 HTTP 端口（默认 18768）。「未监听」表示该端口拒绝连接。「未确认」表示超时或未能验证响应。网络不可达、Tailscale 离线或各机端口不同都可能影响结果。采用自定义端口时，请在查询端使用相同的 `JARVIS_PORT`。旧版 SSH 组另列登记中心的上线许可。`jarvis hosts` 只查看登记记录。
+
 **切换的影响。** 旧机立即停止接收新指令，录音、播报、传输和待确认的语音交互可能中断。Jarvis Connector 不退出 Codex，也不向旧机发送任务取消指令。对话和文件留在各自的 Mac 上。若启动失败，请检查本机提示和 `jarvis status`，必要时手动启动原机。
 
 **连接条件。** [自动接管](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)要求本人名下的在线 Mac 能通过 Tailscale IPv4 互访 TCP 18769。无需开放公网端口。连接被拒绝表示没有接管监听，超时或未收到有效确认时停止本次启动。未运行 Tailscale 的独立安装只能在本机使用。旧版、离线、被网络策略隐藏的 Mac 无法自动交接，网络隔离时无法保证跨机互斥。恢复连接后在目标机再次执行 `jarvis start`。
@@ -74,7 +78,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 | --- | --- |
 | `jarvis start` | 本机上线，其他主机下线 |
 | `jarvis stop` | 下线并保留本机数据 |
-| `jarvis status` 或 `jarvis` | 查看服务和设备状态 |
+| `jarvis status` 或 `jarvis` | 查看哪台 Mac 的桥接在线，以及本机设备状态 |
 | `jarvis update` | [升级到最新版](#更新与卸载)，在线时等空闲后自动重启，离线时保持离线 |
 | `jarvis uninstall` | [卸载](#更新与卸载)，选择是否保留本机数据 |
 
@@ -88,7 +92,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 | `install`、`install --prepare` | 安装并检查 Python 环境，注册全局命令。不会启动桥接、创建绑定、修改 Codex 配置或安装登录项。 |
 | `hosts` | 查看本机登记记录和已有 SSH 组的成员。独立安装的其他 Mac 由 Tailscale 发现。 |
 | `start`、`promote` | 手动申请接管并显示手机连接地址。 |
-| `status` | 查看本机角色、服务响应和主对话绑定，显示手机和眼镜最近的连接状态。 |
+| `status` | 只读查询同账号 Mac 的桥接，核实本机主对话绑定，显示本机手机和眼镜连接状态。 |
 | `doctor` | 另查 Python 依赖、Codex 登录和本机主对话可读性、MCP 配置和可选转写模型。使用与自动接管相同的命令核对 [Tailscale 状态](../../docs/sdk/08-pitfalls-and-troubleshooting.md)。核心检查失败时返回非零。不会开启麦克风或进行试播。 |
 | `addresses` | 在本机显示候选地址。请勿公开设备地址或令牌。 |
 | `restart` | 空闲时重新加载代码，手机会短暂断开。无法确认旧服务空闲时保留现状。 |

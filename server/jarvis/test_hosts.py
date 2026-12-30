@@ -152,6 +152,14 @@ class RegistryTests(unittest.TestCase):
     def claim(self, client, session, generation=0, op="claim"):
         return self.rpc(client, op, session=session, generation=generation)
 
+    def test_status_scopes_shared_registry_to_lease_holder(self):
+        self.claim(self.peer, self.second)
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            hosts.show(shared_only=True)
+        self.assertIn("上线许可  other", output.getvalue())
+        self.assertNotIn("在线（远程）", output.getvalue())
+
     def test_registration_is_stable_private_and_pins_registry(self):
         hosts.enroll("mini")
         self.assertEqual(hosts.identity(), self.local)

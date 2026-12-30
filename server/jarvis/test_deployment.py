@@ -419,7 +419,7 @@ class DeploymentTests(unittest.TestCase):
                  "turnId": "private", "transcript": "private", "masterThread": {"threadId": "private"}}
         with patch.object(manage, "ready", return_value=state), patch.object(manage, "loaded", return_value=True), \
                 patch.object(manage, "installed", return_value=True), patch("hosts.show"), \
-                contextlib.redirect_stdout(output):
+                patch("handoff.network", return_value=None), contextlib.redirect_stdout(output):
             manage.status()
         self.assertNotIn("private", output.getvalue())
         self.assertIn("手机 已连接", output.getvalue())

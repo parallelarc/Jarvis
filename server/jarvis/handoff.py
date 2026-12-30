@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import ipaddress
 import json
 import re
@@ -27,6 +27,8 @@ class Network:
     address: str
     peers: frozenset[str]
     phones: frozenset[str] = frozenset()
+    # For local display only. Never use names for authorization or routing.
+    names: dict[str, str] = field(default_factory=dict, compare=False, repr=False)
 
 
 def parse_status(raw: str | bytes) -> Network | None:
@@ -51,12 +53,33 @@ def parse_status(raw: str | bytes) -> Network | None:
     own = address(me) if me.get("OS") == "macOS" else None
     if status.get("BackendState") != "Running" or type(owner) is not int or owner <= 0 or not own:
         raise HostError("无法核实本机的 Tailscale 账号，请检查连接后重试。")
-    def devices(*platforms):
-        return frozenset(ip for node in (status["Peer"] or {}).values()
-                         if node.get("OS") in platforms and node.get("ID") != me["ID"]
-                         and (ip := address(node)) and ip != own)
+    names = {}
 
-    return Network(owner, own, devices("macOS"), devices("android", "Android"))
+    def remember(node, ip):
+        # The first MagicDNS label disambiguates Macs with equal host names.
+        dns = node.get("DNSName")
+        label = dns.partition(".")[0] if isinstance(dns, str) else ""
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,62}", label):
+            names[ip] = label
+        else:
+            host = node.get("HostName")
+            if isinstance(host, str) and host.isprintable() and host.strip():
+                names[ip] = host.strip()[:63]
+
+    remember(me, own)
+    macs, phones = set(), set()
+    for node in (status["Peer"] or {}).values():
+        if node.get("ID") == me["ID"] or node.get("OS") not in ("macOS", "android", "Android"):
+            continue
+        ip = address(node)
+        if not ip or ip == own:
+            continue
+        if node["OS"] == "macOS":
+            macs.add(ip)
+            remember(node, ip)
+        else:
+            phones.add(ip)
+    return Network(owner, own, frozenset(macs), frozenset(phones), names)
 
 
 def network() -> Network | None:

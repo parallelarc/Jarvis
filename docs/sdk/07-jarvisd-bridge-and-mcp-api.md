@@ -152,6 +152,8 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ### 3.4 重传与留存
 
+**跨机状态查询**　[`jarvis status`](../../server/jarvis/manage.py) 复用接管时的本人 Mac 筛选规则，从本机 Tailscale IPv4 地址并发访问各候选的 `GET /api/v1/health`，使用本机配置的 HTTP 端口。查询不附带令牌、不跟随重定向、不申请接管。只有 HTTP 200 且服务为 `jarvisd`、`ok` 为真的响应才计为远程桥接在线。远程结果不能证明主对话或设备已连接。
+
 **主机交接**　[接管服务](../../server/jarvis/handoff.py)只在本机 Tailscale IPv4 地址监听 TCP 18769，独立于手机 HTTP 端口。启动时从 Tailscale 获取同一用户的在线 macOS 节点，排除带标签、共享或过期的节点。接收端按 TCP 来源地址核对节点，要求回传本次连接的随机值，并在下线前再次核对账号与对端。并发启动用临时随机值决出一台。交接不传递主机密钥、令牌、语音或 Codex 会话数据。
 
 [自动更新重启](../../server/jarvis/README.md#更新与卸载)沿用一次性启动许可。已有 SSH 登记时，发现其他主机持有上线许可即停止申请。通过 Tailscale 恢复时，只检查对端监听，不发送接管指令。手动启动优先。

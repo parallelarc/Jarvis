@@ -516,17 +516,87 @@ def update_command() -> None:
     os.execv(script, [script, "_apply_update", pid, revision])
 
 
-def status() -> None:
+async def peer_status(net: handoff.Network) -> dict[str, str]:
+    """Query only the existing anonymous health endpoint. Never contact the takeover port."""
+    if not net.peers:
+        return {}
+    try:
+        import aiohttp
+    except ImportError:  # Offline CLI can still run under the system Python.
+        return dict.fromkeys(net.peers, "未确认")
+
+    async def check(ip: str) -> str:
+        try:
+            async with client.get(f"http://{ip}:{PORT}/api/v1/health", allow_redirects=False) as response:
+                if response.status != 200 or not 0 < (response.content_length or 0) <= 4096:
+                    return "未确认"
+                data = json.loads(await response.read())
+                if isinstance(data, dict) and data.get("service") == "jarvisd" and data.get("ok") is True:
+                    return "在线"
+        except aiohttp.ClientConnectorError as exc:
+            if isinstance(exc.os_error, ConnectionRefusedError):
+                return "未监听"
+        except (aiohttp.ClientError, OSError, asyncio.TimeoutError, ValueError, RecursionError):
+            pass
+        return "未确认"
+
+    connector = aiohttp.TCPConnector(local_addr=(net.address, 0), limit=12)
+    async with aiohttp.ClientSession(connector=connector, timeout=aiohttp.ClientTimeout(total=2),
+                                     auto_decompress=False, cookie_jar=aiohttp.DummyCookieJar()) as client:
+        peers = sorted(net.peers)
+        return dict(zip(peers, await asyncio.gather(*(check(ip) for ip in peers))))
+
+
+def status(*, require_local=False) -> None:
     ui.title("运行状态")
     if installed():
         ui.note("发现旧登录项，请用 jarvis disable 清理。")
-    if (hosts.ROOT / "host.json").exists():
-        hosts.show()
+    registered = (hosts.ROOT / "host.json").exists()
+    try:
+        net = handoff.network()
+    except HostError as exc:
+        ui.note(str(exc))
+        net = None
+    peers = asyncio.run(peer_status(net)) if net else {}
+    running = loaded()
+    state = None
+    problem = None
+    if running:
+        try:
+            state = ready()
+        except Problem as exc:
+            problem = exc
+
+    local = net.names.get(net.address) if net else None
+    if running:
+        role = "在线" if state else "未就绪"
     else:
-        ui.note("首次执行 jarvis start 时自动登记本机。")
-    if not loaded():
-        raise Problem("桥接未启动，请执行 jarvis start。")
-    state = ready()
+        role = "备用" if registered else "未登记"
+    ui.note(f"{local or '此 Mac'}  ·  {role}（本机）")
+    for index, (ip, result) in enumerate(peers.items(), 1):
+        name = net.names.get(ip) or f"未命名 Mac {index}"
+        ui.note(f"{name}  ·  {result}（远程）")
+    if not net:
+        ui.note("未能通过 Tailscale 核实其他 Mac。")
+    elif "未确认" in peers.values():
+        ui.note("部分 Mac 的桥接状态未确认，请检查网络和服务端口。")
+    count = int(state is not None) + sum(result == "在线" for result in peers.values())
+    if count > 1:
+        ui.error("检测到多台 Mac 的桥接同时在线，请核对主机。")
+    if registered:
+        try:
+            hosts.show(shared_only=True)
+        except HostError as exc:
+            ui.note(f"登记状态未确认。{exc}")
+            if require_local:
+                raise
+    if problem:
+        raise problem
+    if not state:
+        if count and not require_local:
+            ui.done("远程桥接在线，本机桥接未启动。")
+            return
+        raise Problem("本机桥接未启动。")
     device = state["device"]
     ui.done("桥接在线  ·  已绑定本机主对话")
     phase = {"idle": "空闲", "listening": "正在听", "thinking": "思考中", "speaking": "朗读中"}
@@ -571,7 +641,7 @@ def doctor() -> bool:
         print(exc)
         ok = False
     try:
-        status()
+        status(require_local=True)
     except (Problem, HostError) as exc:
         print(exc)
         ok = False
@@ -676,7 +746,7 @@ def main() -> int:
         ui.title("命令")
         for cmd, detail in (("start", "本机上线，其他主机下线"),
                             ("stop", "下线，保留本机数据"),
-                            ("status", "查看服务与设备状态"),
+                            ("status", "查看在线 Mac 与本机设备状态"),
                             ("update", "更新版本，在线时等空闲后自动重启"),
                             ("uninstall", "卸载并选择是否保留数据")):
             if ui.width() >= 44:

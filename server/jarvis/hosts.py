@@ -278,14 +278,20 @@ def request(op: str, **fields) -> dict:
     return result
 
 
-def show() -> None:
+def show(*, shared_only=False) -> None:
     state = request("list")
-    name = identity()["name"]
+    local = identity()
+    if shared_only:
+        if local["via"] or len(state["hosts"]) > 1:
+            holder = state["owner"] or "无人持有"
+            ui.note(f"共享登记中心  ·  上线许可  {holder}")
+        return
+    name = local["name"]
     for member in state["hosts"]:
         role = "在线" if state["owner"] == member else "备用"
         ui.note(f"{member}  ·  {role}" + ("（本机）" if member == name else ""))
     if not state["owner"]:
-        ui.note("当前没有主机在线。")
+        ui.note("此登记中心没有主机持有上线许可。")
 
 
 def claim(*, resume: str = "") -> Session:

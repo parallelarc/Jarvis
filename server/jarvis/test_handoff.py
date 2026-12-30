@@ -51,6 +51,15 @@ class NetworkTests(unittest.TestCase):
                 self.status["Peer"]["other"] = dict(self.other, **fields)
                 self.assertFalse(self.parse().peers)
 
+    def test_display_names_are_limited_to_eligible_macs_and_exclude_control_characters(self):
+        self.me.update(HostName="My Mac")
+        self.other.update(DNSName="mini.example.invalid.", HostName="unsafe\nname")
+        self.status["Peer"]["foreign"] = dict(self.other, ID="foreign", UserID=8, HostName="other",
+                                              TailscaleIPs=["100.64.0.3"])
+        self.assertEqual(self.parse().names, {"100.64.0.1": "My Mac", "100.64.0.2": "mini"})
+        self.other["DNSName"] = None
+        self.assertEqual(self.parse().names, {"100.64.0.1": "My Mac"})
+
     def test_discovery_phones_never_gain_mac_takeover_rights(self):
         phone = dict(self.other, ID="phone", OS="android", TailscaleIPs=["100.64.0.3"])
         self.status["Peer"]["phone"] = phone
