@@ -19,6 +19,7 @@ import time
 
 import handoff
 import hosts
+import ipv6_listener
 import maintenance
 import register_cli
 import terminal as ui
@@ -230,14 +231,13 @@ async def run_bridge(session) -> None:
     config = uvicorn.Config(jarvisd.create_app(state), host=os.getenv("JARVIS_BIND", "0.0.0.0"),
                             port=PORT, log_level="warning", access_log=False,
                             proxy_headers=False, ws_max_size=16 * 1024 * 1024)
-    server = uvicorn.Server(config)
 
     def retire():
         session.closed = True
         server.should_exit = True
 
     # Reserve the HTTP port before displacing any other independently installed Mac.
-    with config.bind_socket() as listener:
+    with config.bind_socket() as listener, ipv6_listener.bridge_server(config, state, ipv6_listener.read()) as server:
         try:
             async with handoff.coordinate(retire) as group:
                 if session.resume == "tailnet" and not group:
@@ -373,6 +373,8 @@ def show_phone_address(state: dict) -> None:
     if not sys.stdout.isatty():
         return
     endpoints = state.get("endpoints") or {}
+    if endpoints.get("ipv6Url"):
+        ui.note("IPv6 直连  " + endpoints["ipv6Url"])
     for key, label in (("macTailscaleIp", "Tailscale"), ("macLanIp", "局域网")):
         try:
             ip = ipaddress.IPv4Address(endpoints.get(key))
@@ -386,7 +388,8 @@ def show_phone_address(state: dict) -> None:
             else:
                 ui.note("在手机「Jarvis 语音助手」中填写备用服务地址与令牌。")
             return
-    ui.note("连接 Tailscale 或局域网后，用 jarvis addresses 查看地址。")
+    if not endpoints.get("ipv6Url"):
+        ui.note("连接 Tailscale 或局域网后，用 jarvis addresses 查看地址。")
 
 
 def start(action: str) -> None:
@@ -394,6 +397,9 @@ def start(action: str) -> None:
         ui.title("启动" if action == "start" else "重启")
     with ui.progress("检查本机环境和 Codex 连接"):
         check_environment()
+        endpoint = ipv6_listener.read()
+        if endpoint:
+            endpoint.tls()
         thread = binding()
         running = loaded()
         if not running or action != "start":
@@ -713,6 +719,38 @@ def maintenance_command(action: str) -> int:
     return 0
 
 
+def ipv6_command(args: list[str]) -> None:
+    parser = argparse.ArgumentParser(prog="jarvis ipv6", description="配置独立的 IPv6 HTTPS 和 WSS 入口。")
+    sub = parser.add_subparsers(dest="operation")
+    enable = sub.add_parser("enable", help="配置加密直连，下一次启动生效")
+    enable.add_argument("--host", required=True, help="证书覆盖的域名或 IPv6 地址")
+    enable.add_argument("--port", type=int, default=ipv6_listener.DEFAULT_PORT)
+    enable.add_argument("--cert", required=True, help="PEM 格式完整证书链的路径")
+    enable.add_argument("--key", required=True, help="PEM 私钥文件的路径")
+    sub.add_parser("disable", help="下次启动时关闭独立监听")
+    sub.add_parser("status", help="查看配置和当前监听状态")
+    options = parser.parse_args(args)
+    if options.operation in ("enable", "disable"):
+        with exclusive():
+            endpoint = None
+            if options.operation == "enable":
+                endpoint = ipv6_listener.Endpoint.parse(options.host, options.port, options.cert, options.key)
+            ipv6_listener.save(endpoint)
+        ui.done("已保存 IPv6 配置" if endpoint else "已清除 IPv6 配置")
+        ui.note("仅下次启动生效。正在运行时请在空闲时执行 jarvis restart。")
+    else:
+        endpoint = ipv6_listener.read()
+        if endpoint:
+            endpoint.tls()
+        ui.note("已配置 IPv6" if endpoint else "未配置 IPv6")
+        active = (api("status").get("endpoints") or {}).get("ipv6Url") if loaded() else None
+        ui.note("当前 IPv6 监听已开启" if active else "当前 IPv6 监听未开启")
+        if sys.stdout.isatty() and active:
+            ui.note("当前连接地址  " + active)
+    if sys.stdout.isatty() and endpoint:
+        ui.note("配置地址  " + endpoint.url)
+
+
 def main() -> int:
     if not 1 <= PORT <= 65535:
         raise Problem("JARVIS_PORT 必须为 1 到 65535 的整数。")
@@ -727,6 +765,9 @@ def main() -> int:
         return 0
     if len(sys.argv) > 1 and sys.argv[1] in ("update", "uninstall"):
         return maintenance_command(sys.argv[1])
+    if sys.argv[1:2] == ["ipv6"]:
+        ipv6_command(sys.argv[2:])
+        return 0
     if sys.argv[1:2] == ["hosts"]:
         parser = argparse.ArgumentParser(prog="jarvis hosts", description="查看登记主机，初始化登记中心或通过 SSH 加入。")
         sub = parser.add_subparsers(dest="operation")
@@ -763,6 +804,7 @@ def main() -> int:
   restart       空闲时重启        doctor        检查环境和连接
   addresses     列出连接地址      logs          查看服务日志
   hosts         查看主机，登记选项见 jarvis hosts --help
+  ipv6          查看或配置 IPv6 直连，详见 jarvis ipv6 --help
   disable       下线并清理旧登录项
   backup 目录   备份资料          verify 目录   校验备份
   restore 目录  恢复到空目录
@@ -815,7 +857,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         sys.exit(main())
-    except (Problem, MigrationError, HostError, maintenance.MaintenanceError, register_cli.Conflict) as exc:
+    except (Problem, MigrationError, HostError, ipv6_listener.IPv6Error, maintenance.MaintenanceError, register_cli.Conflict) as exc:
         ui.error(str(exc))
     except KeyboardInterrupt:
         ui.error("操作已中断。")

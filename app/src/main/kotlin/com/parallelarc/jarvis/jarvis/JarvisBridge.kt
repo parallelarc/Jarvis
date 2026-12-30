@@ -159,6 +159,7 @@ data class JarvisConfig(
     val enabled: Boolean = true,
     val serverUrl: String = "",
     val autoDiscover: Boolean = true,
+    val preferIpv6: Boolean = false,
     val token: String = "",
     val reasoningEffort: String = CodexReasoningEffort.DEFAULT.wire,
     val hudEnabled: Boolean = true,
@@ -171,6 +172,7 @@ data class JarvisConfig(
     internal fun enforced(): JarvisConfig = copy(
         enabled = true,
         autoDiscover = true,
+        preferIpv6 = preferIpv6 && ipv6Ready,
         reasoningEffort = normalizeReasoningEffort(reasoningEffort),
         hudEnabled = true,
         handsFreeWake = true,
@@ -180,8 +182,10 @@ data class JarvisConfig(
     )
 
     internal fun requiresReconnect(next: JarvisConfig, autoConnected: Boolean): Boolean =
-        enabled != next.enabled || autoDiscover != next.autoDiscover ||
-            (!autoConnected && (serverUrl.trim() != next.serverUrl.trim() || token.trim() != next.token.trim()))
+        enabled != next.enabled || autoDiscover != next.autoDiscover || preferIpv6 != next.preferIpv6 ||
+            ((!autoConnected || preferIpv6) && (serverUrl.trim() != next.serverUrl.trim() || token.trim() != next.token.trim()))
+
+    val ipv6Ready: Boolean get() = token.isNotEmpty() && token.all { it in '!'..'~' } && ipv6Endpoint(serverUrl)
 
     val isTailscaleTarget: Boolean get() = isTailscaleServerUrl(serverUrl)
     val configured: Boolean get() = isValidJarvisServerUrl(serverUrl) && (token.isNotBlank() || isTailscaleTarget)
@@ -191,6 +195,7 @@ data class JarvisState(
     val connectedUrl: String = "",
     val discoveryHint: String = "",
     val autoConnected: Boolean = false,
+    val ipv6Connected: Boolean = false,
     val phase: JarvisPhase = JarvisPhase.IDLE,
     val turnId: String = "",
     val recordingAutoEndpoint: Boolean = false,
@@ -204,6 +209,7 @@ data class JarvisState(
     val reasoningEffort: String = CodexReasoningEffort.DEFAULT.wire,
     val macLanUrl: String = "",
     val macTailscaleUrl: String = "",
+    val macIpv6Url: String = "",
     val customWakePhrase: String = "",
     val customWakeEnabled: Boolean = false,
     val hudActive: Boolean = false,
@@ -217,8 +223,10 @@ data class JarvisState(
     internal fun withRoute(route: BridgeRoute?): JarvisState = copy(
         connectedUrl = route?.base.orEmpty(),
         autoConnected = route?.discovered == true,
+        ipv6Connected = route?.ipv6 == true,
         macLanUrl = "",
         macTailscaleUrl = "",
+        macIpv6Url = "",
     )
 
     val playbackError: String? get() = lastError.takeIf { it.startsWith("语音播报") || it.startsWith("语音播放") }
@@ -229,7 +237,9 @@ data class JarvisState(
 /** Accept only service addresses. Never copy a URL with credentials into connection state. */
 internal fun isValidJarvisServerUrl(raw: String): Boolean = runCatching {
     val uri = java.net.URI(normalizeHttpBaseUrl(raw))
-    !uri.host.isNullOrBlank() && uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null &&
+    val host = uri.host.orEmpty().removeSurrounding("[", "]")
+    (':' !in host || validIpv6Literal(host, uri.scheme.equals("https", ignoreCase = true))) &&
+        !uri.host.isNullOrBlank() && uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null &&
         uri.port != 0 && uri.port <= 65535 && !uri.rawPath.orEmpty().contains("://") &&
         !uri.rawPath.orEmpty().startsWith("//")
 }.getOrDefault(false)
@@ -496,6 +506,7 @@ class JarvisBridge @Inject constructor(
         if (currentSeedSig.isNotEmpty() && currentSeedSig != lastAppliedSeedSig) {
             val editor = prefs.edit()
                 .putString("server_url", seedUrl)
+                .putBoolean("prefer_ipv6", false)
                 .putString("last_applied_seed_sig", currentSeedSig)
                 .remove("last_lan_url")
                 .remove("last_tailscale_url")
@@ -510,6 +521,7 @@ class JarvisBridge @Inject constructor(
         val cfg = JarvisConfig(
             serverUrl = (savedUrl ?: seedUrl).trim(),
             token = (savedTok ?: seedTok).trim(),
+            preferIpv6 = prefs.getBoolean("prefer_ipv6", false),
             reasoningEffort = normalizeReasoningEffort(savedEffort),
         ).enforced()
         // Normalize any legacy preferences from earlier builds that allowed toggling these defaults.
@@ -542,13 +554,16 @@ class JarvisBridge @Inject constructor(
     )
 
     private fun manualRoutes(cfg: JarvisConfig): List<BridgeRoute> = routes(cfg).map { base ->
-        BridgeRoute(base, http, cfg.token)
+        val client = if (base.startsWith("https://", ignoreCase = true)) {
+            http.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        } else http
+        BridgeRoute(base, client, cfg.token)
     }
 
     private fun httpRoutes(cfg: JarvisConfig): List<BridgeRoute> {
         val live = connectedRoute
         // An automatic session never falls through to another Mac or borrows its token.
-        if (live?.discovered == true) return listOf(live)
+        if (live?.discovered == true || live?.ipv6 == true) return listOf(live)
         if (cfg.autoDiscover && live == null) return emptyList()
         val known = manualRoutes(cfg)
         return if (live == null) known else listOf(live) + known.filterNot { it.base == live.base }
@@ -904,6 +919,7 @@ class JarvisBridge @Inject constructor(
             .putBoolean("enabled", next.enabled)
             .putBoolean("auto_discover", next.autoDiscover)
             .putString("server_url", next.serverUrl.trim())
+            .putBoolean("prefer_ipv6", next.preferIpv6)
             .putString("token", next.token.trim())
             .putString("reasoning_effort", next.reasoningEffort)
             .putBoolean("hud_enabled", next.hudEnabled)
@@ -1305,6 +1321,7 @@ class JarvisBridge @Inject constructor(
     private suspend fun reconnectLoop(linkSignals: BridgeSignals) {
         var backoffMs = 1_000L
         var recovering = false
+        var tryTailnet = false
         var candidates = emptyList<BridgeRoute>()
         val owner = kotlinx.coroutines.currentCoroutineContext()[Job]!!
         while (owner.isActive) {
@@ -1312,17 +1329,17 @@ class JarvisBridge @Inject constructor(
             if (!cfg.enabled) return
             if (candidates.isEmpty()) {
                 val started = SystemClock.uptimeMillis()
-                val discovery = if (cfg.autoDiscover) {
+                val discovery = cfg.discoverConnection(http, directFailed = tryTailnet) {
                     linkSignals.untilChange { discoverTailnet(context, http, voiceDestination, recovering) }
-                        ?: continue
-                } else DiscoveryResult()
+                } ?: continue
+                tryTailnet = false
                 owner.ensureActive()
                 if (discovery.lastHostUnreachable && !recovering) {
                     eventLog.add("Bridge: last Mac unreachable, retrying with longer timeout")
                 }
                 recovering = discovery.lastHostUnreachable
                 _state.update { it.copy(discoveryHint = discovery.hint) }
-                candidates = discovery.candidates { manualRoutes(cfg) }
+                candidates = discovery.candidates { if (cfg.preferIpv6) emptyList() else manualRoutes(cfg) }
                 if (candidates.isEmpty()) {
                     val pause = discoveryPauseMs(
                         backoffMs, SystemClock.uptimeMillis() - started, discovery.lastHostUnreachable,
@@ -1336,6 +1353,7 @@ class JarvisBridge @Inject constructor(
             candidates = candidates.drop(1)
             val base = route.base
             val path = when {
+                route.ipv6 -> "IPv6"
                 route.discovered -> "tailnet discovery"
                 isTailscaleServerUrl(base) -> "tailnet"
                 base.startsWith("http://127.0.0.1:") -> "loopback"
@@ -1344,7 +1362,7 @@ class JarvisBridge @Inject constructor(
             val hello = kotlinx.coroutines.CompletableDeferred<Handshake>()
             val closed = kotlinx.coroutines.CompletableDeferred<Unit>()
             // A VPN can still look connected to Android while the relay has stopped delivering packets.
-            val health = BridgeHealth(monitorIdle = route.discovered)
+            val health = BridgeHealth(monitorIdle = route.discovered || route.ipv6)
             val req = route.request(normalizeBridgeWsUrl(base)).build()
             val ws = route.connectionClient().newWebSocket(req, object : WebSocketListener() {
                 // Only a welcome from jarvisd authorizes flushing pending voice turns.
@@ -1487,6 +1505,8 @@ class JarvisBridge @Inject constructor(
             } else if (interrupted) {
                 backoffMs = 1_000L
                 candidates = emptyList()
+            } else if (route.ipv6) {
+                tryTailnet = true
             } else if (candidates.isEmpty()) {
                 val pause = if (recovering) minOf(backoffMs, 2_000L) else backoffMs
                 if (linkSignals.await(pause)) backoffMs = 1_000L
@@ -1983,6 +2003,7 @@ class JarvisBridge @Inject constructor(
             ?: remote.optJSONObject("masterThread")?.optString("reasoningEffort")?.takeIf { it.isNotBlank() }
         val endpoints = remote.optJSONObject("endpoints")
         val lanUrl = endpoints?.optString("lanUrl").orEmpty()
+        val ipv6Url = endpoints?.optString("ipv6Url")?.takeIf(::ipv6Endpoint).orEmpty()
         val tsUrl = endpoints?.optString("tailscaleUrl").takeIf { !it.isNullOrBlank() && it != "null" }.orEmpty()
         if (connectedRoute?.discovered == false && (lanUrl.isNotBlank() || tsUrl.isNotBlank())) {
             prefs.edit().apply {
@@ -2029,6 +2050,7 @@ class JarvisBridge @Inject constructor(
                 masterThreadName = masterName.ifBlank { cur.masterThreadName },
                 reasoningEffort = remoteEffort?.let(::normalizeReasoningEffort) ?: cur.reasoningEffort,
                 macLanUrl = lanUrl.ifBlank { cur.macLanUrl },
+                macIpv6Url = ipv6Url.ifBlank { cur.macIpv6Url },
                 macTailscaleUrl = tsUrl.ifBlank { cur.macTailscaleUrl },
                 hudActive = hudObj?.optBoolean("active", cur.hudActive) ?: cur.hudActive,
                 hudShowingDeck = hudObj?.optBoolean("showingDeck", cur.hudShowingDeck) ?: cur.hudShowingDeck,
