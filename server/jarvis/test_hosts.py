@@ -133,8 +133,9 @@ class FirstStartTests(unittest.TestCase):
         hosts.report_start(hosts.Session(secrets.token_hex(32)), coordinated=True)
         manage.loaded.return_value = True
         with patch.object(manage, "ready", return_value={"endpoints": {"macLanIp": "192.0.2.3"}}), \
-                patch("handoff.reassert", AsyncMock(return_value=True)) as reassert:
+                patch("handoff.reassert", AsyncMock(return_value=True)) as reassert, patch.object(manage, "check_tools") as probe:
             manage.main()
+        probe.assert_called_once()
         reassert.assert_awaited_once()
         self.assertIn("本机已接管 Jarvis", self.output.getvalue())
         self.assertIn(f"http://192.0.2.3:{manage.PORT}", self.output.getvalue())

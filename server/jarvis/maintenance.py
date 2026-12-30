@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -106,6 +107,23 @@ def update() -> str:
         raise MaintenanceError("更新未完成，请检查 Git 工作区、网络和 GitHub 仓库权限。") from None
     ui.done(f"代码已更新  {new[:7]}")
     return new
+
+
+def restore_update(previous: str, failed: str) -> Path:
+    """Undo only our fast-forward, on a still-clean installation. Keep all untracked work."""
+    try:
+        branch = _checkout()
+        if (not re.fullmatch(r"[0-9a-f]{40}", previous) or previous == failed or revision() != failed
+                or _git("rev-parse", "--verify", "ORIG_HEAD") != previous):
+            raise MaintenanceError("安装状态已变化，未回退代码。")
+        _git("merge-base", "--is-ancestor", previous, failed)
+        if _checkout() != branch or revision() != failed:
+            raise MaintenanceError("安装状态已变化，未回退代码。")
+        _git("reset", "--keep", previous)
+        digest = hashlib.sha256(SCRIPT.with_name("requirements.txt").read_bytes()).hexdigest()
+        return RUNTIME / "venvs" / digest / "bin/python"
+    except (OSError, subprocess.SubprocessError):
+        raise MaintenanceError("无法安全回退，已保留现有文件。") from None
 
 
 def choose_uninstall(*, keep: bool, purge: bool, yes: bool) -> bool:
@@ -249,7 +267,7 @@ def _environments() -> list[Path]:
     _check_path(folder)
     candidates = [RUNTIME / "bootstrap"]
     if folder.is_dir():
-        candidates.extend(p for p in folder.iterdir() if re.fullmatch(r"[0-9a-f]{64}", p.name))
+        candidates.extend(p for p in folder.iterdir() if re.fullmatch(r"[0-9a-f]{64}|\.build-[a-z0-9_]+\.old", p.name))
     for p in candidates:
         _check_path(p)
     return [p for p in candidates if (p / "pyvenv.cfg").is_file()]
@@ -297,6 +315,9 @@ def uninstall(purge: bool, stop_service) -> None:
         register_cli.unregister(HOME, SCRIPT)
         for env in envs:
             shutil.rmtree(env)
+        for folder in (RUNTIME / "bootstrap", RUNTIME / "bin"):
+            if folder.is_dir() and not folder.is_symlink() and (folder / ".jarvis-runtime").is_file():
+                shutil.rmtree(folder)
         if source and _owned_source():
             shutil.rmtree(REPO_ROOT)
         elif REPO_ROOT == MANAGED_SOURCE:

@@ -113,7 +113,7 @@ def discover_daemon_socket() -> Path:
         return Path(env_sock)
     if DEFAULT_DAEMON_SOCK.exists():
         return DEFAULT_DAEMON_SOCK
-    codex_bin = str(MANAGED_CODEX_BIN if MANAGED_CODEX_BIN.is_file() else "codex")
+    codex_bin = os.getenv("JARVIS_CODEX_BIN") or str(MANAGED_CODEX_BIN if MANAGED_CODEX_BIN.is_file() else "codex")
     with contextlib.suppress(Exception):
         out = subprocess.check_output([codex_bin, "app-server", "daemon", "version"], text=True, timeout=4)
         info = json.loads(out.strip().splitlines()[0])
