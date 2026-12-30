@@ -100,10 +100,10 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
    ```
 
 3. 上例适用于已上线的 Mac。未上线时用 `jarvis start` 代替 `restart`。核对 `jarvis ipv6 status` 中的实际监听状态，启动成功仍需从手机验证可达性。证书更新后在空闲时重启服务。
-4. 进入手机「我的 → Mac 连接 → 高级网络设置」。填写 `https://mac.example.org:18770`，或填写带方括号的地址，如 `https://[2001:db8::1]:18770`。已通过其他路径连接该 Mac 时，可点「IPv6」填入地址。核对地址后，单独填写本机的 `jarvis.token`，开启「优先 IPv6 直连」。令牌保存在[本机凭据目录](runtime_paths.py)，新装托管版通常是 `~/Library/Application Support/JarvisServer/secrets/`，源码安装默认在仓库的 `secrets/`。请用可信渠道传递，勿粘贴到网址、聊天或日志。
-5. 确认「当前 Mac」显示目标主机名和「IPv6 加密直连」，点「测试连接」，再试语音和媒体。直连失败时手机尝试 Tailscale 自动发现。若显示「Tailscale 自动连接」，说明当前走的是回退路径。核对[排查表](../../docs/sdk/08-pitfalls-and-troubleshooting.md)。
+4. 进入手机「我的 → Mac 连接 → 高级网络设置」。填写 `https://mac.example.org:18770`，或填写带方括号的地址，如 `https://[2001:db8::1]:18770`。已通过其他路径连接该 Mac 时，可点「IPv6」填入地址。核对地址后，单独填写本机的 `jarvis.token`，选择「自动」或「仅 IPv6」。令牌保存在[本机凭据目录](runtime_paths.py)，新装托管版通常是 `~/Library/Application Support/JarvisServer/secrets/`，源码安装默认在仓库的 `secrets/`。请用可信渠道传递，勿粘贴到网址、聊天或日志。
+5. 确认「当前 Mac」显示目标主机名和「IPv6 加密直连」，点「测试连接」，再试语音和媒体。「自动」模式直连失败会显示已回退到 Tailscale。「仅 IPv6」失败时提示并重试，不切换线路。核对[排查表](../../docs/sdk/08-pitfalls-and-troubleshooting.md)。
 
-关闭优先开关恢复原有发现顺序。要彻底停止使用直连，清空直连地址，在 Mac 上执行 `jarvis ipv6 disable` 并在空闲时重启服务，撤销相应的防火墙放行。证书和私钥由使用者管理，关闭监听不会删除它们。
+手动配置的主机可选择「发现优先」恢复原有发现顺序。要彻底停止使用直连，清空直连地址，在 Mac 上执行 `jarvis ipv6 disable` 并在空闲时重启服务，撤销相应的防火墙放行。证书和私钥由使用者管理，关闭监听不会删除它们。
 
 ## 操作及影响
 

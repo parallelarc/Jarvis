@@ -157,12 +157,16 @@ data class JarvisChatTurn(
     val startedAtMs: Long? = null,
 )
 
+enum class BridgeRouting { DISCOVERY, AUTOMATIC, IPV6_ONLY }
+
 data class JarvisConfig(
     val enabled: Boolean = true,
     val serverUrl: String = "",
     val autoDiscover: Boolean = true,
-    val preferIpv6: Boolean = false,
+    val routing: BridgeRouting = BridgeRouting.DISCOVERY,
     val token: String = "",
+    val pairedTailnet: String = "",
+    val ipv6Certificate: String = "",
     val reasoningEffort: String = CodexReasoningEffort.DEFAULT.wire,
     val hudEnabled: Boolean = true,
     val handsFreeWake: Boolean = true,
@@ -174,7 +178,8 @@ data class JarvisConfig(
     internal fun enforced(): JarvisConfig = copy(
         enabled = true,
         autoDiscover = true,
-        preferIpv6 = preferIpv6 && ipv6Ready,
+        // A missing credential must never be permission to leave an IPv6-only session.
+        routing = if (routing == BridgeRouting.AUTOMATIC && !ipv6Ready) BridgeRouting.DISCOVERY else routing,
         reasoningEffort = normalizeReasoningEffort(reasoningEffort),
         hudEnabled = true,
         handsFreeWake = true,
@@ -184,9 +189,11 @@ data class JarvisConfig(
     )
 
     internal fun requiresReconnect(next: JarvisConfig, autoConnected: Boolean): Boolean =
-        enabled != next.enabled || autoDiscover != next.autoDiscover || preferIpv6 != next.preferIpv6 ||
+        enabled != next.enabled || autoDiscover != next.autoDiscover || routing != next.routing ||
             ((!autoConnected || preferIpv6) && (serverUrl.trim() != next.serverUrl.trim() || token.trim() != next.token.trim()))
 
+    val preferIpv6: Boolean get() = routing != BridgeRouting.DISCOVERY
+    val ipv6Only: Boolean get() = routing == BridgeRouting.IPV6_ONLY
     val ipv6Ready: Boolean get() = token.isNotEmpty() && token.all { it in '!'..'~' } && ipv6Endpoint(serverUrl)
 
     val isTailscaleTarget: Boolean get() = isTailscaleServerUrl(serverUrl)
@@ -554,6 +561,7 @@ class JarvisBridge @Inject constructor(
 
     private fun httpRoutes(cfg: JarvisConfig): List<BridgeRoute> {
         val live = connectedRoute
+        if (cfg.ipv6Only || _config.value.ipv6Only) return listOfNotNull(live?.takeIf { it.ipv6 })
         // An automatic session never falls through to another Mac or borrows its token.
         if (live?.discovered == true || live?.ipv6 == true) return listOf(live)
         if (cfg.autoDiscover && live == null) return emptyList()
@@ -1184,8 +1192,10 @@ class JarvisBridge @Inject constructor(
             restartConnection()
             return
         }
-        if (_config.value.autoDiscover) {
-            _state.update { it.copy(discoveryHint = "正在重新查找 Mac…", lastError = "") }
+        val cfg = _config.value
+        if (cfg.autoDiscover) {
+            val hint = if (cfg.ipv6Only) "正在重试 IPv6 直连…" else "正在重新查找 Mac…"
+            _state.update { it.copy(discoveryHint = hint, lastError = "") }
         }
         networkHints?.notifyChange()
     }
@@ -1309,7 +1319,7 @@ class JarvisBridge @Inject constructor(
         }
     }
 
-    private enum class Handshake { READY, FAILED, DENIED, TIMEOUT }
+    private enum class Handshake { READY, FAILED, DENIED, TIMEOUT, TLS_ERROR, NO_IPV6 }
 
     private suspend fun reconnectLoop(linkSignals: BridgeSignals) {
         var backoffMs = 1_000L
@@ -1332,7 +1342,7 @@ class JarvisBridge @Inject constructor(
                 }
                 recovering = discovery.lastHostUnreachable
                 _state.update { it.copy(discoveryHint = discovery.hint) }
-                candidates = discovery.candidates { if (cfg.preferIpv6) emptyList() else manualRoutes(cfg) }
+                candidates = cfg.connectionCandidates(discovery) { manualRoutes(cfg) }
                 if (candidates.isEmpty()) {
                     val pause = discoveryPauseMs(
                         backoffMs, SystemClock.uptimeMillis() - started, discovery.lastHostUnreachable,
@@ -1344,6 +1354,10 @@ class JarvisBridge @Inject constructor(
             }
             val route = candidates.first()
             candidates = candidates.drop(1)
+            if (_config.value.ipv6Only && !route.ipv6) {
+                candidates = emptyList()
+                continue
+            }
             val base = route.base
             val path = when {
                 route.ipv6 -> "IPv6"
@@ -1356,7 +1370,9 @@ class JarvisBridge @Inject constructor(
             val closed = kotlinx.coroutines.CompletableDeferred<Unit>()
             // A VPN can still look connected to Android while the relay has stopped delivering packets.
             val health = BridgeHealth(monitorIdle = route.discovered || route.ipv6)
-            val req = route.request(normalizeBridgeWsUrl(base)).build()
+            val req = route.request(normalizeBridgeWsUrl(base)).apply {
+                if (route.discovered) header("X-Jarvis-Pair-IPv6", "1")
+            }.build()
             val ws = route.connectionClient().newWebSocket(req, object : WebSocketListener() {
                 // Only a welcome from jarvisd authorizes flushing pending voice turns.
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -1369,8 +1385,15 @@ class JarvisBridge @Inject constructor(
                         }
                         synchronized(this@JarvisBridge) {
                             if (!owner.isActive || closed.isCompleted || hello.isCompleted) return
+                            if (_config.value.ipv6Only && !route.ipv6) return
                             val advertised = msg.optJSONObject("state")?.optJSONObject("endpoints")?.optString("tailscaleUrl")
-                            val host = voiceHost(advertised, if (route.discovered) base else cfg.serverUrl)
+                            val host = voiceHost(advertised, if (route.discovered) base else cfg.pairedTailnet.ifBlank { cfg.serverUrl })
+                            val current = _config.value
+                            val paired = current.pairIpv6(route, msg)
+                            if (paired != current && _config.compareAndSet(current, paired)) {
+                                prefs.edit().forgetRoutes().saveNetwork(paired).apply()
+                                eventLog.add("Bridge: paired encrypted IPv6 route")
+                            }
                             if (voiceDestination.isNotBlank() && voiceDestination != host) {
                                 pendingVoiceUpload = null
                                 stopLocalMic()
@@ -1422,8 +1445,13 @@ class JarvisBridge @Inject constructor(
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     if (socket === webSocket) eventLog.add("Bridge: ${t.javaClass.simpleName}")
-                    val denied = response?.code == 401 || response?.code == 403
-                    finish(if (denied) Handshake.DENIED else Handshake.FAILED)
+                    finish(when {
+                        response?.code == 401 || response?.code == 403 -> Handshake.DENIED
+                        t is javax.net.ssl.SSLException -> Handshake.TLS_ERROR
+                        t is java.net.NoRouteToHostException || t is java.net.UnknownHostException -> Handshake.NO_IPV6
+                        t is java.net.SocketTimeoutException -> Handshake.TIMEOUT
+                        else -> Handshake.FAILED
+                    })
                 }
             })
             var opened = false
@@ -1442,6 +1470,13 @@ class JarvisBridge @Inject constructor(
                     if (route.discovered) recovering = route.base == voiceDestination && result != Handshake.DENIED
                     _state.update {
                         when {
+                            cfg.ipv6Only -> it.copy(discoveryHint = when (result) {
+                                Handshake.DENIED -> "IPv6 认证失败，请检查访问令牌"
+                                Handshake.TLS_ERROR -> "IPv6 安全连接失败，请检查证书"
+                                Handshake.NO_IPV6 -> "当前网络无法访问 IPv6，正在重试"
+                                Handshake.TIMEOUT -> "IPv6 连接超时，正在重试"
+                                else -> "IPv6 直连不可用，正在重试"
+                            })
                             !route.discovered && result == Handshake.DENIED -> it.copy(lastError = "Token 校验失败")
                             !route.discovered -> it
                             result == Handshake.DENIED -> it.copy(discoveryHint = "Mac 未能核实手机的 Tailscale 身份")
@@ -1450,10 +1485,25 @@ class JarvisBridge @Inject constructor(
                         }
                     }
                 }
+                var probeAfter = if (cfg.preferIpv6) SystemClock.elapsedRealtime() + 45_000L else 0L
                 while (opened && !closed.isCompleted && owner.isActive) {
                     val changed = linkSignals.await(health.delayMs())
                     if (closed.isCompleted) break
                     val active = _state.value.active || interactionPower.lease.active()
+                    val current = _config.value
+                    if (route.discovered && current.routing == BridgeRouting.AUTOMATIC && current.pairedTailnet == base &&
+                        (changed || SystemClock.elapsedRealtime() >= probeAfter) &&
+                        !active && readyToChangeRoute(ws)
+                    ) {
+                        probeAfter = SystemClock.elapsedRealtime() + 45_000L
+                        val direct = current.directRoute(http)
+                        if (direct != null && direct.readyForHandoff(base) && readyToChangeRoute(ws) &&
+                            _config.value == current && owner.isActive
+                        ) {
+                            eventLog.add("Bridge: IPv6 available, switching while idle")
+                            break
+                        }
+                    }
                     when (health.check(changed, active, ws.queueSize() > 0L)) {
                         BridgeHealth.Action.WAIT -> Unit
                         BridgeHealth.Action.PING -> if (!ws.send("""{"type":"ping"}""")) break
@@ -1498,7 +1548,7 @@ class JarvisBridge @Inject constructor(
             } else if (interrupted) {
                 backoffMs = 1_000L
                 candidates = emptyList()
-            } else if (route.ipv6) {
+            } else if (route.ipv6 && !cfg.ipv6Only) {
                 tryTailnet = true
             } else if (candidates.isEmpty()) {
                 val pause = if (recovering) minOf(backoffMs, 2_000L) else backoffMs
@@ -1507,6 +1557,11 @@ class JarvisBridge @Inject constructor(
             }
         }
     }
+
+    private suspend fun readyToChangeRoute(ws: WebSocket) =
+        socket === ws && ws.queueSize() == 0L && !_state.value.active && !interactionPower.lease.active() &&
+            pendingVoiceUpload == null && micJob?.isActive != true && !media.importing.value &&
+            !shutter.recording.first() && !live.usingWifi
 
     private fun pushDeviceState(targetWs: WebSocket? = socket, initial: Boolean = false) {
         val ws = targetWs ?: return
