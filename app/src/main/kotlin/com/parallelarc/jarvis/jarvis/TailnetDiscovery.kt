@@ -48,6 +48,7 @@ internal class BridgeRoute(
     }
 }
 
+internal const val DISCOVERY_PORT = 18768
 private const val MAX_PEERS = 32
 private const val LAST_HOST_TIMEOUT_MS = 5_000L
 private const val RELAY_CONNECT_MS = 15_000L
@@ -111,7 +112,7 @@ internal suspend fun discoverBridge(
     var unreachable = 0
     var lastHostUnreachable = false
     // Check all the fast candidates before waiting on an extended recovery probe.
-    val routes = peers.map { BridgeRoute("http://$it:18768", client, discovered = true) }
+    val routes = peers.map { BridgeRoute("http://$it:$DISCOVERY_PORT", client, discovered = true) }
     val ordered = if (recovering) routes.sortedBy { it.base == lastConnectedBase } else routes
     for (batch in ordered.chunked(6)) {
         val found = coroutineScope {

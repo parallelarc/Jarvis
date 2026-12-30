@@ -392,10 +392,10 @@ def show_phone_address(state: dict) -> None:
         if not ip.is_loopback and not ip.is_unspecified:
             print("\n  " + ui.paint("手机连接", "1") + f"  ·  {label}")
             print("  " + ui.paint(f"http://{ip}:{PORT}", "1;36"))
-            if key == "macTailscaleIp":
-                ui.note("手机连接同一账号的 Tailscale 后，Jarvis 会自动跟随。上方地址可供手动连接。")
+            if key == "macTailscaleIp" and PORT == 18768:
+                ui.note("手机登录同一 Tailscale 账号即可自动连接。")
             else:
-                ui.note("在手机「Jarvis 语音助手」中填写备用服务地址与令牌。")
+                ui.note("在手机「Mac 连接 → 高级网络设置」中填写直连地址和访问令牌。")
             return
     if not endpoints.get("ipv6Url"):
         ui.note("连接 Tailscale 或局域网后，用 jarvis addresses 查看地址。")

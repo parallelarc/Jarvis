@@ -27,10 +27,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.settings.ActionPill
 import com.parallelarc.jarvis.settings.JarvisSheet
@@ -42,7 +44,6 @@ import com.parallelarc.jarvis.settings.SheetField
 import com.parallelarc.jarvis.settings.SheetTitle
 import com.parallelarc.jarvis.settings.ToggleRow
 import com.parallelarc.jarvis.settings.ValueRow
-import com.parallelarc.jarvis.settings.row
 import com.parallelarc.jarvis.ui.JarvisIcons
 import com.parallelarc.jarvis.ui.paste
 import kotlinx.coroutines.launch
@@ -107,15 +108,14 @@ fun JarvisHomeCard(
 }
 
 private fun JarvisState.connectionHint(cfg: JarvisConfig): String = when {
-    lastError == "Token 校验失败" -> "请检查备用地址令牌"
+    lastError == "Token 校验失败" -> "请在高级网络设置中检查访问令牌"
     else -> discoveryHint.ifBlank { if (cfg.preferIpv6) "正在通过 IPv6 连接 Mac" else "正在通过 Tailscale 查找 Mac" }
 }
 
-internal fun JarvisState.connectionMode(cfg: JarvisConfig): String = when {
+internal fun JarvisState.connectionMode(): String = when {
     !connected -> "未连接"
     ipv6Connected -> "IPv6 加密直连"
     autoConnected -> "Tailscale 自动连接"
-    cfg.autoDiscover -> "使用备用连接"
     else -> "手动连接"
 }
 
@@ -130,7 +130,7 @@ private fun CurrentMac(bridge: JarvisBridge, cfg: JarvisConfig, st: JarvisState)
     val canRetry = cfg.autoDiscover || cfg.configured
     RowFrame(
         title = "当前 Mac",
-        sub = if (st.connected) st.connectionMode(cfg) else "未连接 · ${st.connectionHint(cfg)}",
+        sub = if (st.connected) st.connectionMode() else "未连接 · ${st.connectionHint(cfg)}",
         below = if (st.connected) ({
             Text(macName.ifBlank { url }, style = Jarvis.type.heading, color = Jarvis.colors.accent)
             if (macName.isNotBlank()) {
@@ -168,91 +168,71 @@ private fun CurrentMac(bridge: JarvisBridge, cfg: JarvisConfig, st: JarvisState)
 }
 
 @Composable
-fun JarvisSettingsSection(bridge: JarvisBridge) {
+fun JarvisSettingsSection(bridge: JarvisBridge, onNetwork: () -> Unit) {
     val cfg by bridge.config.collectAsStateWithLifecycle()
     val st by bridge.state.collectAsStateWithLifecycle()
-    var showBackup by rememberSaveable { mutableStateOf(false) }
-    var editingUrl by remember { mutableStateOf(false) }
-    var editingToken by remember { mutableStateOf(false) }
-    val addressTitle = "备用服务地址"
-    val tokenTitle = "备用地址令牌"
+    Rows(
+        { CurrentMac(bridge, cfg, st) },
+        { ValueRow(stringResource(R.string.advanced_network_title), value = null, onClick = onNetwork) },
+    )
+}
 
-    Column {
-        Rows(
-            { CurrentMac(bridge, cfg, st) },
-            {
-                RowFrame(
-                    title = "备用连接",
-                    value = when {
-                        showBackup -> "收起"
-                        cfg.serverUrl.isBlank() -> "选填"
-                        !cfg.configured -> "待完善"
-                        else -> "已设置"
-                    },
-                    sub = if (cfg.preferIpv6) "优先使用 IPv6，直连失败时自动查找 Tailscale 上的 Mac"
-                        else "默认通过 Tailscale 自动跟随在线 Mac，可在此配置 IPv6 直连",
-                    onClick = { showBackup = !showBackup },
-                ) {
-                    Icon(
-                        if (showBackup) JarvisIcons.ChevronDown else JarvisIcons.Chevron, null,
-                        Modifier.padding(start = 8.dp).size(16.dp), tint = Jarvis.colors.textSecondary,
-                    )
-                }
-            },
-            if (showBackup) row {
-                ValueRow(
-                    title = addressTitle,
-                    value = cfg.serverUrl.ifBlank { "未设置" },
-                    onClick = { editingUrl = true },
-                )
-            } else null,
-            if (showBackup && cfg.serverUrl.isNotBlank()) row {
-                ValueRow(
-                    title = tokenTitle,
-                    value = when {
-                        cfg.token.isNotBlank() -> "已设置"
-                        cfg.isTailscaleTarget -> "可留空"
-                        else -> "未设置"
-                    },
-                    sub = "自动发现的 Mac 不会收到此令牌",
-                    onClick = { editingToken = true },
-                )
-            } else null,
-            if (showBackup) row {
-                ToggleRow(
-                    title = "优先 IPv6 直连",
-                    on = cfg.preferIpv6,
-                    locked = !cfg.ipv6Ready || st.active,
-                    sub = when {
-                        !cfg.ipv6Ready -> "先填写 HTTPS 域名或带方括号的 IPv6 地址，再设置令牌"
-                        st.active -> "请在对话空闲时切换"
-                        else -> "切换后立即重连，直连失败时尝试 Tailscale"
-                    },
-                    onChange = { enabled -> bridge.updateConfig { it.copy(preferIpv6 = enabled) } },
-                )
-            } else null,
-        )
-    }
+private enum class NetworkField(val title: String) {
+    ADDRESS("直连地址"), TOKEN("访问令牌"),
+}
 
-    if (editingUrl || editingToken) {
+@Composable
+internal fun AdvancedNetworkSection(bridge: JarvisBridge) {
+    val cfg by bridge.config.collectAsStateWithLifecycle()
+    val st by bridge.state.collectAsStateWithLifecycle()
+    var editing by rememberSaveable { mutableStateOf<NetworkField?>(null) }
+    Rows(
+        {
+            ValueRow(
+                title = NetworkField.ADDRESS.title,
+                value = cfg.serverUrl.ifBlank { "未设置" },
+                onClick = { editing = NetworkField.ADDRESS },
+            )
+        },
+        {
+            ValueRow(
+                title = NetworkField.TOKEN.title,
+                value = when {
+                    cfg.token.isNotBlank() -> "已设置"
+                    cfg.isTailscaleTarget -> "可留空"
+                    else -> "未设置"
+                },
+                locked = cfg.serverUrl.isBlank(),
+                onClick = { editing = NetworkField.TOKEN },
+            )
+        },
+        {
+            ToggleRow(
+                title = "优先 IPv6 直连",
+                on = cfg.preferIpv6,
+                locked = !cfg.ipv6Ready || st.active,
+                sub = when {
+                    st.active -> "对话结束后可切换连接方式"
+                    !ipv6Endpoint(cfg.serverUrl) -> "填写 Mac 的 HTTPS 地址和访问令牌后可开启"
+                    !cfg.ipv6Ready -> "填写访问令牌后可开启"
+                    else -> "开启后优先通过 IPv6 连接，失败时自动尝试 Tailscale"
+                },
+                onChange = { enabled -> bridge.updateConfig { it.copy(preferIpv6 = enabled) } },
+            )
+        },
+    )
+    editing?.let { field ->
         ConnectionEditor(
-            title = if (editingUrl) addressTitle else tokenTitle,
+            title = field.title,
             cfg = cfg,
             st = st,
-            token = editingToken,
+            token = field == NetworkField.TOKEN,
             onSave = { value ->
                 bridge.updateConfig {
-                    when {
-                        editingToken -> it.copy(token = value)
-                        value == it.serverUrl -> it
-                        else -> it.copy(serverUrl = value, token = "", preferIpv6 = false)
-                    }
+                    if (field == NetworkField.TOKEN) it.copy(token = value) else it.withAddress(value)
                 }
             },
-            onDismiss = {
-                editingUrl = false
-                editingToken = false
-            },
+            onDismiss = { editing = null },
         )
     }
 }
@@ -269,31 +249,33 @@ private fun ConnectionEditor(
 ) {
     val context = LocalContext.current
     val initial = if (token) cfg.token else cfg.serverUrl
-    val canClear = if (token) cfg.isTailscaleTarget else cfg.autoDiscover
     var draft by remember { mutableStateOf(initial) }
     val value = draft.trim()
     val valid = when {
-        value.isEmpty() -> canClear
+        value.isEmpty() -> true
         token -> value.length >= 8 && value.all { it in '!'..'~' }
-        else -> isValidJarvisServerUrl(value)
+        else -> isManualMacAddress(value)
     }
     val waitForIdle = st.active && (cfg.preferIpv6 || !st.autoConnected)
     val hint = when {
         waitForIdle -> "修改当前连接会触发重连，请在对话空闲时保存。"
-        token -> "从 Mac 复制 jarvis.token。经 Mac 核验的 Tailscale 设备可留空。"
-        cfg.autoDiscover -> "IPv6 示例 https://mac.example.org:18770 或 https://[2001:db8::1]:18770。更改地址后请重新设置令牌。"
-        else -> "填写 Mac 的地址和端口，访问令牌请单独设置。"
+        token -> "从目标 Mac 复制 jarvis.token。清空令牌会关闭优先 IPv6 直连。"
+        else -> "填写 Mac 的 HTTPS 域名或带方括号的 IPv6 地址。更改或清空地址会同时清除访问令牌。"
     }
     JarvisSheet(onDismiss) {
         SheetBody {
-            SheetTitle(title, if (st.connected && !token) "当前连接  ${st.connectedUrl}\n$hint" else hint)
+            SheetTitle(title, hint)
             SheetField(
-                draft, { draft = it }, hint = if (token) "粘贴 jarvis.token" else "http://<主机地址>:18768",
+                draft, { draft = it }, hint = if (token) "粘贴 jarvis.token" else "https://mac.example.org:18770",
                 secret = token, keyboard = if (token) KeyboardType.Password else KeyboardType.Uri, focus = true,
             )
             if (!valid) {
                 Text(
-                    if (token) "请填写至少 8 个可见 ASCII 字符的令牌" else "请填写有效地址，公网 IPv6 需使用 HTTPS",
+                    when {
+                        token -> "请填写至少 8 个可见 ASCII 字符的令牌"
+                        isTailscaleServerUrl(value) -> "此地址由 Tailscale 自动发现，无需填写"
+                        else -> "请检查地址和端口，公网 IPv6 需使用 HTTPS"
+                    },
                     style = Jarvis.type.label, color = Jarvis.colors.signal, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
@@ -305,11 +287,10 @@ private fun ConnectionEditor(
                 ActionPill("粘贴", { paste(context)?.let { draft = it.trim() } }, quiet = true)
                 if (!token) {
                     if (st.macIpv6Url.isNotBlank()) ActionPill("IPv6", { draft = st.macIpv6Url }, quiet = true)
-                    if (st.macTailscaleUrl.isNotBlank()) ActionPill("Tailscale", { draft = st.macTailscaleUrl }, quiet = true)
                     if (st.macLanUrl.isNotBlank()) ActionPill("局域网", { draft = st.macLanUrl }, quiet = true)
                     ActionPill("USB", { draft = "http://127.0.0.1:18768" }, quiet = true)
                 }
-                if (canClear) ActionPill("清空", { draft = "" }, quiet = true, enabled = draft.isNotEmpty())
+                ActionPill("清空", { draft = "" }, quiet = true, enabled = draft.isNotEmpty())
             }
         }
         SheetAnswers("保存", {

@@ -61,10 +61,10 @@ class TailnetDiscoveryTest {
     @Test fun activeAddressFollowsAcceptedSocketAndNeverUsesSavedOrAdvertisedAddress() {
         val cfg = JarvisConfig(serverUrl = base(first))
         val state = JarvisState().withRoute(BridgeRoute(base(second), client, discovered = true))
-            .copy(macLanUrl = "http://192.0.2.1:18768", macTailscaleUrl = base(second))
+            .copy(macLanUrl = "http://192.0.2.1:18768")
         assertTrue(state.connected)
         assertEquals(base(second), state.connectedUrl)
-        assertEquals("Tailscale 自动连接", state.connectionMode(cfg))
+        assertEquals("Tailscale 自动连接", state.connectionMode())
         assertEquals(base(first), cfg.serverUrl)
 
         val disconnected = state.withRoute(null)
@@ -72,24 +72,21 @@ class TailnetDiscoveryTest {
         assertFalse(disconnected.autoConnected)
         assertEquals("", disconnected.connectedUrl)
         assertEquals("", disconnected.macLanUrl)
-        assertEquals("", disconnected.macTailscaleUrl)
-        assertEquals("未连接", disconnected.connectionMode(cfg))
+        assertEquals("未连接", disconnected.connectionMode())
 
         val returned = disconnected.withRoute(BridgeRoute(base(first), client, discovered = true))
         assertEquals(base(first), returned.connectedUrl)
-        assertEquals("Tailscale 自动连接", returned.connectionMode(cfg))
+        assertEquals("Tailscale 自动连接", returned.connectionMode())
     }
 
-    @Test fun fallbackAndManualConnectionsReportTheTransportActuallyUsed() {
-        val cfg = JarvisConfig(serverUrl = base(first))
+    @Test fun manuallyConfiguredConnectionReportsTheTransportActuallyUsed() {
         val usb = "http://127.0.0.1:18768"
-        val state = JarvisState().withRoute(BridgeRoute(usb, client)).copy(macTailscaleUrl = base(first))
+        val state = JarvisState().withRoute(BridgeRoute(usb, client))
         assertEquals(usb, state.connectedUrl)
-        assertEquals("使用备用连接", state.connectionMode(cfg))
-        assertEquals("手动连接", state.connectionMode(cfg.copy(autoDiscover = false)))
+        assertEquals("手动连接", state.connectionMode())
     }
 
-    @Test fun editingBackupDoesNotDisconnectAnAutomaticSession() {
+    @Test fun editingNetworkSettingsDoesNotDisconnectAnAutomaticSession() {
         val cfg = JarvisConfig(serverUrl = base(first))
         for (change in listOf(cfg.copy(serverUrl = ""), cfg.copy(serverUrl = base(second)), cfg.copy(token = "example"))) {
             assertFalse(cfg.requiresReconnect(change, autoConnected = true))

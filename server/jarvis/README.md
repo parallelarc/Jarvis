@@ -70,7 +70,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 首次上线创建本机令牌，按需注册[眼镜工具](../../docs/MCP.md)。每台 Mac 只使用本机的 `master_thread.json` 绑定主对话。没有绑定时新建对话，不按标题查找同名会话。如果本机绑定损坏、对话已归档或无法读取，Jarvis 会拒绝启动。请检查本机数据和 Codex 访问权限。
 
-交互终端优先显示 Tailscale 地址，其次显示局域网地址。重定向输出时省略地址。同一私人 Tailscale 账号下，Jarvis App 自动查找默认端口上的在线 Jarvis Connector。局域网、USB 或自定义端口可在「Mac 连接 → 备用连接」填写备用地址与令牌。可用地址与认证条件见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。
+交互终端优先显示 Tailscale 地址，其次显示局域网地址。重定向输出时省略地址。同一私人 Tailscale 账号下，Jarvis App 自动查找默认端口上的在线 Jarvis Connector。局域网、USB 或自定义端口可在「Mac 连接 → 高级网络设置」填写直连地址和访问令牌。可用地址与认证条件见[桥接手册](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。
 
 ## IPv6 加密直连
 
@@ -87,10 +87,10 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
    ```
 
 3. 上例适用于已上线的 Mac。未上线时用 `jarvis start` 代替 `restart`。核对 `jarvis ipv6 status` 中的实际监听状态，启动成功仍需从手机验证可达性。证书更新后在空闲时重启服务。
-4. 进入手机「我的 → Mac 连接 → 备用连接」。填写 `https://mac.example.org:18770`，或填写带方括号的地址，如 `https://[2001:db8::1]:18770`。已通过其他路径连接该 Mac 时，可点「IPv6」填入地址。核对地址后，单独填写本机的 `jarvis.token`，开启「优先 IPv6 直连」。令牌保存在[本机凭据目录](runtime_paths.py)，新装托管版通常是 `~/Library/Application Support/JarvisServer/secrets/`，源码安装默认在仓库的 `secrets/`。请用可信渠道传递，勿粘贴到网址、聊天或日志。
+4. 进入手机「我的 → Mac 连接 → 高级网络设置」。填写 `https://mac.example.org:18770`，或填写带方括号的地址，如 `https://[2001:db8::1]:18770`。已通过其他路径连接该 Mac 时，可点「IPv6」填入地址。核对地址后，单独填写本机的 `jarvis.token`，开启「优先 IPv6 直连」。令牌保存在[本机凭据目录](runtime_paths.py)，新装托管版通常是 `~/Library/Application Support/JarvisServer/secrets/`，源码安装默认在仓库的 `secrets/`。请用可信渠道传递，勿粘贴到网址、聊天或日志。
 5. 确认「当前 Mac」显示目标主机名和「IPv6 加密直连」，点「测试连接」，再试语音和媒体。直连失败时手机尝试 Tailscale 自动发现。若显示「Tailscale 自动连接」，说明当前走的是回退路径。核对[排查表](../../docs/sdk/08-pitfalls-and-troubleshooting.md)。
 
-关闭优先开关恢复原有发现顺序。要彻底停止使用直连，清空备用地址，在 Mac 上执行 `jarvis ipv6 disable` 并在空闲时重启服务，撤销相应的防火墙放行。证书和私钥由使用者管理，关闭监听不会删除它们。
+关闭优先开关恢复原有发现顺序。要彻底停止使用直连，清空直连地址，在 Mac 上执行 `jarvis ipv6 disable` 并在空闲时重启服务，撤销相应的防火墙放行。证书和私钥由使用者管理，关闭监听不会删除它们。
 
 ## 操作及影响
 
@@ -161,7 +161,7 @@ curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.githu
 
 在 Jarvis App 的「我的 → Mac 连接」中核对「当前 Mac」的主机名和地址，确认已通过 Tailscale 自动连接目标机。先做一次只读问答，再拔掉手机 USB、关闭 Wi-Fi，用移动网络和 Tailscale 复测。若登记中心在 Mac mini，可在 MacBook 断网后验证 Mac mini 能否独立使用。
 
-**切回旧机。** 使用 SSH 登记时，先确认旧机已加入同一登记中心。在旧机执行 `jarvis start`，Jarvis App 会自动重新连接旧机；非 Tailscale 环境则在备用连接切回旧机的地址和凭据。两台 Mac 的历史不会合并。
+**切回旧机。** 使用 SSH 登记时，先确认旧机已加入同一登记中心。在旧机执行 `jarvis start`，Jarvis App 会自动重新连接旧机。非 Tailscale 环境可在「高级网络设置」切回旧机的地址和凭据。两台 Mac 的历史不会合并。
 
 ### 可选资料迁移
 

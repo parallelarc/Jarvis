@@ -506,6 +506,7 @@
     <string name="settings_notifications_locked_sub">While you use the phone, its notifications stay on it.</string>
 
     <string name="topic_meta_ai">Mac connection</string>
+    <string name="advanced_network_title">Advanced network settings</string>
     <string name="mac_connection_title">Mac connection</string>
     <string name="reasoning_effort_title">Reasoning effort</string>
     <string name="reasoning_effort_sub">Controls Codex thinking depth for Jarvis replies; takes effect on the next question</string>

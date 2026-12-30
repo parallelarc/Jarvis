@@ -168,7 +168,7 @@ data class JarvisConfig(
     val fullDuplexBargeIn: Boolean = false,
     val continuousFollowUp: Boolean = true,
 ) {
-    /** Fixed optimal interaction defaults; fallback Mac address/token and Codex reasoning effort stay user-editable. */
+    /** Fixed optimal interaction defaults; advanced network settings and Codex reasoning effort stay user-editable. */
     internal fun enforced(): JarvisConfig = copy(
         enabled = true,
         autoDiscover = true,
@@ -209,7 +209,6 @@ data class JarvisState(
     val masterThreadName: String = "Jarvis · 眼镜主控",
     val reasoningEffort: String = CodexReasoningEffort.DEFAULT.wire,
     val macLanUrl: String = "",
-    val macTailscaleUrl: String = "",
     val macIpv6Url: String = "",
     val customWakePhrase: String = "",
     val customWakeEnabled: Boolean = false,
@@ -231,7 +230,6 @@ data class JarvisState(
         autoConnected = route?.discovered == true,
         ipv6Connected = route?.ipv6 == true,
         macLanUrl = "",
-        macTailscaleUrl = "",
         macIpv6Url = "",
     )
 
@@ -504,32 +502,9 @@ class JarvisBridge @Inject constructor(
     suspend fun openCameraViaVirtualBand() = virtualBand.openCameraViewfinder()
 
     private fun loadConfig(): JarvisConfig {
-        val seedUrl = BuildConfig.JARVIS_SEED_URL.trim()
-        val seedTok = BuildConfig.JARVIS_SEED_TOKEN.trim()
-        val seedUsable = seedUrl.isNotEmpty() && (seedTok.isNotEmpty() || isTailscaleServerUrl(seedUrl))
-        val currentSeedSig = if (seedUsable) "$seedUrl#${seedTok.hashCode()}" else ""
-        val lastAppliedSeedSig = prefs.getString("last_applied_seed_sig", null).orEmpty()
-        if (currentSeedSig.isNotEmpty() && currentSeedSig != lastAppliedSeedSig) {
-            val editor = prefs.edit()
-                .putString("server_url", seedUrl)
-                .putBoolean("prefer_ipv6", false)
-                .putString("last_applied_seed_sig", currentSeedSig)
-                .remove("last_lan_url")
-                .remove("last_tailscale_url")
-            if (seedTok.isNotEmpty()) {
-                editor.putString("token", seedTok)
-            }
-            editor.apply()
-        }
-        val savedUrl = prefs.getString("server_url", null)
-        val savedTok = prefs.getString("token", null)
+        val network = prefs.loadNetwork(BuildConfig.JARVIS_SEED_URL.trim(), BuildConfig.JARVIS_SEED_TOKEN.trim())
         val savedEffort = prefs.getString("reasoning_effort", null)
-        val cfg = JarvisConfig(
-            serverUrl = (savedUrl ?: seedUrl).trim(),
-            token = (savedTok ?: seedTok).trim(),
-            preferIpv6 = prefs.getBoolean("prefer_ipv6", false),
-            reasoningEffort = normalizeReasoningEffort(savedEffort),
-        ).enforced()
+        val cfg = network.copy(reasoningEffort = normalizeReasoningEffort(savedEffort))
         // Normalize any legacy preferences from earlier builds that allowed toggling these defaults.
         if (
             !prefs.getBoolean("enabled", true) ||
@@ -920,13 +895,16 @@ class JarvisBridge @Inject constructor(
     }
 
     fun updateConfig(transform: (JarvisConfig) -> JarvisConfig) {
-        val next = transform(_config.value).enforced()
-        prefs.edit()
+        val current = _config.value
+        val next = transform(current).enforced()
+        val reconnectNeeded = current.requiresReconnect(next, connectedRoute?.discovered == true)
+        val editor = prefs.edit()
+        if (reconnectNeeded || next.serverUrl != current.serverUrl || next.token != current.token) {
+            editor.forgetRoutes()
+        }
+        editor.saveNetwork(next)
             .putBoolean("enabled", next.enabled)
             .putBoolean("auto_discover", next.autoDiscover)
-            .putString("server_url", next.serverUrl.trim())
-            .putBoolean("prefer_ipv6", next.preferIpv6)
-            .putString("token", next.token.trim())
             .putString("reasoning_effort", next.reasoningEffort)
             .putBoolean("hud_enabled", next.hudEnabled)
             .putBoolean("hands_free_wake", next.handsFreeWake)
@@ -937,10 +915,6 @@ class JarvisBridge @Inject constructor(
         val prevDisableMeta = _config.value.disableNativeHeyMeta
         val prevFollowUp = _config.value.continuousFollowUp
         val prevEffort = _config.value.reasoningEffort
-        val reconnectNeeded = _config.value.requiresReconnect(next, connectedRoute?.discovered == true)
-        if (reconnectNeeded || next.serverUrl != _config.value.serverUrl || next.token != _config.value.token) {
-            prefs.edit().remove("last_lan_url").remove("last_tailscale_url").apply()
-        }
         _config.value = next
         if (next.reasoningEffort != prevEffort) {
             _state.update { it.copy(reasoningEffort = next.reasoningEffort) }
@@ -1203,7 +1177,7 @@ class JarvisBridge @Inject constructor(
         networkHints?.notifyChange()
     }
 
-    /** Never send a test for the current Mac to a saved fallback. */
+    /** Always probe the accepted socket’s route. */
     suspend fun probe(connectedUrl: String): Long = withContext(Dispatchers.IO) {
         val route = checkNotNull(connectedRoute?.takeIf { it.base == connectedUrl })
         val req = route.request("${route.base}/api/v1/status").build()
@@ -2057,7 +2031,6 @@ class JarvisBridge @Inject constructor(
                 reasoningEffort = remoteEffort?.let(::normalizeReasoningEffort) ?: cur.reasoningEffort,
                 macLanUrl = lanUrl.ifBlank { cur.macLanUrl },
                 macIpv6Url = ipv6Url.ifBlank { cur.macIpv6Url },
-                macTailscaleUrl = tsUrl.ifBlank { cur.macTailscaleUrl },
                 hudActive = hudObj?.optBoolean("active", cur.hudActive) ?: cur.hudActive,
                 hudShowingDeck = hudObj?.optBoolean("showingDeck", cur.hudShowingDeck) ?: cur.hudShowingDeck,
                 hudPageIndex = hudObj?.optInt("pageIndex", cur.hudPageIndex) ?: cur.hudPageIndex,
