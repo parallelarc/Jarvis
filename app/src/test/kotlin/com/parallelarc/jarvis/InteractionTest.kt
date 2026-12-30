@@ -456,6 +456,13 @@ class InteractionTest {
         frames()
         assertEquals("radio", history.search.value)
         assertSame(filtered, history.matches)
+        history.selected.value = "turn-one"
+        frames()
+        onBackPressedDispatcher.onBackPressed()
+        frames()
+        assertEquals(null, history.selected.value)
+        assertEquals("radio", history.search.value)
+        assertSame(filtered, history.matches)
         onBackPressedDispatcher.onBackPressed()
         frames()
         assertEquals("", history.search.value)

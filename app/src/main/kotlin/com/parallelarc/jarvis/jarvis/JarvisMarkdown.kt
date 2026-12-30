@@ -308,8 +308,8 @@ internal fun summarizeToolsLabel(tools: List<String>): String {
     val mapped = tools.map(::humanizeToolName).distinct()
     return when {
         mapped.isEmpty() -> ""
-        mapped.size == 1 -> "已调用 · ${mapped[0]}"
-        else -> "已调用 · ${mapped[0]} 等 ${mapped.size} 项操作"
+        mapped.size == 1 -> mapped[0]
+        else -> "${mapped[0]}  +${mapped.lastIndex}"
     }
 }
 
@@ -318,6 +318,7 @@ fun JarvisMarkdownText(
     markdown: String,
     streaming: Boolean,
     modifier: Modifier = Modifier,
+    highlights: List<String> = emptyList(),
 ) {
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val colors = Jarvis.colors
@@ -346,7 +347,7 @@ fun JarvisMarkdownText(
                                 codeColor = colors.accent,
                                 accentColor = colors.accent,
                                 appendCursor = streaming && isLast,
-                            ),
+                            ).markTerms(highlights, colors.accent),
                             style = hStyle,
                             modifier = Modifier.padding(top = if (idx > 0) 4.dp else 0.dp),
                         )
@@ -360,7 +361,7 @@ fun JarvisMarkdownText(
                                 codeColor = Color(0xFF9EE8FF),
                                 accentColor = colors.accent,
                                 appendCursor = streaming && isLast,
-                            ),
+                            ).markTerms(highlights, colors.accent),
                             style = proseStyle,
                         )
                     }
@@ -386,7 +387,7 @@ fun JarvisMarkdownText(
                                     codeColor = Color(0xFF9EE8FF),
                                     accentColor = colors.accent,
                                     appendCursor = streaming && isLast,
-                                ),
+                                ).markTerms(highlights, colors.accent),
                                 style = proseStyle.copy(color = colors.textSecondary),
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             )
@@ -420,7 +421,7 @@ fun JarvisMarkdownText(
                                             codeColor = Color(0xFF9EE8FF),
                                             accentColor = colors.accent,
                                             appendCursor = showCursor,
-                                        ),
+                                        ).markTerms(highlights, colors.accent),
                                         style = proseStyle,
                                         modifier = Modifier.weight(1f),
                                     )
@@ -432,13 +433,14 @@ fun JarvisMarkdownText(
                     is MarkdownBlock.CodeBlock -> {
                         MarkdownCodeCard(
                             language = block.language,
+                            highlights = highlights,
                             code = block.code,
                             streamingCursor = streaming && isLast && !block.closed,
                         )
                     }
 
                     is MarkdownBlock.Table -> {
-                        MarkdownTableCard(block)
+                        MarkdownTableCard(block, highlights)
                     }
 
                     MarkdownBlock.Divider -> {
@@ -459,6 +461,7 @@ fun JarvisMarkdownText(
 @Composable
 private fun MarkdownCodeCard(
     language: String,
+    highlights: List<String>,
     code: String,
     streamingCursor: Boolean,
 ) {
@@ -527,7 +530,7 @@ private fun MarkdownCodeCard(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
         ) {
             Text(
-                text = if (streamingCursor) "$code ▍" else code,
+                text = AnnotatedString(if (streamingCursor) "$code ▍" else code).markTerms(highlights, colors.accent),
                 style = Jarvis.type.body.copy(
                     fontFamily = FontFamily.Monospace,
                     fontSize = 13.5.sp,
@@ -540,7 +543,7 @@ private fun MarkdownCodeCard(
 }
 
 @Composable
-private fun MarkdownTableCard(table: MarkdownBlock.Table) {
+private fun MarkdownTableCard(table: MarkdownBlock.Table, highlights: List<String>) {
     val colors = Jarvis.colors
     val shape = RoundedCornerShape(12.dp)
     val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0)
@@ -568,7 +571,7 @@ private fun MarkdownTableCard(table: MarkdownBlock.Table) {
                         codeColor = Color(0xFF9EE8FF),
                         accentColor = colors.accent,
                         appendCursor = false,
-                    ),
+                    ).markTerms(highlights, colors.accent),
                     style = Jarvis.type.label.copy(fontWeight = FontWeight.SemiBold, color = colors.textPrimary),
                     modifier = Modifier.widthIn(min = 76.dp, max = 220.dp),
                 )
@@ -588,7 +591,7 @@ private fun MarkdownTableCard(table: MarkdownBlock.Table) {
                             codeColor = Color(0xFF9EE8FF),
                             accentColor = colors.accent,
                             appendCursor = false,
-                        ),
+                        ).markTerms(highlights, colors.accent),
                         style = Jarvis.type.label.copy(fontSize = 13.5.sp, lineHeight = 19.sp, color = colors.textPrimary),
                         modifier = Modifier.widthIn(min = 76.dp, max = 220.dp),
                     )

@@ -153,6 +153,7 @@ data class JarvisChatTurn(
     val hasVisualContext: Boolean = false,
     val streaming: Boolean = false,
     val activity: String = "",
+    val startedAtMs: Long? = null,
 )
 
 data class JarvisConfig(
@@ -372,6 +373,8 @@ class JarvisBridge @Inject constructor(
 
     private val _totalMasterTurns = MutableStateFlow(0)
     val totalMasterTurns: StateFlow<Int> = _totalMasterTurns.asStateFlow()
+    private val _historyLimit = MutableStateFlow(80)
+    val historyLimit: StateFlow<Int> = _historyLimit.asStateFlow()
 
     private val photoBitmapCache = LruCache<String, ImageBitmap>(36)
     @Volatile private var localHudPages: List<String> = emptyList()
@@ -551,7 +554,7 @@ class JarvisBridge @Inject constructor(
     }
 
     /** Keep the last successful conversation view readable when the Mac or Codex is unavailable. */
-    fun refreshHistory(limit: Int = 80) {
+    fun refreshHistory(includeEarlier: Boolean = false) {
         scope.launch(Dispatchers.IO) {
             historyMutex.withLock {
                 _historyLoading.value = true
@@ -564,6 +567,7 @@ class JarvisBridge @Inject constructor(
                     }
                     val cfg = _config.value
                     val host = voiceDestination
+                    val limit = if (includeEarlier) 200 else _historyLimit.value
                     var refreshed = false
                     for (route in httpRoutes(cfg)) {
                         val client = route.client.newBuilder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS).build()
@@ -574,6 +578,7 @@ class JarvisBridge @Inject constructor(
                             }
                         }.getOrNull() ?: continue
                         if (!root.optBoolean("ok") || _config.value != cfg || host != voiceDestination) continue
+                        _historyLimit.value = limit
                         applyHistory(root)
                         refreshed = true
                         root.remove("activeTurn")
@@ -610,6 +615,7 @@ class JarvisBridge @Inject constructor(
                     question = o.optString("question"),
                     answer = o.optString("answer"),
                     audioName = o.optString("audioName"),
+                    startedAtMs = o.optLong("startedAtMs").takeIf { it in 1_000_000_000_000L..9_999_999_999_999L },
                     images = parseChatImages(o.optJSONArray("images")),
                     videoLabels = videoHistoryLabels(o.optJSONArray("videos")),
                     tools = parseStringList(o.optJSONArray("tools")),
@@ -1368,6 +1374,7 @@ class JarvisBridge @Inject constructor(
                                 _history.value = emptyList()
                                 _historyRefreshFailed.value = false
                                 _totalMasterTurns.value = 0
+                                _historyLimit.value = 80
                                 photoBitmapCache.evictAll()
                                 _state.update { JarvisState() }
                             }
@@ -2528,6 +2535,7 @@ class JarvisBridge @Inject constructor(
         _history.update { list ->
             list + JarvisChatTurn(
                 turnId = optimisticId,
+                startedAtMs = metadata.optLong("speechStartMs").takeIf { it > 0 },
                 question = label,
                 answer = "",
                 streaming = true,

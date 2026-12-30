@@ -436,6 +436,16 @@ class VoiceQuestionTests(unittest.TestCase):
         saved = json.loads(Path(audio["path"]).with_suffix(".context.txt").read_text())
         self.assertEqual(saved["pageText"], snapshot["pageText"])
 
+    def test_history_time_is_optional_and_never_borrowed_from_another_recording(self):
+        from media_history import history_segments
+        voice = {"type": "userMessage", "content": [{"type": "localAudio", "path": "utt_test.wav"}]}
+        first, second = history_segments([{"startedAt": 1700000000, "items": [voice, voice]}])
+        self.assertEqual(first["startedAtMs"], 1700000000000)
+        self.assertIsNone(second["startedAtMs"])
+        for invalid in (None, -1, 2345, True, "1700000000123"):
+            segment, = history_segments([{"startedAtMs": invalid, "items": [voice]}])
+            self.assertIsNone(segment["startedAtMs"])
+
     def test_delayed_nested_photo_stays_with_its_request(self):
         def envelope(value):
             return {"content": [{"type": "text", "text": json.dumps(value)},
@@ -460,6 +470,8 @@ class VoiceQuestionTests(unittest.TestCase):
             tool["result"] = {**envelope(envelope(envelope(photo))), "structuredContent": photo}
             first, later = self.client.get("/api/v1/history", headers=AUTH).json()["turns"]
             self.assertEqual(first["bridgeTurnId"], "first")
+            self.assertEqual(first["startedAtMs"], 1700000000000)
+            self.assertEqual(later["startedAtMs"], 1700000002000)
             self.assertEqual(first["images"], [{"filename": "example.jpg", "exists": False}])
             self.assertEqual(first["tools"], ["glasses_get_photo"])
             self.assertEqual(later["images"], [])

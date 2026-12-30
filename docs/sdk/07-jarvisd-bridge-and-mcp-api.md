@@ -51,7 +51,7 @@
 | `POST /api/v1/chat/audio` | 补交一段眼镜语音，字段与 `mic.audio` 相同（不含 `type`）。重复文件返回 `duplicate: true`。无效标识、不支持的音频、超限或同标识内容冲突时返回错误。 |
 | `GET /api/v1/recordings/{name}` | 按历史记录中的 `audioName` 回听原始录音。不可用时返回 404。 |
 | `POST /api/v1/hud/page` | 镜片多页 HUD 翻页控制（`{"action": "next"\|"prev"\|"first"\|"last"\|"goto"\|"close", "page": 0}`）。手机负责分页时，Mac 发送游标，由手机显示本地页。见[手动阅读](05-display-hud-and-virtual-band.md#手动阅读) |
-| `GET /api/v1/history` | 读取主对话历史、关联图片和已交付的视频元数据。可回听的轮次带 `audioName`，能还原原标识时带 `bridgeTurnId`。成功转写后更新问题文字。 |
+| `GET /api/v1/history` | 默认读取最近 80 个主对话轮次，手机按需扩大到 200 个。同轮多次发言可拆成多条记录。可选 `startedAtMs` 为 Unix 毫秒时间，按分段读取，只有第一段可回退到主轮次开始时间。没有可靠时间时省略。保留关联图片和已交付的视频元数据。可回听的轮次带 `audioName`，能还原原标识时带 `bridgeTurnId`。成功转写后更新问题文字。 |
 | `GET \| POST /api/v1/media` | 仅供进行中的[媒体请求](#34-重传与留存)传送文件和提交校验信息。 |
 | `GET /api/v1/photos/{name}` | 读取按需传回的历史图片或已有的兼容缓存。 |
 | `GET \| POST /api/v1/reasoning` | 查询或设置主对话的 Codex 思考强度（`low\|medium\|high\|xhigh`，默认 `medium`），修改后立即生效并同步 `state.sync`。无效值返回 400。 |

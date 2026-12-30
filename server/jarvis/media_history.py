@@ -92,5 +92,12 @@ def history_segments(turns):
             groups[target].append(item)
         for index, items in enumerate(groups):
             choice = items[0].get("_choiceTurn") if items else None
-            yield {**turn, "items": items, "hasVoiceReply": index < len(groups) - 1,
+            # One master turn can span several questions. Never inherit another recording's time.
+            start = starts[index]
+            if start is None and index == 0:
+                start = turn.get("startedAtMs")
+                if start is None and type(turn.get("startedAt")) is int:
+                    start = turn["startedAt"] * 1000
+            stamp = start if type(start) is int and 10**12 <= start < 10**13 else None
+            yield {**turn, "items": items, "hasVoiceReply": index < len(groups) - 1, "startedAtMs": stamp,
                    **({"bridgeTurnId": choice} if choice else {})}

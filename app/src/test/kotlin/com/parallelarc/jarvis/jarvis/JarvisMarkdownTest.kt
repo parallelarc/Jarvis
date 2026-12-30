@@ -74,9 +74,9 @@ class JarvisMarkdownTest {
     fun humanizesMcpToolIdentifiersCleanly() {
         assertEquals("拍摄第一视角照片", humanizeToolName("glasses_take_photo"))
         assertEquals("查看电脑上的 Jarvis 会话", humanizeToolName("codex_list_sessions"))
-        assertEquals("已调用 · 拍摄第一视角照片", summarizeToolsLabel(listOf("glasses_take_photo")))
+        assertEquals("拍摄第一视角照片", summarizeToolsLabel(listOf("glasses_take_photo")))
         assertEquals(
-            "已调用 · 拍摄第一视角照片 等 2 项操作",
+            "拍摄第一视角照片  +1",
             summarizeToolsLabel(listOf("glasses_take_photo", "glasses_hud_show")),
         )
     }
