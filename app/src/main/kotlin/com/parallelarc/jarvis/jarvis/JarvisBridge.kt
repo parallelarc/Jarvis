@@ -1248,6 +1248,7 @@ class JarvisBridge @Inject constructor(
     private fun canOpenScheduledFollowUp(): Boolean =
         hasGlasses() && liveLens.active() && _config.value.enabled &&
             _config.value.continuousFollowUp &&
+            OwnerProfile.exists(context, connection.pair.value) &&
             hasDestination() &&
             _state.value.phase == JarvisPhase.IDLE &&
             phoneSpeech == null &&
@@ -2247,6 +2248,13 @@ class JarvisBridge @Inject constructor(
             socket?.send(JSONObject().put("type", "mic.error").put("turnId", turnId).put("error", "GLASSES_OFFLINE").toString())
             return
         }
+        if (!OwnerProfile.exists(context, connection.pair.value)) {
+            consumeVoiceConversationTurn(turnId)
+            if (_state.value.turnId == turnId) _state.update { it.copy(phase = JarvisPhase.IDLE) }
+            socket?.send(JSONObject().put("type", "mic.cancelled").put("turnId", turnId).put("reason", "no_speech").toString())
+            if (!isFollowUp) showTransientHud("请先在手机「我的 → 唤醒词」录入声纹")
+            return
+        }
         val opening = when {
             fromHardwareWake -> wakeContext ?: openingContext("wake")
             turnId.startsWith("qa_") -> openingContext("answer")
@@ -2460,6 +2468,7 @@ class JarvisBridge @Inject constructor(
         val turnId = s.turnId
         if (turnId != expectedTurnId) return
         if (s.phase != JarvisPhase.STARTING && s.phase != JarvisPhase.RECORDING) return
+        if (end == VoiceTurnEnd.SUBMIT && s.phase == JarvisPhase.RECORDING && activeVoiceCapture == null) return
         // Detach the capture and follow-up flag before stopping so the stop path does not discard them.
         val capture = activeVoiceCapture
         val endpointer = activeTurnEndpointer
@@ -2483,19 +2492,49 @@ class JarvisBridge @Inject constructor(
             VoiceTurnEnd.SUBMIT -> {
                 val heardSpeech = endpointer?.opened == true || endpointer?.hasAudibleSpeech == true
                 if (capture != null && heardSpeech && capture.durationMs >= PhoneVoiceCapture.MIN_SUBMIT_DURATION_MS) {
-                    val metadata = voiceMetadata(requireNotNull(endpointer))
-                    val voiceEnd = SystemClock.elapsedRealtime() - endpointer.trailingSilenceMs
-                    // Commit the transition before releasing the same lock used by the lens Back gesture.
-                    if (presentation.allows(turnId) && hasGlasses()) {
-                        _state.update { it.copy(phase = JarvisPhase.THINKING, lastError = "") }
-                        playEarcon(VoiceEarcon.SUBMIT, turnId)
-                        if (_config.value.hudEnabled && !lensImage.active) {
-                            thinkingHud.begin(turnId, if (wasFollowUp && localHudPages.isNotEmpty()) localHudTurnId else "")
-                            showFrame(LensFrame("think", turn = turnId))
-                        }
-                    }
+                    val recorder = requireNotNull(endpointer)
+                    val voiceEnd = SystemClock.elapsedRealtime() - recorder.trailingSilenceMs
                     val host = voiceDestination
-                    scope.launch { submitVoiceCapture(turnId, capture, handsFree, barge, wasFollowUp, metadata, voiceEnd, host) }
+                    val pair = connection.pair.value
+                    val revision = OwnerProfile.revision
+                    // Keep Back / app-hidden cancellation live until this exact capture is approved.
+                    scope.launch {
+                        val result = runCatching {
+                            val pcm = capture.sealForVerification()
+                            try {
+                                OwnerVoice.verify(context, pair, pcm)
+                            } finally {
+                                pcm.fill(0)
+                            }
+                        }
+                        val metadata = synchronized(liveLens) {
+                            val current = _state.value
+                            if (current.turnId != turnId || current.phase != JarvisPhase.RECORDING) {
+                                capture.discard()
+                                return@launch
+                            }
+                            if (!liveLens.active() || !hasGlasses() || !presentation.allows(turnId)) {
+                                cancelVoiceTurnWithoutSpeech(turnId, capture, wasFollowUp, notice = null)
+                                return@launch
+                            }
+                            val check = if (pair != connection.pair.value || revision != OwnerProfile.revision) {
+                                VoiceCheck.UNAVAILABLE
+                            } else result.getOrDefault(VoiceCheck.UNAVAILABLE)
+                            Log.i("JarvisVoice", "local check=${check.name}")
+                            if (check != VoiceCheck.ACCEPTED) {
+                                cancelVoiceTurnWithoutSpeech(turnId, capture, wasFollowUp, check.notice)
+                                return@launch
+                            }
+                            _state.update { it.copy(phase = JarvisPhase.THINKING, lastError = "") }
+                            playEarcon(VoiceEarcon.SUBMIT, turnId)
+                            if (_config.value.hudEnabled && !lensImage.active) {
+                                thinkingHud.begin(turnId, if (wasFollowUp && localHudPages.isNotEmpty()) localHudTurnId else "")
+                                showFrame(LensFrame("think", turn = turnId))
+                            }
+                            voiceMetadata(recorder)
+                        }
+                        submitVoiceCapture(turnId, capture, handsFree, barge, wasFollowUp, metadata, voiceEnd, host)
+                    }
                 } else {
                     cancelVoiceTurnWithoutSpeech(turnId, capture, wasFollowUp = wasFollowUp)
                 }
@@ -2518,7 +2557,7 @@ class JarvisBridge @Inject constructor(
         }
     }
 
-    private fun cancelVoiceTurnWithoutSpeech(turnId: String, capture: PhoneVoiceCapture?, wasFollowUp: Boolean = false) {
+    private fun cancelVoiceTurnWithoutSpeech(turnId: String, capture: PhoneVoiceCapture?, wasFollowUp: Boolean = false, notice: String? = "") {
         capture?.discard()
         consumeVoiceConversationTurn(turnId)
         _state.update { it.copy(phase = JarvisPhase.IDLE) }
@@ -2526,24 +2565,30 @@ class JarvisBridge @Inject constructor(
             JSONObject().put("type", "mic.cancelled").put("turnId", turnId).put("reason", "no_speech").toString(),
         )
         val pages = localHudPages
-        if (wasFollowUp && pages.isNotEmpty()) {
-            // 8-second follow-up window ended quietly: restore the clean idle answer page instead of wiping the lens.
-            restoreIdlePage(pages)
-        } else {
-            showTransientHud("○ 未检测到语音")
+        val restore = wasFollowUp && pages.isNotEmpty()
+        when {
+            notice == null -> closeHud()
+            restore && notice.isEmpty() -> restoreIdlePage(pages)
+            else -> showTransientHud(notice.ifEmpty { "○ 未检测到语音" }, restoreAnswer = restore)
         }
         scope.launch { runCatching { assistant.wakeWord.closeLingeringSessions() } }
     }
 
     /** Draw a short notice on the lens, then blank the display once no new turn has taken it over. */
-    private fun showTransientHud(text: String) {
+    private fun showTransientHud(text: String, restoreAnswer: Boolean = false) {
         val turn = _state.value.turnId
-        if (_config.value.hudEnabled) showFrame(LensFrame("notice", text))
-        _state.update { it.copy(hudActive = false, hudShowingDeck = false, hudPageIndex = 0) }
+        if (!_config.value.hudEnabled) return
+        showFrame(LensFrame("notice", text))
+        val notice = liveLens.frames.value
+        if (notice.mode != "notice") return
+        _state.update { it.copy(hudActive = false, hudShowingDeck = false, hudPageIndex = if (restoreAnswer) it.hudPageIndex else 0) }
         scope.launch {
-            delay(1_200L)
-            if (_state.value.turnId == turn && _state.value.phase == JarvisPhase.IDLE && !_state.value.hudActive) {
-                runCatching { closeHud() }
+            delay(if (text.length > 8) 3_000L else 1_200L)
+            synchronized(liveLens) {
+                if (_state.value.turnId != turn || _state.value.phase != JarvisPhase.IDLE ||
+                    liveLens.frames.value.revision != notice.revision) return@launch
+                val pages = localHudPages
+                if (restoreAnswer && pages.isNotEmpty()) restoreIdlePage(pages) else closeHud()
             }
         }
     }

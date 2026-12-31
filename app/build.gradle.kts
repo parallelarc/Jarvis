@@ -1,3 +1,5 @@
+import java.net.URI
+import java.security.MessageDigest
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 
@@ -60,7 +62,47 @@ val resolvedIsTagged = envVersionName != null || gitExactTagRaw.isNotEmpty()
 val neuBundle = rootProject.file(".gradle/neutts")
 val hasNeuTts = neuBundle.isDirectory
 
+// Pinned sherpa-onnx JNI, Silero VAD and 3D-Speaker CAM++. No network access at runtime.
+val ownerBundle = rootProject.layout.projectDirectory.dir(".gradle/jarvis-owner-v1")
+val prepareOwnerVoice = tasks.register("prepareOwnerVoice") {
+    val root = ownerBundle.asFile
+    val artifacts = mapOf(
+        "sherpa.aar" to ("v1.12.14/sherpa-onnx-static-link-onnxruntime-1.12.14.aar" to
+            "05532ae681f14f13e22642db950b96ba20326db0d3da4fabf0b058ad6cd41f66"),
+        "assets/voice/owner.onnx" to ("speaker-recongition-models/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx" to
+            "e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25"),
+        "assets/voice/vad.onnx" to ("asr-models/silero_vad.onnx" to
+            "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6"),
+    )
+    inputs.property("artifacts", artifacts.toString())
+    outputs.files(artifacts.keys.map { root.resolve(it) })
+    doLast {
+        fun checksum(file: File) = MessageDigest.getInstance("SHA-256").digest(file.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        artifacts.forEach { (name, artifact) ->
+            val target = root.resolve(name)
+            val (path, sha) = artifact
+            if (target.isFile && checksum(target) == sha) return@forEach
+            root.mkdirs()
+            val tmp = File.createTempFile("download", ".part", root)
+            try {
+                val source = URI("https://github.com/k2-fsa/sherpa-onnx/releases/download/$path").toURL()
+                source.openConnection().apply { connectTimeout = 15000; readTimeout = 60000 }
+                    .getInputStream().use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                check(checksum(tmp) == sha) { "Voice artifact checksum mismatch: $name" }
+                target.parentFile.mkdirs()
+                check(tmp.renameTo(target)) { "Could not install $name" }
+            } finally {
+                tmp.delete()
+            }
+        }
+    }
+}
+tasks.named("preBuild").configure { dependsOn(prepareOwnerVoice) }
+
 android {
+    sourceSets.named("main") { assets.srcDir(files(ownerBundle.dir("assets")).builtBy(prepareOwnerVoice)) }
+    androidResources.noCompress += "onnx"
     testOptions.unitTests.isIncludeAndroidResources = true
     namespace = "com.parallelarc.jarvis"
 
@@ -149,6 +191,7 @@ android {
 }
 
 dependencies {
+    implementation(files(ownerBundle.file("sherpa.aar")).builtBy(prepareOwnerVoice))
     implementation(project(":core:design"))
     implementation(project(":core:protocol"))
     implementation(project(":core:transport"))

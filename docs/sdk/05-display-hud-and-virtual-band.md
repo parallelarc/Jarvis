@@ -69,6 +69,10 @@
 
 ### 手动打开全屏应用
 
+**应用外唤醒实测。** 当前 Jarvis 是通过 [WebApps](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WebApps.kt) 登记的全屏网页，没有独立的眼镜 Android 包名。基线 Display 在已佩戴、未登录 Meta、开发者模式开启、登记项和手机配对服务有效时，能在应用外把唤醒事件送到手机。直接发送 `svc55074` 管理请求（类型 15、动作 5）曾返回 `0xC001`。先申请 `svc56` 的网页服务（功能 19）收到绑定状态 1 后重试，仍未收到类型 16 应答或页面连接。空闲和实际唤醒期间调用 `openUrl` 都超时，后者也未收到工具确认。佩戴者确认说出唤醒词后未打开 Jarvis，手动打开后页面正常上报绘制。正式包保留手动打开，不从应用外开始问答。
+
+[Meta 的 Toolkit 语音启动](https://developers.meta.com/blog/meta-connect-recap-ai-glasses/)与[通过网址登记的网页应用](https://www.meta.com/help/ai-glasses/1472020155098207/)分开验收。固件更新后，先在应用外说自定义唤醒词，核对本机入口请求、前台 WSS 就绪、绘制回执和佩戴者所见，再测收音。服务绑定或工具返回成功都不足以判定页面已打开。禁止用固定手势盲选系统菜单。
+
 [真实对话试用](../../app/src/webProbe/README.md#真实对话试用)在眼镜应用列表登记「Jarvis」。[镜片状态](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/LiveLens.kt)复用 [JarvisBridge](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 的首帧门控、思考、回答分页和播报游标。打开或重连只发送当前视图。等待追问时保留整页回答，检测到说话后才切换收音页。[带选项的问题](07-jarvisd-bridge-and-mcp-api.md#codex-询问与执行)读完且收音就绪后显示选择列表。网页只回答当前问题，不处理权限审批。
 
 - [全屏页面](../../app/src/main/assets/live/index.html)按 600 × 600 坐标等比缩放。用[佩戴校准页](../../app/src/webProbe/README.md#测量佩戴时的可见范围)实测，佩戴者自然佩戴时能看到四边中点和四角的零号方框、完整外框及上下文字。此结果只代表该次佩戴。图片等比放入完整画布，文字留出 36 像素的阅读边距。待机和收音页的光环按标题和提示以外的剩余高度缩放。思考约三秒后显示等待时长，只有收到实际活动或重试事件才显示对应状态。

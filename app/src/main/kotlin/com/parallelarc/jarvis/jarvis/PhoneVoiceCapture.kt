@@ -347,15 +347,27 @@ internal class PhoneVoiceCapture(private val context: Context?) {
         AacM4aEncoder.open(File(dir, "utt_${System.currentTimeMillis()}_${(1000..9999).random()}.m4a"))
     }.getOrNull()
 
+    @Synchronized
     fun feed(pcm16Le: ByteArray) {
-        if (closed || pcm16Le.isEmpty() || durationMs >= PhoneAudioTurnRecorder.MAX_DURATION_MS) return
+        if (sealed || closed || pcm16Le.isEmpty() || durationMs >= PhoneAudioTurnRecorder.MAX_DURATION_MS) return
         rawPcm.write(pcm16Le, 0, pcm16Le.size)
         durationMs += pcm16Le.size / PCM16K_BYTES_PER_MS
         val enc = encoder ?: return
         if (!enc.feed(pcm16Le)) encoder = null
     }
 
+    private var sealed = false
+
+    /** Freeze the same utterance that will be encoded. Late microphone callbacks cannot append to it. */
+    @Synchronized
+    fun sealForVerification(): ByteArray {
+        check(!closed && !sealed)
+        sealed = true
+        return rawPcm.toByteArray()
+    }
+
     /** Close the capture and return the encoded utterance, or null when no audio was fed. */
+    @Synchronized
     fun finish(): EncodedVoiceAudio? {
         if (closed) return null
         closed = true
@@ -370,6 +382,7 @@ internal class PhoneVoiceCapture(private val context: Context?) {
         return EncodedVoiceAudio(encodePcm16LeToWavBytes(pcm), "wav", durationMs)
     }
 
+    @Synchronized
     fun discard() {
         closed = true
         rawPcm.reset()

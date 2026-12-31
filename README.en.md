@@ -112,6 +112,8 @@ For offline Mei voice synthesis, prepare the NeuTTS bundle first per [docs/sdk/0
 
 ### 3. Connect & Talk
 
+Before the first voice command, open **My → Wake word → Enroll my voice** on the phone and read the three prompts. The build bundles the models. New glasses recordings are submitted only after local speech detection and speaker verification succeed.
+
 Sign both your Android phone and host into the **same personal Tailscale account**—Jarvis App discovers and follows the active host automatically (or configure direct IPv6 TLS under *Settings → Mac Connection → Advanced Network Settings*). Put on your glasses, say your wake phrase, and ask a read-only question about your workspace.
 
 ## Current Status & Honest Boundaries
