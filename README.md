@@ -13,7 +13,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-29D8FF?style=flat-square&labelColor=0D121A" alt="License: GNU AGPL-3.0" /></a>
   <img src="https://img.shields.io/badge/Android-Kotlin%20%7C%20SDK%2037-29D8FF?style=flat-square&labelColor=0D121A" alt="Android Kotlin SDK 37" />
   <img src="https://img.shields.io/badge/Bridge-macOS%20%7C%20Ubuntu%2024.04-29D8FF?style=flat-square&labelColor=0D121A" alt="Bridge macOS and Ubuntu 24.04" />
-  <a href="docs/MCP.md"><img src="https://img.shields.io/badge/MCP-12%20Glasses%20Tools-29D8FF?style=flat-square&labelColor=0D121A" alt="12 Glasses MCP Tools" /></a>
+  <a href="docs/MCP.md"><img src="https://img.shields.io/badge/MCP-14%20Glasses%20Tools-29D8FF?style=flat-square&labelColor=0D121A" alt="14 Glasses MCP Tools" /></a>
   <img src="https://img.shields.io/badge/Hardware-Meta%20Ray--Ban%20Display-29D8FF?style=flat-square&labelColor=0D121A" alt="Meta Ray-Ban Display" />
 </p>
 
@@ -58,7 +58,7 @@ flowchart LR
     P["Jarvis App · Android<br/>AirShield/DataX 协议 · 离线 TTS · 媒体与历史"]
     H["Jarvis Connector · Mac / Linux<br/>单端口桥接 · 轮次留档 · 网络路由"]
     C["Codex 主对话<br/>语义理解 · 授权 · 电脑任务与 Agent 调度"]
-    M["jarvis_glasses MCP<br/>12 项设备能力工具"]
+    M["jarvis_glasses MCP<br/>14 项设备能力工具"]
 
     G <-->|蓝牙 & 按需 Wi-Fi| P
     P <-->|Tailscale / IPv6 TLS<br/>WebSocket + 独立媒体 HTTP| H
@@ -77,13 +77,14 @@ flowchart LR
 
 ## MCP 设备工具
 
-Jarvis 向 Codex 导出统一的 **`jarvis_glasses`** MCP 服务，提供 **12 项**职责清晰的设备工具，让 Codex 自己决定何时续听、提问、拍照、录像或向镜片推图（完整契约与限制见 [MCP 工具契约](docs/MCP.md)）：
+Jarvis 向 Codex 导出统一的 **`jarvis_glasses`** MCP 服务，提供 **14 项**职责清晰的设备工具，让 Codex 自己决定何时续听、提问、拍照、录像或向镜片推图（完整契约与限制见 [MCP 工具契约](docs/MCP.md)）：
 
 | 类别 | 工具名 | 用途 |
 | --- | --- | --- |
 | **状态与对话** | `glasses_status` · `glasses_listen_again` · `glasses_ask` · `glasses_end_conversation` | 读取设备与交互状态、延长续听、语音/镜片选项提问、优雅结束本次眼镜交谈 |
 | **镜片呈现** | `glasses_hud_show` · `glasses_hud_page` · `glasses_show_image` | 推送结构化文稿、控制翻页或关闭、免登录 Meta 将主机截图或分析图推送到镜片 |
 | **视觉与媒体** | `glasses_take_photo` · `glasses_get_photo` · `glasses_list_captures` · `glasses_record_video` · `glasses_get_video` | 按需拍照或录像、按时间/类型检索资产列表、按需取回高清原图或带音轨完整视频 |
+| **手机相册** | `phone_list_photos` · `phone_get_photo` | 授权后按时间查找本地图片和截图，按编号读取指定图片的识图副本 |
 
 ## 快速上手
 
@@ -166,7 +167,7 @@ Jarvis 默认按**单人自托管**模型设计：
 | --- | --- |
 | [产品体验规格 (`docs/SPEC.md`)](docs/SPEC.md) | 术语定义、15 个核心验收场景与产品边界 |
 | [系统架构 (`docs/ARCHITECTURE.md`)](docs/ARCHITECTURE.md) | 三端职责、交互状态机与逐场景实现差距 |
-| [MCP 工具契约 (`docs/MCP.md`)](docs/MCP.md) | 12 项 `jarvis_glasses` 工具定义与核对方式 |
+| [MCP 工具契约 (`docs/MCP.md`)](docs/MCP.md) | 14 项 `jarvis_glasses` 工具定义与核对方式 |
 | [设备与桥接 SDK 手册 (`docs/sdk/README.md`)](docs/sdk/README.md) | AirShield/DataX 传输、语音、相机、镜片 HUD、桥接 API 与排障分册 |
 | [Connector 运行手册 (`server/jarvis/README.md`)](server/jarvis/README.md) | Mac / Ubuntu 24.04 安装、多机接管、IPv6 TLS 直连、更新与迁移 |
 | [手机设计系统 (`core/design/README.md`)](core/design/README.md) | 极夜黑与电光青视觉主题、排版与字体许可 |

@@ -14,7 +14,7 @@ MAX_IMAGES = 16 * 1024 * 1024
 
 
 def carries_media(kind: str, fields: dict) -> bool:
-    return (kind in ("camera.snap", "camera.fetch_hd", "camera.latest_phone", "camera.video_clip")
+    return (kind in ("camera.snap", "camera.fetch_hd", "camera.phone_photo", "camera.latest_phone", "camera.video_clip")
             or (kind == "camera.asset" and fields.get("action") != "start")
             or (kind == "band.control" and fields.get("action") in ("take_photo", "video_clip")))
 

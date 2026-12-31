@@ -3159,6 +3159,30 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
         # The wearer can speak again while camera import is still in flight.
         owner = state.turn_id if state.turn_source == "voice" and state.phase in ("thinking", "speaking") else ""
         try:
+            if action in ("phone_list", "phone_photo"):
+                if not state.device.get("phonePhotos") or not state.device.get("mediaHttp"):
+                    return JSONResponse({"ok": False, "error": "PHONE_PHOTOS_UNAVAILABLE"})
+                if action == "phone_list":
+                    times = {k: body[k] for k in ("fromMs", "untilMs") if body.get(k) is not None}
+                    if (any(type(t) is not int or not 0 <= t < 10**13 for t in times.values())
+                            or times.get("fromMs", 0) >= times.get("untilMs", 10**13)):
+                        return JSONResponse({"ok": False, "error": "INVALID_PHOTO_FILTER"})
+                    listing = await state.call_bridge_rpc(
+                        "camera.phone_list", timeout=20, limit=max(1, min(20, int(body.get("limit", 5)))),
+                        offset=max(0, min(2**31 - 1, int(body.get("offset", 0)))),
+                        screenshotsOnly=body.get("screenshotsOnly") is True, **times)
+                    return JSONResponse({k: listing[k] for k in ("ok", "error", "photos", "nextOffset") if k in listing})
+                key = str(body.get("photoId", ""))
+                if key != "latest" and not re.fullmatch(r"phone:[a-zA-Z0-9_-]+:[0-9]+:[0-9]+", key):
+                    return JSONResponse({"ok": False, "error": "INVALID_PHONE_PHOTO_ID"})
+                # Phone images may be small screenshots. Keep them separate from the HD camera cache.
+                photo = await state.call_bridge_rpc("camera.phone_photo", timeout=IMAGE_TRANSFER_SECONDS, captureId=key)
+                if photo.get("ok") and (not photo.get("jpegBase64") or photo.get("photoId") != photo.get("captureId")
+                                        or (key != "latest" and photo.get("photoId") != key)):
+                    return JSONResponse({"ok": False, "error": "PHONE_PHOTO_MISMATCH"})
+                return await asyncio.to_thread(JSONResponse, {k: photo[k] for k in (
+                    "ok", "error", "photoId", "takenAt", "screenshot", "width", "height", "bytes", "sha256", "jpegBase64",
+                ) if k in photo})
             if action == "list":
                 filters = {key: body[key] for key in ("mediaType", "fromMs", "untilMs")
                            if body.get(key) is not None and body[key] != "all"}
@@ -3315,7 +3339,7 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
         old_ws = state.bridge_ws
         state.last_playback = None
         state.cancel_question()
-        state.device.update(contentVersion=None, lensContentVersion=0, voiceQuestions=False, assetTransfer=False, mediaHttp=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
+        state.device.update(contentVersion=None, lensContentVersion=0, voiceQuestions=False, assetTransfer=False, mediaHttp=False, phonePhotos=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
         if old_ws is not None:
             for req_id, pending in state.pending_rpc.items():
                 if req_id not in state.media_uploads and not pending.done():
@@ -3390,6 +3414,7 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
                         "conversationEnd",
                         "assetTransfer",
                         "mediaHttp",
+                        "phonePhotos",
                         "fullDuplexBargeIn",
                         "audioInput",
                     ):
@@ -3683,7 +3708,7 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
             if state.bridge_ws is ws:
                 state.cancel_question()
                 state.bridge_ws = None
-                state.device.update(contentVersion=None, lensContentVersion=0, voiceQuestions=False, assetTransfer=False, mediaHttp=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
+                state.device.update(contentVersion=None, lensContentVersion=0, voiceQuestions=False, assetTransfer=False, mediaHttp=False, phonePhotos=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
                 state.device["phoneConnected"] = False
                 state.device["glassesConnected"] = False
                 # The next bridge may be an older build that still streams PCM and plays server-synthesized audio.

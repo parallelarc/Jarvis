@@ -34,6 +34,7 @@ import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.core.media.wifiDirectAllowed
 import com.parallelarc.jarvis.core.media.wifiDirectPermissions
 import com.parallelarc.jarvis.core.design.Jarvis
+import com.parallelarc.jarvis.jarvis.photoPermission
 import com.parallelarc.jarvis.notify.MirrorListener
 import com.parallelarc.jarvis.notify.NotifyChoice
 import com.parallelarc.jarvis.phone.companionAssociated
@@ -57,6 +58,7 @@ enum class Need(val title: Int, val why: Int) {
 
     /** Location while Jarvis is in the background: Android asks it on its own, once [LOCATION] is given. */
     LOCATION_ALWAYS(R.string.access_location_always, R.string.access_location_always_why),
+    PHOTOS(R.string.access_photos, R.string.access_photos_why),
     WIFI(R.string.access_wifi, R.string.access_wifi_why),
 
     /** The glasses as Jarvis's companion device, granted in Android's own dialog. */
@@ -76,6 +78,7 @@ enum class Need(val title: Int, val why: Int) {
         LOCATION -> context.allows(Manifest.permission.ACCESS_FINE_LOCATION)
         CALENDAR -> context.allows(Manifest.permission.READ_CALENDAR)
         LOCATION_ALWAYS -> context.allows(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        PHOTOS -> context.allows(photoPermission)
         WIFI -> wifiDirectAllowed(context)
         COMPANION -> !context.packageManager.hasSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP) || companionAssociated(context)
     }
@@ -104,6 +107,7 @@ enum class Need(val title: Int, val why: Int) {
         else LOCATION.ask(context)
         // On Android 17 Wi-Fi Direct also wants the local network.
         WIFI -> wifiDirectPermissions
+        PHOTOS -> arrayOf(photoPermission)
         COMPANION -> emptyArray()
     }
 }
@@ -146,7 +150,7 @@ fun PhoneAccessScreen(model: PhoneAccessModel = hiltViewModel()) {
     SettingsPage(stringResource(R.string.topic_phone), light = 0.35f) {
         item(key = "needs") {
             Rows(
-                *phoneNeeds(mirrorNotifications).map { need ->
+                *(phoneNeeds(mirrorNotifications) + Need.PHOTOS).map { need ->
                     @Composable {
                         val granted = remember(tick) { need.granted(context) }
                         val restricted = remember(tick) { !granted && need.restricted(context) }

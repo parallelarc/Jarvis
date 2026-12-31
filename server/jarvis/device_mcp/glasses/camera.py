@@ -52,6 +52,36 @@ def media_result(data: dict) -> list[TextContent | ImageContent | ResourceLink]:
     return blocks
 
 
+def _phone_result(data: dict) -> dict:
+    if data.get("error") == "PHONE_PHOTOS_PERMISSION_REQUIRED":
+        data["message"] = "请在手机系统设置中允许 Jarvis 读取全部照片。"
+    elif data.get("error") == "PHONE_PHOTOS_UNAVAILABLE":
+        data["message"] = "请检查手机连接、Jarvis 版本和手机相册是否可用。"
+    elif data.get("error") == "PHONE_PHOTO_NOT_FOUND":
+        data["message"] = "照片已更改、被移除或不可用，请重新查询手机相册，不要自动换图。"
+    return data
+
+
+@service.tool("read")
+async def phone_list_photos(
+    limit: int = 5, offset: int = 0, from_ms: int | None = None, until_ms: int | None = None,
+    screenshots_only: bool = False,
+) -> str:
+    """查手机系统相册的本地图片，按拍摄时间倒序，无拍摄时间用加入时间。不读图、不拍照。时间是 Unix 毫秒，含起点不含终点。screenshots_only 按常见截图名称或相册筛选。每页最多 20 张，用 nextOffset 翻页。只在用户需要手机图片时使用。"""
+    result = await post_json("/internal/glasses/camera", {
+        "action": "phone_list", "limit": limit, "offset": offset, "fromMs": from_ms, "untilMs": until_ms,
+        "screenshotsOnly": screenshots_only,
+    }, timeout=25.0)
+    return json.dumps(_phone_result(result), ensure_ascii=False)
+
+
+@service.tool("read")
+async def phone_get_photo(photo_id: str) -> list[TextContent | ImageContent | ResourceLink]:
+    """按 phone_list_photos 的 photoId 读取一张手机本地图片的识图副本。仅在明确要求最新手机照片时传 latest。不会拍照，不会读取眼镜相册或修改原件。"""
+    result = await post_json("/internal/glasses/camera", {"action": "phone_photo", "photoId": photo_id}, timeout=175.0)
+    return media_result(_phone_result(result))
+
+
 @service.tool("direct")
 async def glasses_take_photo(high_res: bool = True, original: bool = False) -> list[TextContent | ImageContent | ResourceLink]:
     """按需拍摄当前视角。默认高清拍摄，返回识图 JPEG。需要原件时传 original=true，一并取回可用的 HEIC。originalError 表示未取到原件。失败但有 captureId 时保留编号，后续使用 glasses_get_photo，不要重拍。"""

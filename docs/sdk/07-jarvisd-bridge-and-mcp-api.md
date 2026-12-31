@@ -233,7 +233,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ## 4. 现有 MCP 注册清单
 
-[注册脚本](../../server/jarvis/register_mcp.py)从[眼镜工具包](../../server/jarvis/device_mcp/glasses/__init__.py)生成唯一的 [`jarvis_glasses` 入口](../../server/jarvis/mcp_glasses.py)及加载标识。逐项定义见 [MCP 工具契约](../MCP.md)。设备内部的手机、手环和设置接口不单独导出。
+[注册脚本](../../server/jarvis/register_mcp.py)从[眼镜工具包](../../server/jarvis/device_mcp/glasses/__init__.py)生成唯一的 [`jarvis_glasses` 入口](../../server/jarvis/mcp_glasses.py)及加载标识。逐项定义见 [MCP 工具契约](../MCP.md)。手机相册工具同属该服务，通用手机控制、手环和设置接口不单独导出。手机上报 `phonePhotos` 与 `mediaHttp` 才能使用 `camera.phone_list` 和 `camera.phone_photo`，旧端不回退到眼镜相册。
 
 1. 通过 `config/read` 检查已有配置。注册使用服务当前虚拟环境的解释器。自定义端口和令牌文件位置随配置传入，不写入令牌值。配置一致时跳过重复写入和重载。只有 `jarvis_phone` 的 `args` 恰好指向本仓库旧手机脚本且仍启用时，才在 `config/batchWrite` 中把其 `enabled` 改为 `false`。同名但参数不同的配置保留。仅为 `jarvis_glasses` 配置 `tool_timeout_sec = 480`，覆盖定时录像与原件传送的等待时间。[卸载](../../server/jarvis/maintenance.py)按脚本路径与注册标记识别本机工具，核对无关配置不变后移除对应注册。核对新装、升级、实际加载范围及其他服务不受影响。
 2. [注册器](../../server/jarvis/device_mcp/registry.py)把显式的 `read` 和 `direct` 映射为 `approve`，其他工具默认为 `prompt`。检查 Codex 实际请求、应答和执行结果。设备调用配置不能代替用户授权。

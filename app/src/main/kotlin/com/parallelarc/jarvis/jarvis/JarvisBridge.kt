@@ -1627,6 +1627,7 @@ class JarvisBridge @Inject constructor(
             .put("lensContentVersion", liveLens.contentVersion.value)
             .put("assetTransfer", true)
             .put("mediaHttp", true)
+            .put("phonePhotos", true)
             .put("conversationEnd", true)
             .put("fullDuplexBargeIn", _config.value.fullDuplexBargeIn)
             .put("audioInput", "codex_direct")
@@ -2049,6 +2050,18 @@ class JarvisBridge @Inject constructor(
                 val highRes = msg.optBoolean("highRes", false)
                 val forAiContext = msg.optBoolean("forAiContext", true)
                 launchMedia(ws, msg) { handleCameraSnap(ws, reqId, highRes, forAiContext, it) }
+            }
+            "camera.phone_list" -> {
+                val id = msg.getString("requestId")
+                scope.launch {
+                    val result = PhonePhotos(context).read(msg, fetch = false)
+                    if (socket === ws && hasGlasses()) sendRpcResult(ws, id, result)
+                    else sendCameraError(ws, id, "GLASSES_OFFLINE")
+                }
+            }
+            "camera.phone_photo" -> {
+                val id = msg.getString("requestId")
+                launchMedia(ws, msg) { sendImages(ws, id, PhonePhotos(context).read(msg, fetch = true), it) }
             }
             "camera.latest_phone" -> {
                 val reqId = msg.optString("requestId")

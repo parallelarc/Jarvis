@@ -84,6 +84,47 @@ class MediaTests(unittest.TestCase):
         self.assertFalse(self.state.media_uploads)
         return result
 
+    def test_phone_photos_never_fall_back_to_the_camera(self):
+        def query(**params):
+            return self.client.post("/internal/glasses/camera", headers=AUTH, json=params).json()
+        self.assertEqual(query(action="phone_photo", photoId="latest")["error"], "PHONE_PHOTOS_UNAVAILABLE")
+        self.state.device["phonePhotos"] = True
+        for key in ("", "content://bad", "glasses-001", "phone:x:1:2/../"):
+            self.assertEqual(query(action="phone_photo", photoId=key)["error"], "INVALID_PHONE_PHOTO_ID")
+        self.assertEqual(query(action="phone_list", fromMs=1, untilMs=1)["error"], "INVALID_PHOTO_FILTER")
+        with patch.object(self.state, "call_bridge_rpc", new=AsyncMock(return_value={
+                "ok": True, "photos": [], "jpegBase64": "never", "nextOffset": 20})) as call:
+            self.assertEqual(query(action="phone_list", limit=90, fromMs=1, screenshotsOnly=True),
+                             {"ok": True, "photos": [], "nextOffset": 20})
+            call.assert_awaited_once_with("camera.phone_list", timeout=20, limit=20, offset=0,
+                                          screenshotsOnly=True, fromMs=1)
+
+    def test_phone_photo_exact_id_and_small_image_without_camera_cache(self):
+        self.state.device["phonePhotos"] = True
+        key = "phone:external_primary:112:92"
+        cmd = self.start("phone_photo", "camera.phone_photo", photoId=key)
+        self.assertEqual(cmd["captureId"], key)
+        raw = _fake_sof0_jpeg(300, 320)
+        self.assertEqual(self.send(raw), 200)
+        self.assertEqual(self.send(json.dumps(receipt(raw, captureId="other")).encode(), part="done"), 409)
+        res = self.finish(**receipt(raw, captureId=key, photoId=key))
+        self.assertEqual(base64.b64decode(res["jpegBase64"]), raw)
+        self.assertNotIn("savedPath", res)
+        self.assertEqual(list((self.root / "photos").rglob("*")), [])
+
+    def test_phone_photo_tools_report_permission_denied(self):
+        async def exercise():
+            with patch.object(camera, "post_json", new=AsyncMock(return_value={
+                    "ok": False, "error": "PHONE_PHOTOS_PERMISSION_REQUIRED"})) as call:
+                listed = json.loads(await camera.phone_list_photos(screenshots_only=True))
+                self.assertIn("允许", listed["message"])
+                self.assertTrue(call.await_args.args[1]["screenshotsOnly"])
+                blocks = await camera.phone_get_photo("latest")
+                self.assertEqual(len(blocks), 1)
+                self.assertIn("允许", blocks[0].text)
+                self.assertEqual(call.await_args.args[1], {"action": "phone_photo", "photoId": "latest"})
+        asyncio.run(exercise())
+
     def test_slow_video_disk_does_not_block_audio_ack_heartbeat_or_reply(self):
         self.state.turn_id = "original-turn"
         command = self.start("video", "camera.asset", captureId="clip")
