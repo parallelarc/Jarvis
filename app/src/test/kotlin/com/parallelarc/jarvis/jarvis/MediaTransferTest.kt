@@ -151,6 +151,15 @@ class MediaTransferTest {
         }
     }
 
+    @Test fun permanentFailuresReportOnlySafeCodes() {
+        for ((status, code) in listOf(401 to "MEDIA_AUTH_FAILED", 409 to "MEDIA_RECEIPT_REJECTED", 413 to "MEDIA_BLOCK_TOO_LARGE")) {
+            fixture(handle = { it.sendResponseHeaders(status, -1) }) { media ->
+                val error = runCatching { media.finish(JSONObject()) }.exceptionOrNull()
+                assertEquals(code, (error as MediaFailure).code)
+            }
+        }
+    }
+
     @Test fun expiredTicketStopsImmediatelyWithoutChangingDestination() {
         val attempts = AtomicInteger()
         fixture(handle = {
@@ -158,7 +167,7 @@ class MediaTransferTest {
             it.sendResponseHeaders(404, -1)
         }) { media ->
             val failure = runCatching { media.file(byteArrayOf(1).inputStream(), JSONObject()) }.exceptionOrNull()
-            assertTrue(failure is java.io.IOException)
+            assertEquals("MEDIA_SESSION_INVALID", (failure as MediaFailure).code)
             assertEquals(1, attempts.get())
         }
     }

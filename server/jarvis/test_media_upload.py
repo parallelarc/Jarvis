@@ -229,6 +229,31 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/v1/photos/" + image["filename"], headers=AUTH).content, raw)
         self.assertNotIn(str(self.root), json.dumps(active))
 
+    def test_retry_uses_only_the_identified_capture_after_transport_or_voice_failure(self):
+        for error in ("MEDIA_UPLOAD_FAILED", "MEDIA_SESSION_INVALID", "MEDIA_NETWORK_ERROR",
+                      "CAMERA_BUSY_DURING_VOICE", "MEDIA_UPLOAD_TIMEOUT"):
+            data = dict(ok=False, error=error, captureId="photo")
+            result = json.loads(camera.media_result(data)[0].text)
+            self.assertEqual(result["retry"], dict(tool="glasses_get_photo", capture_id="photo"))
+        for error in ("CAMERA_SNAP_FAILED", "CAPTURE_NOT_LISTED", "SHUTTER_UNCONFIRMED"):
+            result = json.loads(camera.media_result(dict(ok=False, error=error))[0].text)
+            self.assertNotIn("retry", result)
+            self.assertIn("不要自动重拍", result["message"])
+
+    def test_album_page_continues_beyond_recent_photos_and_reads_exact_manual_id(self):
+        async def exercise():
+            page = dict(ok=True, total=91, captures=[dict(captureId="manual", type="PHOTO", hasHdOnPhone=False)])
+            with patch.object(camera, "post_json", AsyncMock(return_value=page)) as post:
+                result = json.loads(await camera.glasses_list_captures(limit=1, offset=73, media_type="photo"))
+                self.assertEqual("list", post.await_args.args[1]["action"])
+                self.assertEqual(73, post.await_args.args[1]["offset"])
+                self.assertEqual(result["nextOffset"], 74)
+                self.assertIn("手动拍摄", result["album"])
+                post.return_value = dict(ok=True, captureId="manual")
+                await camera.glasses_get_photo(result["captures"][0]["captureId"])
+                self.assertEqual(post.await_args.args[1], dict(action="fetch_hd", captureId="manual", original=False))
+        asyncio.run(exercise())
+
     def test_original_is_opt_in_for_both_photo_tools(self):
         with patch.object(camera, "post_json", AsyncMock(return_value={"ok": False})) as rpc:
             for tool in (camera.glasses_take_photo, camera.glasses_get_photo):

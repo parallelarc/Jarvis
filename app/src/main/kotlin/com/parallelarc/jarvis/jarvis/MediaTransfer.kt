@@ -21,6 +21,9 @@ import org.json.JSONObject
 
 internal const val ASSET_CHUNK_BYTES = 512 * 1024
 
+// Only send fixed codes. IOException messages can contain the endpoint or a local path.
+internal class MediaFailure(val code: String) : IOException(code)
+
 /** Acknowledgement is per block. Keep the same bytes and offset until the Mac confirms the write. */
 internal suspend fun streamAsset(
     source: InputStream,
@@ -79,11 +82,18 @@ internal class MediaTransfer(
             val (code, body) = lane.withLock {
                 // Only one media block competes for uplink bandwidth. Let speech go first.
                 while (!done && voiceBusy() && allowed()) delay(100)
-                check(allowed()) { "BRIDGE_CHANGED" }
+                if (!allowed()) throw MediaFailure("BRIDGE_CHANGED")
                 val start = System.nanoTime()
                 val response = try {
                     client.newCall(request).executeBlock(download = data == null)
-                } catch (_: IOException) {
+                } catch (_: javax.net.ssl.SSLPeerUnverifiedException) {
+                    throw MediaFailure("MEDIA_TLS_FAILED")
+                } catch (e: IOException) {
+                    if (attempt == 3) throw MediaFailure(when (e) {
+                        is java.io.InterruptedIOException -> "MEDIA_UPLOAD_TIMEOUT"
+                        is javax.net.ssl.SSLException -> "MEDIA_TLS_FAILED"
+                        else -> "MEDIA_NETWORK_ERROR"
+                    })
                     0 to byteArrayOf()
                 }
                 val elapsed = (System.nanoTime() - start) / 1_000_000
@@ -97,9 +107,17 @@ internal class MediaTransfer(
                 response
             }
             if (code == 200) return body
-            if (code in 400..499 && code !in listOf(408, 429)) throw IOException("MEDIA_TRANSFER_REJECTED")
+            if (code in 400..499 && code != 408 && code != 429) {
+                throw MediaFailure(when (code) {
+                    401, 403 -> "MEDIA_AUTH_FAILED"
+                    404 -> "MEDIA_SESSION_INVALID"
+                    409 -> "MEDIA_RECEIPT_REJECTED"
+                    413 -> "MEDIA_BLOCK_TOO_LARGE"
+                    else -> "MEDIA_TRANSFER_REJECTED"
+                })
+            }
         }
-        throw IOException("MEDIA_TRANSFER_UNAVAILABLE")
+        throw MediaFailure("MEDIA_TRANSFER_UNAVAILABLE")
     }
 
     suspend fun file(source: InputStream, receipt: JSONObject, index: Int = 0) {

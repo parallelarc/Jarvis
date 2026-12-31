@@ -25,7 +25,8 @@
 
 - 该路径依赖眼镜的 `wearables_robusta.demo_enabled`。按[设置手册](06-settings-and-mobileconfig.md)回读并确认生效。
 - `Shutter.photo` 使用 `action.robusta.capture`。请求参数使用源码中的 `LAUNCH_TYPE`、`REFERRER` 与 `IS_MODAL` 常量，避免把常量名误用作报文字段。
-- 方法成功表示眼镜报告拍摄开始。检测到新资产、导入相册和传至 Mac 分别需要后续回执。
+- 方法成功表示眼镜报告拍摄开始。检测到新资产、导入相册和传至主机分别需要后续回执。
+- [快门核对](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/CaptureImport.kt)对比拍摄前后的编号和时间。没有收到快门通知时先刷新相册，发现本次唯一的新照片就继续导入。多个候选无法区分时返回 `SHUTTER_UNCONFIRMED`，不取旧图替代。确认拍摄后最多等 10 秒，仍未列出就返回 `CAPTURE_NOT_LISTED`。收音结束或资源释放最多等 2.5 秒，仍在录音就保留照片编号并返回 `CAMERA_BUSY_DURING_VOICE`。
 
 ### 2.2 短视频
 
@@ -59,7 +60,8 @@
 - [Jarvis App 桥接模块](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)保留本地导入。新预览、导入完成和语音提交都不会主动附图。[Jarvis Connector](../../server/jarvis/jarvisd.py)忽略旧客户端推送的预览、高清更新和排队事件。验证无上传时需同时检查发送端。
 - `glasses_list_captures` 按 `media_type` 和时间范围筛选，再按时间倒序、句柄排序和 `offset`、`limit` 分页。`from_ms` 含起点，`until_ms` 不含终点，均为 Unix 毫秒。指定时间时排除未知日期。旧端不支持筛选时报告错误。
 - `glasses_get_photo` 按句柄或 `latest` 读取照片。最新一张比较眼镜、已导入的眼镜照片和仍有原始数据的临时抓拍。`glasses_take_photo` 默认高清拍摄。两者通常从高清素材生成长边最多 1600 像素、质量 85 的识图 JPEG。请求原件时传 `original=true`，另取可用的 `still.heic`，原件与 JPEG 分别报告。文件传输见[桥接分册](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。
-- 已导入的资产直接从手机读取。需要导入时，[导入等待逻辑](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/CaptureImport.kt)先检查 Wi-Fi 开关和直连权限，再等待对应编号的成功或失败。遇到 `WIFI_OFF` 或 `WIFI_DIRECT_PERMISSION_REQUIRED` 时，告知佩戴者如何恢复。若已有 `captureId`，按 `retry` 中的工具与原编号读取，避免再次拍摄。用关闭 Wi-Fi 拍照、打开后按原编号取回、关闭后再读手机副本验证。
+- `glasses_list_captures(media_type="photo")` 合并眼镜与手机已导入的记录，按编号去重。等待眼镜列表结束通知最多 5 秒，`listingComplete=false` 表示可能有遗漏。按 `nextOffset` 继续查询，选中目标后使用 `glasses_get_photo(capture_id=...)`。手机普通相册不在查询范围内。
+- 已导入的资产直接从手机读取。需要导入时，[导入等待逻辑](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/CaptureImport.kt)先检查 Wi-Fi 开关和直连权限，再等待对应编号的成功或失败。遇到 `WIFI_OFF` 或 `WIFI_DIRECT_PERMISSION_REQUIRED` 时，告知佩戴者如何恢复。收音占用、导入超时或上传失败时，若已有明确的 `captureId`，恢复后按 `retry` 中的工具与原编号读取，避免再次拍摄。用关闭 Wi-Fi 拍照、打开后按原编号取回、关闭后再读手机副本验证。
 - 相册导入与眼镜的系统联网请求共用[附加链路](01-transport-and-airshield.md#4-svc10-会话内传输)。复测时分别让系统租约先到、在导入时到达、在传输期间到期，核对只建一次组，传输结束前不拆组，失败保留原编号。
 - 导入以媒体索引出现对应句柄为准。指定照片不可读、目标为视频或回执编号不符时报告失败，不用另一张图补缺。按需取回的 JPEG、视频及旧短片抽帧按工具结果关联历史，核对方式见[重传与留存](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。
 

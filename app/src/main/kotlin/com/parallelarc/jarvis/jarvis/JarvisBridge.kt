@@ -39,6 +39,7 @@ import com.parallelarc.jarvis.core.connection.Shutter
 import com.parallelarc.jarvis.core.connection.Teleprompter
 import com.parallelarc.jarvis.core.connection.VideoKind
 import com.parallelarc.jarvis.core.connection.isDisplayBuild
+import com.parallelarc.jarvis.core.media.Capture
 import com.parallelarc.jarvis.core.media.ConfigState
 import com.parallelarc.jarvis.core.media.GlassesConfig
 import com.parallelarc.jarvis.core.media.LiveStream
@@ -1624,8 +1625,8 @@ class JarvisBridge @Inject constructor(
                 work(upload)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                sendCameraError(ws, id, "MEDIA_UPLOAD_FAILED")
+            } catch (e: Exception) {
+                sendCameraError(ws, id, (e as? MediaFailure)?.code ?: "MEDIA_UPLOAD_FAILED")
             }
         }
     }
@@ -1640,8 +1641,10 @@ class JarvisBridge @Inject constructor(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            sendCameraError(ws, id, "MEDIA_UPLOAD_FAILED", handle)
+        } catch (e: Exception) {
+            val code = (e as? MediaFailure)?.code ?: "MEDIA_UPLOAD_FAILED"
+            eventLog.add("Media: image upload failed ($code)")
+            sendCameraError(ws, id, code, handle)
         }
     }
 
@@ -3661,6 +3664,10 @@ class JarvisBridge @Inject constructor(
         sendImages(ws, requestId, payload, upload)
     }
 
+    private suspend fun cameraMicReady() = awaitCameraMic {
+        micJob?.isActive == true || closingMicJob?.isCompleted == false || activeVoiceCapture != null
+    }
+
     /** Try a supported camera route. Use original images for AI, reserve previews for the album. */
     private suspend fun captureBackgroundIspPhotoPayload(highRes: Boolean, forAiContext: Boolean = false): JSONObject {
         bgSyncJob?.cancel()
@@ -3676,7 +3683,10 @@ class JarvisBridge @Inject constructor(
         }
         programmaticCapturesInFlight.incrementAndGet()
         try {
-            val beforeHandles = media.captures.value.map { it.handle }.toSet()
+            media.refresh()
+            delay(300)
+            val beforeHandles = media.captures.value.mapTo(mutableSetOf()) { it.handle }
+            beforeHandles.addAll(media.index.entries.value.keys)
             val info = connection.state.value.info
             val isDisplay = isDisplayBuild(info?.build) || info?.model.equals("greatwhite", ignoreCase = true)
 
@@ -3705,53 +3715,54 @@ class JarvisBridge @Inject constructor(
                 }
             }
 
-            var triggerMode: String? = null
-            // Tier 1: Zero-UI direct 12MP native still shutter (~0.25s on Display when ROBUSTA is active)
+            val started = System.currentTimeMillis()
+            suspend fun checkShutter(mode: String, confirmed: Boolean): JSONObject? {
+                val photos = awaitShutterPhotos(
+                    beforeHandles, started, if (confirmed) 10_000L else 1_500L,
+                    media::refresh, { media.captures.value },
+                )
+                if (photos.isEmpty() && !confirmed) return null
+                val created = photos.singleOrNull() ?: return JSONObject().put("ok", false)
+                    .put("error", if (photos.isEmpty()) "CAPTURE_NOT_LISTED" else "SHUTTER_UNCONFIRMED")
+                return collectNativeGlassesPhotoPayload(created, highRes || forAiContext, mode, forAiContext)
+            }
+
             val shutterBudgetMs = if (glassesConfig.state.value.values[ROBUSTA] == true) 1_800L else 600L
-            if (shutter.photo(timeoutMs = shutterBudgetMs)) {
-                triggerMode = "robusta_shutter"
-            } else if (isDisplay && connection.state.value.device?.mount == "DON") {
-                val bandInstant = virtualBand.triggerAsyncInstantCapture(timeoutMs = 650L)
-                if (bandInstant.isSuccess) {
-                    triggerMode = bandInstant.getOrNull() ?: "band_instant_action_capture"
-                }
+            checkShutter("robusta_shutter", shutter.photo(timeoutMs = shutterBudgetMs))?.let { return it }
+            if (isDisplay && connection.state.value.device?.mount == "DON") {
+                val band = virtualBand.triggerAsyncInstantCapture(timeoutMs = 650L)
+                checkShutter(band.getOrNull() ?: "band_instant_action_capture", band.isSuccess)?.let { return it }
             }
 
-            // A still-photo request must not start a video recording. Try a live still only while the mic is idle.
-            if (triggerMode == null) {
-                if (micJob?.isActive == true) {
-                    return JSONObject().put("ok", false).put("error", "CAMERA_BUSY_DURING_VOICE")
-                }
-                val snap = live.snapOverBluetooth()
-                if (snap == null) {
-                    val foldedInCase = connection.state.value.device?.let { it.battery?.charging == true && it.hinge != "OPEN" } == true
-                    return JSONObject().put("ok", false).put("error", if (foldedInCase) "GLASSES_IN_CASE" else "CAMERA_SNAP_FAILED")
-                }
-                val now = System.currentTimeMillis()
-                val savedUri = runCatching { live.outputs.savePhoto(snap.bytes, now, heic = snap.heic) }.getOrNull()
-                val captureId = "live-$now"
-                lastLivePhoto = LivePhoto(captureId, snap.bytes, snap.heic, now)
-
-                val (jpeg, bounds) = visionJpeg(snap.bytes)
-                    ?: (snap.bytes to imageBounds(snap.bytes))
-                return JSONObject()
-                    .put("ok", true)
-                    .put("captureId", captureId)
-                    .put("captureMode", if (snap.heic) "bluetooth_live_heic" else "bluetooth_live_frame")
-                    .put("isHd", highRes || !snap.heic)
-                    .put("savedToGallery", savedUri != null)
-                    .put("width", bounds.first)
-                    .put("height", bounds.second)
-                    .put("jpegBytes", jpeg)
+            // Display uses Wi-Fi Direct for a cold live still. Avoid a long setup with no viable link.
+            if (!cameraMicReady()) return JSONObject().put("ok", false).put("error", "CAMERA_BUSY_DURING_VOICE")
+            if (connection.state.value.link != LinkState.READY) {
+                return JSONObject().put("ok", false).put("error", "GLASSES_OFFLINE")
             }
+            if (isDisplay && !live.running.value) {
+                captureWifiProblem(context)?.let { return JSONObject().put("ok", false).put("error", it) }
+            }
+            val snap = live.snapOverBluetooth()
+            if (snap == null) {
+                val foldedInCase = connection.state.value.device?.let { it.battery?.charging == true && it.hinge != "OPEN" } == true
+                return JSONObject().put("ok", false).put("error", if (foldedInCase) "GLASSES_IN_CASE" else "CAMERA_SNAP_FAILED")
+            }
+            val now = System.currentTimeMillis()
+            val savedUri = runCatching { live.outputs.savePhoto(snap.bytes, now, heic = snap.heic) }.getOrNull()
+            val captureId = "live-$now"
+            lastLivePhoto = LivePhoto(captureId, snap.bytes, snap.heic, now)
 
-            val allowWifiHd = (highRes || forAiContext) && micJob?.isActive != true
-            return collectNativeGlassesPhotoPayload(
-                beforeHandles = beforeHandles,
-                highRes = allowWifiHd,
-                captureMode = triggerMode,
-                forAiContext = forAiContext,
-            )
+            val (jpeg, bounds) = visionJpeg(snap.bytes)
+                ?: (snap.bytes to imageBounds(snap.bytes))
+            return JSONObject()
+                .put("ok", true)
+                .put("captureId", captureId)
+                .put("captureMode", if (snap.heic) "bluetooth_live_heic" else "bluetooth_live_frame")
+                .put("isHd", highRes || !snap.heic)
+                .put("savedToGallery", savedUri != null)
+                .put("width", bounds.first)
+                .put("height", bounds.second)
+                .put("jpegBytes", jpeg)
         } finally {
             programmaticCapturesInFlight.decrementAndGet()
         }
@@ -3762,27 +3773,16 @@ class JarvisBridge @Inject constructor(
      * An album-only shutter can acknowledge the capture before local import finishes.
      */
     private suspend fun collectNativeGlassesPhotoPayload(
-        beforeHandles: Set<String>,
+        created: Capture,
         highRes: Boolean,
         captureMode: String,
-        forAiContext: Boolean = false,
+        forAiContext: Boolean,
     ): JSONObject {
-        delay(320)
-        media.refresh()
-        val created = withTimeoutOrNull(10_000) {
-            while (true) {
-                val newer = media.captures.value.firstOrNull {
-                    it.handle !in beforeHandles && it.isMedia && !it.isVideo
-                }
-                if (newer != null) return@withTimeoutOrNull newer
-                delay(280)
-                media.refresh()
+        if (highRes) {
+            if (!cameraMicReady()) {
+                return JSONObject().put("ok", false).put("captureId", created.handle)
+                    .put("error", "CAMERA_BUSY_DURING_VOICE")
             }
-            @Suppress("UNREACHABLE_CODE")
-            null
-        } ?: return JSONObject().put("ok", false).put("error", "CAPTURE_NOT_LISTED")
-
-        if (highRes && !created.isVideo) {
             val kept = when (val imported = media.obtainCapture(context, created, 45_000L)) {
                 is CaptureImport.Ready -> imported.kept
                 is CaptureImport.Failed -> return JSONObject().put("ok", false)
@@ -4007,8 +4007,11 @@ class JarvisBridge @Inject constructor(
     }
 
     private suspend fun handleCameraFetchHd(ws: WebSocket, requestId: String, captureId: String, upload: MediaTransfer) {
-        media.refresh()
-        delay(400)
+        // Exact local copies are available even if the glasses are still enumerating their album.
+        val known = captureId != "latest" && (captureId == lastLivePhoto?.handle ||
+            captureId in media.index.entries.value || media.captures.value.any { it.handle == captureId })
+        val complete = known || media.refreshAndAwait()
+        if (!complete && captureId == "latest") return sendCameraError(ws, requestId, "ALBUM_REFRESH_TIMEOUT")
         val newestGlassesPhoto = media.captures.value.filter { it.isMedia && !it.isVideo }.maxByOrNull { it.takenAtMillis ?: 0L }
         val newestKeptPhoto = media.index.entries.value.values.filter { it.type.name != "VIDEO" }.maxByOrNull { it.takenAt }
 
@@ -4052,13 +4055,13 @@ class JarvisBridge @Inject constructor(
         }
         var kept = media.index.entries.value[targetHandle]
         if (kept == null) {
-            if (micJob?.isActive == true) {
+            if (!cameraMicReady()) {
                 sendCameraError(ws, requestId, "CAMERA_BUSY_DURING_VOICE", targetHandle)
                 return
             }
             val capture = media.captures.value.firstOrNull { it.handle == targetHandle }
             if (capture == null) {
-                sendCameraError(ws, requestId, "CAPTURE_NOT_ON_GLASSES")
+                sendCameraError(ws, requestId, if (complete) "CAPTURE_NOT_ON_GLASSES" else "ALBUM_REFRESH_TIMEOUT", targetHandle)
                 return
             }
             val oldKeep = media.keepOnGlasses
@@ -4097,28 +4100,11 @@ class JarvisBridge @Inject constructor(
     }
 
     private suspend fun handleCameraList(ws: WebSocket, requestId: String, limit: Int, request: JSONObject) {
-        media.refresh()
-        delay(500)
-        val keptMap = media.index.entries.value
-        val previewsMap = media.previews.value
-        val items = linkedMapOf<String, JSONObject>()
-        fun add(handle: String, type: String, time: Long, preview: Boolean, imported: Boolean) {
-            items[handle] = JSONObject().put("captureId", handle).put("type", type)
-                .put("takenAt", time).put("hasPreview", preview).put("hasHdOnPhone", imported)
-        }
-        for (c in media.captures.value.filter { it.isMedia }) {
-            add(c.handle, c.type.name, c.takenAtMillis ?: 0L, c.preview?.id?.let { it in previewsMap } == true, c.handle in keptMap)
-        }
-        for (c in keptMap.values) {
-            if (c.handle !in items) add(c.handle, c.type.name, c.takenAt, false, true)
-        }
-        lastLivePhoto?.let { add(it.handle, "PHOTO", it.takenAt, true, true) }
-        val entries = filterCaptures(items.values, request)
-        val arr = JSONArray(entries.drop(request.optInt("offset", 0).coerceAtLeast(0)).take(limit.coerceIn(1, 20)))
-        ws.send(
-            JSONObject().put("type", "camera.result").put("requestId", requestId)
-                .put("ok", true).put("filtersApplied", true).put("captures", arr).put("total", entries.size).toString(),
-        )
+        val complete = media.refreshAndAwait()
+        val result = capturePage(media.captures.value, media.index.entries.value, media.previews.value.keys,
+            lastLivePhoto, request, limit)
+        ws.send(result.put("type", "camera.result").put("requestId", requestId)
+            .put("listingComplete", complete).toString())
     }
 
     private suspend fun handleVideoStart(ws: WebSocket, requestId: String, hyperlapse: Boolean) {
