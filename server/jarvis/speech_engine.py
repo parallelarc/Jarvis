@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 from pathlib import Path
 import re
 from threading import Event, Lock
@@ -530,6 +531,9 @@ class SpeechEngine:
                 self.neural = NeuralVoice(prewarm_on_init=(self.tts_mode == "auto"))
             except Exception as exc:
                 print(f"[speech] NeuralVoice unavailable ({type(exc).__name__}: {exc})", flush=True)
+            # The local MLX fallback is packaged for Apple Silicon only.
+            if platform.system() != "Darwin" or platform.machine() != "arm64":
+                return
             try:
                 from qwen_voice import QwenVoice
 
