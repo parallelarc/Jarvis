@@ -747,6 +747,8 @@
     <string name="access_calendar_why">So Jarvis can tell you what is on your calendar.</string>
     <string name="access_location_always">Location, all the time</string>
     <string name="access_location_always_why">So the place is noted even with Jarvis closed. Choose “Allow all the time”.</string>
+    <string name="access_files">Shared files</string>
+    <string name="access_files_why">Android grants read and write access. Codex can only find and read requested files. Copies go to the connected host.</string>
     <string name="access_photos">Phone photos</string>
     <string name="access_photos_why">Find local pictures and screenshots by date. Only requested images are sent to Codex for analysis.</string>
     <string name="access_wifi">Nearby Wi-Fi</string>

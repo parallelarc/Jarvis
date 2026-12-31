@@ -438,6 +438,7 @@ class JarvisBridge @Inject constructor(
 
     @Volatile private var loopJob: Job? = null
     @Volatile private var socket: WebSocket? = null
+    @Volatile private var phoneFiles: PhoneFiles? = null
     @Volatile private var connectedRoute: BridgeRoute? = null
     private val legacyVoiceHost = prefs.getString("legacy_voice_host", null)
         ?: voiceHost(prefs.getString("last_tailscale_url", null), _config.value.serverUrl)
@@ -1211,6 +1212,7 @@ class JarvisBridge @Inject constructor(
         loopJob?.cancel()
         socket?.cancel()
         socket = null
+        phoneFiles = null
         connectedRoute = null
         _state.update { it.withRoute(null).copy(discoveryHint = "", lastError = "") }
         val cfg = _config.value
@@ -1447,6 +1449,10 @@ class JarvisBridge @Inject constructor(
                             voiceDestination = host
                             prefs.edit().putString("last_voice_host", host).apply()
                             connectedRoute = route
+                            phoneFiles = PhoneFiles({ sharedVolumes(context) }) {
+                                socket === webSocket && _config.value.enabled && hasGlasses() &&
+                                    android.os.Environment.isExternalStorageManager()
+                            }
                             socket = webSocket
                             hello.complete(Handshake.READY)
                             internetProbes.forEach { it.online(webSocket, msg.optBoolean("lensPortal")) }
@@ -1555,6 +1561,7 @@ class JarvisBridge @Inject constructor(
                     closed.complete(Unit)
                     if (socket === ws) {
                         socket = null
+                        phoneFiles = null
                         connectedRoute = null
                         if (activeQuestion != null) finishLocalVoiceTurn(VoiceTurnEnd.CANCEL)
                         if (_state.value.phase != JarvisPhase.RECORDING) liveLens.clear()
@@ -1628,6 +1635,7 @@ class JarvisBridge @Inject constructor(
             .put("assetTransfer", true)
             .put("mediaHttp", true)
             .put("phonePhotos", true)
+            .put("phoneFiles", true)
             .put("conversationEnd", true)
             .put("fullDuplexBargeIn", _config.value.fullDuplexBargeIn)
             .put("audioInput", "codex_direct")
@@ -2050,6 +2058,32 @@ class JarvisBridge @Inject constructor(
                 val highRes = msg.optBoolean("highRes", false)
                 val forAiContext = msg.optBoolean("forAiContext", true)
                 launchMedia(ws, msg) { handleCameraSnap(ws, reqId, highRes, forAiContext, it) }
+            }
+            "camera.phone_files" -> {
+                val id = msg.getString("requestId")
+                val files = phoneFiles ?: return sendCameraError(ws, id, "PHONE_FILES_UNAVAILABLE")
+                scope.launch {
+                    try {
+                        val result = files.list(msg)
+                        if (socket === ws && hasGlasses()) sendRpcResult(ws, id, result)
+                        else sendCameraError(ws, id, "GLASSES_OFFLINE")
+                    } catch (e: Exception) {
+                        sendCameraError(ws, id, (e as? MediaFailure)?.code ?: "PHONE_DIRECTORY_UNAVAILABLE")
+                    }
+                }
+            }
+            "camera.phone_read" -> {
+                val id = msg.getString("requestId")
+                val files = phoneFiles ?: return sendCameraError(ws, id, "PHONE_FILES_UNAVAILABLE")
+                launchMedia(ws, msg) { upload ->
+                    val done = withTimeoutOrNull(420_000L) {
+                        val receipt = files.read(msg.getString("captureId"), msg.getLong("offset"), msg.getLong("count")) { input, result ->
+                            upload.file(input, result)
+                        }
+                        upload.finish(receipt)
+                    }
+                    if (done == null) sendCameraError(ws, id, "MEDIA_UPLOAD_TIMEOUT")
+                }
             }
             "camera.phone_list" -> {
                 val id = msg.getString("requestId")

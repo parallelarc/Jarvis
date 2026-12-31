@@ -42,7 +42,7 @@ internal suspend fun streamAsset(
         send(offset, if (n == buffer.size) buffer else buffer.copyOf(n))
         offset += n
     }
-    require(offset > 0)
+    require(offset > 0 || receipt.optLong("totalBytes", -1L) == 0L)
     return receipt.put("bytes", offset).put("sha256", digest.digest().joinToString("") { "%02x".format(it) })
 }
 

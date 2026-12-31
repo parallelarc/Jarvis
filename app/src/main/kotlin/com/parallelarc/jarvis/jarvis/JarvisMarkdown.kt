@@ -257,6 +257,8 @@ internal fun humanizeToolName(raw: String): String {
         "glasses_show_image" -> "向镜片投送图片"
         "glasses_take_photo" -> "拍摄第一视角照片"
         "glasses_get_photo" -> "读取眼镜照片"
+        "phone_list_files" -> "查找手机文件"
+        "phone_read_file" -> "读取手机文件"
         "phone_list_photos" -> "查找手机照片"
         "phone_get_photo" -> "读取手机照片"
         "glasses_list_captures" -> "查看眼镜相册"

@@ -42,7 +42,7 @@ from codex_hub import (
     resolve_jarvis_version,
 )
 from voice_archive import VoiceArchive, voice_context
-from asset_transfer import AssetReceiver
+from asset_transfer import AssetReceiver, MAX_PHONE_PART, PhoneFileReceiver, expire_phone_files
 from media_upload import MAX_CHUNK, MediaUpload, carries_media
 from portal_probe import PortalProbe
 from voice_questions import QUESTION_HINT, LensChoice, PendingRecording, Prompt
@@ -2684,6 +2684,27 @@ class JarvisHubState:
             hud = f"● 正在听 {mm:02d}:{ss:02d}\n{line1}" + (f"\n{line2}" if line2 else "")
             await self.push_hud(hud)
 
+    async def read_phone_file(self, body: dict) -> dict:
+        key = body.get("fileId")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", key):
+            return {"ok": False, "error": "INVALID_PHONE_FILE_ID"}
+        offset, count = body.get("offset", 0), body.get("count", MAX_PHONE_PART)
+        if (type(offset) is not int or type(count) is not int or not 0 <= offset < 2**63
+                or not 0 < count <= MAX_PHONE_PART):
+            return {"ok": False, "error": "INVALID_FILE_RANGE"}
+        root = self.audio_cache_dir.parent / "phone-files"
+        receiver = None
+        try:
+            receiver = PhoneFileReceiver(root, key, offset, count)
+            receipt = await self.call_bridge_rpc("camera.phone_read", timeout=435, receiver=receiver,
+                                                 captureId=key, offset=offset, count=count)
+            return await asyncio.to_thread(receiver.finish, receipt)
+        except (OSError, RuntimeError, ValueError, asyncio.TimeoutError):
+            return {"ok": False, "error": "PHONE_FILE_TRANSFER_FAILED"}
+        finally:
+            if receiver:
+                receiver.close()
+
     async def transfer_asset(self, action: str, capture_id: str = "", duration: int = 0,
                              *, voice_turn: str | None = None) -> dict:
         if not self.device.get("assetTransfer"):
@@ -3159,6 +3180,25 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
         # The wearer can speak again while camera import is still in flight.
         owner = state.turn_id if state.turn_source == "voice" and state.phase in ("thinking", "speaking") else ""
         try:
+            if action in ("phone_files", "phone_read"):
+                if not state.device.get("phoneFiles") or not state.device.get("mediaHttp"):
+                    return JSONResponse({"ok": False, "error": "PHONE_FILES_UNAVAILABLE"})
+                if action == "phone_read":
+                    return JSONResponse(await state.read_phone_file(body))
+                directory, query = body.get("directory", ""), body.get("query", "")
+                order = body.get("sort", "modified")
+                start, end = body.get("fromMs", 0), body.get("untilMs", 10**13)
+                if (not isinstance(directory, str) or not isinstance(query, str) or len(directory) > 4096
+                        or len(query) > 256 or order not in ("modified", "name", "size")
+                        or type(start) is not int or type(end) is not int or not 0 <= start < end <= 10**13):
+                    return JSONResponse({"ok": False, "error": "INVALID_FILE_FILTER"})
+                listing = await state.call_bridge_rpc(
+                    "camera.phone_files", timeout=65, directory=directory, query=query, sort=order,
+                    recursive=body.get("recursive") is True, fromMs=start, untilMs=end,
+                    offset=max(0, min(2**31 - 1, int(body.get("offset", 0)))),
+                    limit=max(1, min(20, int(body.get("limit", 10)))))
+                return JSONResponse({k: listing[k] for k in ("ok", "error", "items", "nextOffset", "listingComplete")
+                                     if k in listing})
             if action in ("phone_list", "phone_photo"):
                 if not state.device.get("phonePhotos") or not state.device.get("mediaHttp"):
                     return JSONResponse({"ok": False, "error": "PHONE_PHOTOS_UNAVAILABLE"})
@@ -3339,7 +3379,7 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
         old_ws = state.bridge_ws
         state.last_playback = None
         state.cancel_question()
-        state.device.update(contentVersion=None, lensContentVersion=0, voiceQuestions=False, assetTransfer=False, mediaHttp=False, phonePhotos=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
+        state.device.update(contentVersion=None, lensContentVersion=0, voiceQuestions=False, assetTransfer=False, mediaHttp=False, phonePhotos=False, phoneFiles=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
         if old_ws is not None:
             for req_id, pending in state.pending_rpc.items():
                 if req_id not in state.media_uploads and not pending.done():
@@ -3415,6 +3455,7 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
                         "assetTransfer",
                         "mediaHttp",
                         "phonePhotos",
+                        "phoneFiles",
                         "fullDuplexBargeIn",
                         "audioInput",
                     ):
@@ -3708,7 +3749,7 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
             if state.bridge_ws is ws:
                 state.cancel_question()
                 state.bridge_ws = None
-                state.device.update(contentVersion=None, lensContentVersion=0, voiceQuestions=False, assetTransfer=False, mediaHttp=False, phonePhotos=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
+                state.device.update(contentVersion=None, lensContentVersion=0, voiceQuestions=False, assetTransfer=False, mediaHttp=False, phonePhotos=False, phoneFiles=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
                 state.device["phoneConnected"] = False
                 state.device["glassesConnected"] = False
                 # The next bridge may be an older build that still streams PCM and plays server-synthesized audio.
@@ -3742,6 +3783,8 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
         # Never run ipconfig or the Tailscale CLI on a voice, page or playback callback.
         async def refresh_endpoints() -> None:
             while True:
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(expire_phone_files, state.audio_cache_dir.parent / "phone-files")
                 await asyncio.sleep(30)
                 state.endpoints = await asyncio.to_thread(detect_mac_endpoints, PORT)
 

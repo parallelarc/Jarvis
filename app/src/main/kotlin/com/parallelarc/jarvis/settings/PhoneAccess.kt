@@ -8,6 +8,7 @@ import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -58,6 +59,7 @@ enum class Need(val title: Int, val why: Int) {
 
     /** Location while Jarvis is in the background: Android asks it on its own, once [LOCATION] is given. */
     LOCATION_ALWAYS(R.string.access_location_always, R.string.access_location_always_why),
+    FILES(R.string.access_files, R.string.access_files_why),
     PHOTOS(R.string.access_photos, R.string.access_photos_why),
     WIFI(R.string.access_wifi, R.string.access_wifi_why),
 
@@ -78,6 +80,7 @@ enum class Need(val title: Int, val why: Int) {
         LOCATION -> context.allows(Manifest.permission.ACCESS_FINE_LOCATION)
         CALENDAR -> context.allows(Manifest.permission.READ_CALENDAR)
         LOCATION_ALWAYS -> context.allows(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        FILES -> Environment.isExternalStorageManager()
         PHOTOS -> context.allows(photoPermission)
         WIFI -> wifiDirectAllowed(context)
         COMPANION -> !context.packageManager.hasSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP) || companionAssociated(context)
@@ -107,6 +110,7 @@ enum class Need(val title: Int, val why: Int) {
         else LOCATION.ask(context)
         // On Android 17 Wi-Fi Direct also wants the local network.
         WIFI -> wifiDirectPermissions
+        FILES -> emptyArray()
         PHOTOS -> arrayOf(photoPermission)
         COMPANION -> emptyArray()
     }
@@ -150,19 +154,26 @@ fun PhoneAccessScreen(model: PhoneAccessModel = hiltViewModel()) {
     SettingsPage(stringResource(R.string.topic_phone), light = 0.35f) {
         item(key = "needs") {
             Rows(
-                *(phoneNeeds(mirrorNotifications) + Need.PHOTOS).map { need ->
+                *(phoneNeeds(mirrorNotifications) + Need.PHOTOS + Need.FILES).map { need ->
                     @Composable {
                         val granted = remember(tick) { need.granted(context) }
                         val restricted = remember(tick) { !granted && need.restricted(context) }
                         val why = stringResource(need.why)
                         val steps = stringResource(R.string.access_restricted)
-                        RowFrame(stringResource(need.title), onClick = null, sub = if (granted) null else if (restricted) "$why\n$steps" else why) {
+                        val manageFiles: (() -> Unit)? = if (need == Need.FILES) ({ openFileAccess(context) }) else null
+                        RowFrame(stringResource(need.title), onClick = manageFiles, sub = when {
+                            manageFiles != null -> why
+                            granted -> null
+                            restricted -> "$why\n$steps"
+                            else -> why
+                        }) {
                             if (granted) {
                                 Icon(JarvisIcons.Check, stringResource(R.string.access_allowed), Modifier.padding(start = 12.dp).size(20.dp), tint = Jarvis.colors.textSecondary)
                             } else {
                                 ActionPill(stringResource(R.string.allow), {
                                     asked = need
-                                    if (need == Need.LISTENER) openListenerPage(context)
+                                    if (manageFiles != null) manageFiles()
+                                    else if (need == Need.LISTENER) openListenerPage(context)
                                     else launcher.launch(need.ask(context))
                                 }, modifier = Modifier.padding(start = 12.dp))
                             }
@@ -201,6 +212,12 @@ internal fun rememberPermissionSettings(): (Map<String, Boolean>) -> Unit {
 
 internal fun openAppPage(context: Context, packageName: String = context.packageName) {
     context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+private fun openFileAccess(context: Context) {
+    val uri = Uri.fromParts("package", context.packageName, null)
+    runCatching { context.startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, uri)) }
+        .onFailure { openAppPage(context) }
 }
 
 internal fun openListenerPage(context: Context) {

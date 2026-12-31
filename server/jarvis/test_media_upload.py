@@ -84,6 +84,78 @@ class MediaTests(unittest.TestCase):
         self.assertFalse(self.state.media_uploads)
         return result
 
+    def test_phone_files_old_phone_and_bad_requests_never_call_camera(self):
+        def query(**params):
+            return self.client.post("/internal/glasses/camera", headers=AUTH, json=params).json()
+        self.assertEqual(query(action="phone_files")["error"], "PHONE_FILES_UNAVAILABLE")
+        self.state.device["phoneFiles"] = True
+        self.assertEqual(query(action="phone_read", fileId="/etc/passwd")["error"], "INVALID_PHONE_FILE_ID")
+        name = "11111111-2222-3333-4444-555555555555"
+        for args in (dict(offset=-1), dict(count=0), dict(count=2**32), dict(count=True)):
+            self.assertEqual(query(action="phone_read", fileId=name, **args)["error"], "INVALID_FILE_RANGE")
+        self.assertEqual(query(action="phone_files", fromMs=90, untilMs=80)["error"], "INVALID_FILE_FILTER")
+        with patch.object(self.state, "call_bridge_rpc", new=AsyncMock(return_value={
+                "ok": True, "items": [], "data": "never"})) as call:
+            self.assertEqual(query(action="phone_files", query=".pdf", directory="primary/Download", limit=70),
+                             {"ok": True, "items": []})
+            self.assertEqual(call.await_args.args, ("camera.phone_files",))
+            self.assertEqual(call.await_args.kwargs["limit"], 20)
+            self.assertEqual(call.await_args.kwargs["query"], ".pdf")
+
+    def test_read_file_checked_range_does_not_trust_names_or_publish_bad_data(self):
+        self.state.device["phoneFiles"] = True
+        key = "11111111-2222-3333-4444-555555555555"
+        cmd = self.start("phone_read", "camera.phone_read", fileId=key, offset=7, count=8)
+        self.assertEqual(cmd["captureId"], key)
+        raw = b"abcdefgh"
+        self.assertEqual(self.send(raw + b"9"), 409)
+        self.assertEqual(self.send(raw), 200)
+        self.assertEqual(self.send(raw), 200)
+        result = self.finish(**receipt(raw, captureId=key, totalBytes=25, offset=7, extension="../../bad"))
+        self.assertFalse(result["complete"])
+        self.assertEqual(result["nextOffset"], 15)
+        path = Path(result["localPath"])
+        self.assertEqual(path.parent, self.root / "phone-files")
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertEqual(path.suffix, ".bin")
+        self.assertEqual(path.stat().st_mode & 0o077, 0)
+        self.start("phone_read", "camera.phone_read", fileId=key)
+        self.assertEqual(self.send(raw), 200)
+        result = self.finish(**receipt(b"wrong!!!", captureId=key, totalBytes=8, offset=0))
+        self.assertEqual(result["error"], "INCOMPLETE_ASSET")
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_complete_phone_file_empty_and_expiry(self):
+        import os
+        from asset_transfer import expire_phone_files
+        self.state.device["phoneFiles"] = True
+        key = "11111111-2222-3333-4444-555555555555"
+        for raw in (b"", b"sample"):
+            self.start("phone_read", "camera.phone_read", fileId=key)
+            if raw:
+                self.assertEqual(self.send(raw), 200)
+            done = self.finish(**receipt(raw, captureId=key, totalBytes=len(raw), offset=0, extension="PDF"))
+            self.assertTrue(done["complete"])
+            path = Path(done["localPath"])
+            self.assertEqual(path.suffix, ".pdf")
+            self.assertEqual(path.read_bytes(), raw)
+            expire_phone_files(path.parent)
+            self.assertTrue(path.exists())
+            os.utime(path, (1, 1))
+            expire_phone_files(path.parent)
+            self.assertFalse(path.exists())
+
+    def test_file_mcp_only_lists_or_reads_and_reports_denied(self):
+        async def check():
+            with patch.object(camera, "post_json", new=AsyncMock(return_value={
+                    "ok": False, "error": "PHONE_FILES_PERMISSION_REQUIRED"})) as rpc:
+                listed = json.loads(await camera.phone_list_files(directory="primary", query="合同"))
+                self.assertIn("管理所有文件", listed["message"])
+                self.assertEqual(rpc.await_args.args[1]["action"], "phone_files")
+                await camera.phone_read_file("example", offset=8, count=9)
+                self.assertEqual(rpc.await_args.args[1], dict(action="phone_read", fileId="example", offset=8, count=9))
+        asyncio.run(check())
+
     def test_phone_photos_never_fall_back_to_the_camera(self):
         def query(**params):
             return self.client.post("/internal/glasses/camera", headers=AUTH, json=params).json()

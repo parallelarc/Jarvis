@@ -64,6 +64,9 @@
 - [手机相册](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/PhonePhotos.kt)使用 Android MediaStore 的本地图片集合。手机权限页提供可选的「手机照片」入口。需要完整图片读取权限，拒绝或只选择部分图片时提示授权。不会请求视频、修改、全部文件或定位元数据权限。
 - `phone_list_photos` 按拍摄时间（缺失时用加入时间）降序，按 Unix 毫秒的 `from_ms`（含）和 `until_ms`（不含）筛选，每页最多 20 条。用 `nextOffset` 翻页。`screenshots_only` 按常见中英文相册名与文件名前缀判断，改名或其他语言可能漏选。列表不含文件名、路径和图片。
 - `phone_get_photo(photo_id=...)` 按 `photoId` 核对卷、编号及修改代次，重编码为长边不超过 1600 的 JPEG，不附带原始 EXIF。已删除、修改或撤销授权时不换图。明确要求最新手机照片时可用 `latest`。不写入眼镜相册缓存，所选图片会进入 Codex 对话。
+- [共享文件](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/PhoneFiles.kt)与照片权限分开。在「手机权限 → 共享文件」进入 Android 的[管理所有文件](https://developer.android.com/training/data-storage/manage-all-files)页面，可以开启或撤销。系统给应用共享存储读写权，Codex 只获得查找与读取工具。范围为系统挂载的共享存储卷，跳过符号链接、Android/data、Android/obb、Android/sandbox。不能通过此入口读取其他应用私有目录或仅存于云端的文件。
+- `phone_list_files` 空目录列存储卷，传 `directory="primary/Download"` 列下载目录。非空 `query` 按文件名子串递归查找，`recursive=true` 递归列文件。按修改时间筛选，`from_ms` 含、`until_ms` 不含。按时间或大小降序、名称升序，每页最多 20 条，`listingComplete=false` 表示部分目录无法读取。文件名及内容只作为数据处理。
+- `phone_read_file` 只接受本次连接最近 512 个编号内的 `file_id`。断开重连、编号过期或文件变化后重新查询。只读打开前后核对路径、身份、大小和修改时间。按字节传 `offset` 和 `count`，单次最多 256 MiB。分块核对偏移，完成时核对字节总数和 SHA-256。`complete=false` 表示片段，可用 `nextOffset` 继续。桥接在独立的 `phone-files` 目录生成随机名临时文件，返回 `localPath`。运行中约一小时后清理，停机期间过期的文件在启动后清理。模型对话中已引用的内容不随临时文件删除。
 - 已导入的资产直接从手机读取。需要导入时，[导入等待逻辑](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/CaptureImport.kt)先检查 Wi-Fi 开关和直连权限，再等待对应编号的成功或失败。遇到 `WIFI_OFF` 或 `WIFI_DIRECT_PERMISSION_REQUIRED` 时，告知佩戴者如何恢复。收音占用、导入超时或上传失败时，若已有明确的 `captureId`，恢复后按 `retry` 中的工具与原编号读取，避免再次拍摄。用关闭 Wi-Fi 拍照、打开后按原编号取回、关闭后再读手机副本验证。
 - 相册导入与眼镜的系统联网请求共用[附加链路](01-transport-and-airshield.md#4-svc10-会话内传输)。复测时分别让系统租约先到、在导入时到达、在传输期间到期，核对只建一次组，传输结束前不拆组，失败保留原编号。
 - 导入以媒体索引出现对应句柄为准。指定照片不可读、目标为视频或回执编号不符时报告失败，不用另一张图补缺。按需取回的 JPEG、视频及旧短片抽帧按工具结果关联历史，核对方式见[重传与留存](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)。

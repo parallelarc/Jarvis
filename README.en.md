@@ -13,7 +13,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-29D8FF?style=flat-square&labelColor=0D121A" alt="License: GNU AGPL-3.0" /></a>
   <img src="https://img.shields.io/badge/Android-Kotlin%20%7C%20SDK%2037-29D8FF?style=flat-square&labelColor=0D121A" alt="Android Kotlin SDK 37" />
   <img src="https://img.shields.io/badge/Bridge-macOS%20%7C%20Ubuntu%2024.04-29D8FF?style=flat-square&labelColor=0D121A" alt="Bridge macOS and Ubuntu 24.04" />
-  <a href="docs/MCP.md"><img src="https://img.shields.io/badge/MCP-14%20Glasses%20Tools-29D8FF?style=flat-square&labelColor=0D121A" alt="14 Glasses MCP Tools" /></a>
+  <a href="docs/MCP.md"><img src="https://img.shields.io/badge/MCP-16%20Glasses%20Tools-29D8FF?style=flat-square&labelColor=0D121A" alt="16 Glasses MCP Tools" /></a>
   <img src="https://img.shields.io/badge/Hardware-Meta%20Ray--Ban%20Display-29D8FF?style=flat-square&labelColor=0D121A" alt="Meta Ray-Ban Display" />
 </p>
 
@@ -55,7 +55,7 @@ flowchart LR
     P["Jarvis App · Android<br/>AirShield/DataX · Offline TTS · Media & History"]
     H["Jarvis Connector · Mac / Linux<br/>Single-Port Bridge · Archive · Routing"]
     C["Codex Main Thread<br/>Reasoning · Authorization · Host Tasks"]
-    M["jarvis_glasses MCP<br/>14 Device Tools"]
+    M["jarvis_glasses MCP<br/>16 Device Tools"]
 
     G <-->|Bluetooth & On-Demand Wi-Fi| P
     P <-->|Tailscale / IPv6 TLS<br/>WebSocket + Isolated Media HTTP| H
@@ -69,7 +69,7 @@ flowchart LR
 
 ## MCP Device Tools
 
-Jarvis registers a single MCP server (`jarvis_glasses`) exposing **14 focused tools** so Codex decides when to listen longer, ask a clarifying question, inspect your surroundings, or push visuals to the lens:
+Jarvis registers a single MCP server (`jarvis_glasses`) exposing **16 focused tools** so Codex decides when to listen longer, ask a clarifying question, inspect your surroundings, or push visuals to the lens:
 
 | Group | Tools | Purpose |
 | --- | --- | --- |
@@ -77,6 +77,7 @@ Jarvis registers a single MCP server (`jarvis_glasses`) exposing **14 focused to
 | **Lens HUD** | `glasses_hud_show`, `glasses_hud_page`, `glasses_show_image` | Render paginated text, navigate/close documents, push host screenshots or charts to the lens without Meta login |
 | **Camera & Media** | `glasses_take_photo`, `glasses_get_photo`, `glasses_list_captures`, `glasses_record_video`, `glasses_get_video` | Capture photos/videos on demand, browse capture metadata, retrieve full-res originals or videos with audio tracks |
 | **Phone gallery** | `phone_list_photos`, `phone_get_photo` | Find local images and screenshots by date and request a single JPEG copy after granting photo access |
+| **Shared files** | `phone_list_files`, `phone_read_file` | Enable all-files access under Phone permissions → Shared files. Codex can search and read selected files or ranges only. |
 
 ## Quick Start
 

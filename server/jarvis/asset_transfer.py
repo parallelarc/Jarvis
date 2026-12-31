@@ -7,6 +7,8 @@ import json
 import os
 from pathlib import Path
 import secrets
+import time
+import re
 import shutil
 import subprocess
 import tempfile
@@ -94,4 +96,56 @@ class AssetReceiver:
         os.replace(self.path, target)
         result.update(ok=True, delivered=True, bytes=self.length, sha256=self.digest.hexdigest())
         result["videoPath" if self.video else "originalPath"] = str(target)
+        return result
+
+
+# Phone files are short-lived local inputs. They never enter the glasses media archive.
+MAX_PHONE_PART = 256 * 1024 * 1024
+
+
+def expire_phone_files(root: Path) -> None:
+    cutoff = time.time() - 3600
+    if not root.is_dir() or root.is_symlink():
+        return
+    for path in root.iterdir():
+        if not re.fullmatch(r"(?:[a-f0-9]{32}\.[a-z0-9]{1,16}|tmp[\w-]+\.part)", path.name):
+            continue
+        try:
+            if not path.is_symlink() and path.stat().st_mtime < cutoff:
+                path.unlink()
+        except OSError:
+            continue
+
+
+class PhoneFileReceiver(AssetReceiver):
+    def __init__(self, root: Path, file_id: str, offset: int, count: int):
+        super().__init__(root, file_id, False, "")
+        self.offset = offset
+        self.count = count
+
+    def write(self, piece: bytes) -> None:
+        if self.length + len(piece) > self.count:
+            raise ValueError("FILE_RANGE_EXCEEDED")
+        super().write(piece)
+
+    def finish(self, receipt: dict) -> dict:
+        if not receipt.get("ok"):
+            return {"ok": False, "error": receipt.get("error", "PHONE_FILE_UNAVAILABLE")}
+        total = receipt.get("totalBytes")
+        if (receipt.get("captureId") != self.expected or receipt.get("offset") != self.offset
+                or type(total) is not int or total < self.offset or self.length != min(total - self.offset, self.count)
+                or self.length != receipt.get("bytes") or self.digest.hexdigest() != receipt.get("sha256")):
+            return {"ok": False, "error": "INCOMPLETE_ASSET"}
+        self.file.flush()
+        os.fsync(self.file.fileno())
+        self.file.close()
+        ext = str(receipt.get("extension", "")).lower()
+        complete = self.offset == 0 and self.length == total
+        suffix = ext if complete and re.fullmatch("[a-z0-9]{1,16}", ext) else "bin"
+        target = self.path.with_name(secrets.token_hex(16) + "." + suffix)
+        os.replace(self.path, target)
+        result = dict(ok=True, fileId=self.expected, offset=self.offset, bytes=self.length,
+                      totalBytes=total, complete=complete, sha256=self.digest.hexdigest(), localPath=str(target))
+        if self.offset + self.length < total:
+            result["nextOffset"] = self.offset + self.length
         return result

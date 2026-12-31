@@ -1628,7 +1628,7 @@ class JarvisHubTests(unittest.TestCase):
             "glasses_status", "glasses_listen_again", "glasses_ask", "glasses_end_conversation",
             "glasses_hud_show", "glasses_hud_page", "glasses_show_image", "glasses_take_photo",
             "glasses_get_photo", "glasses_list_captures", "glasses_record_video", "glasses_get_video",
-            "phone_list_photos", "phone_get_photo",
+            "phone_list_photos", "phone_get_photo", "phone_list_files", "phone_read_file",
         })
 
     def test_legacy_device_rpc_is_independent_of_mcp_exports(self):
