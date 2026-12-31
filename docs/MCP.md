@@ -35,8 +35,8 @@
 | 范围 | 现有路径和限制 |
 | --- | --- |
 | [状态与语音](../server/jarvis/device_mcp/glasses/voice.py) | 状态查询合并最近设备上报与手机按需采样，实时采样失败时保留原因。开口时的页面与时间另随原声传送。提问支持有序选项，原生权限请求仍有限制，见[询问与执行](sdk/07-jarvisd-bridge-and-mcp-api.md#codex-询问与执行)。 |
-| [镜片](../server/jarvis/device_mcp/glasses/display.py) | 关闭文稿使用 `glasses_hud_page(action="close")`。投新文稿与移动游标分开处理。[全屏网页](sdk/05-display-hud-and-virtual-band.md#手动打开全屏应用)在前台就绪时接收文稿和图片，其他时候使用提词器与[图片简报](sdk/05-display-hud-and-virtual-band.md#2-display-内置工具与图片显示)。仍用同一组工具。逐张核对回执，网页的 `route=web` 与 `drawn=true` 表示浏览器已报告绘制。两条路径的 `displayed=null` 都不能证明佩戴者看到了图片。 |
-| [照片与列表](../server/jarvis/device_mcp/glasses/camera.py) | `glasses_get_photo` 接受 `latest` 或资产标识，列表支持类型、时间与分页。拍摄和读取默认交付识图 JPEG，要求原件时传 `original=true`，按 `originalPath` 或 `originalError` 核实 HEIC 是否取回。 |
+| [镜片](../server/jarvis/device_mcp/glasses/display.py) | 关闭文稿使用 `glasses_hud_page(action="close")`。投新文稿与移动游标分开处理。[全屏网页](sdk/05-display-hud-and-virtual-band.md#手动打开全屏应用)在前台就绪时接收文稿和图片。离开应用后不启动系统提词器或图片简报。逐张核对回执，网页的 `route=web` 与 `drawn=true` 表示浏览器已报告绘制。`displayed=null` 不能证明佩戴者看到了图片。 |
+| [照片与列表](../server/jarvis/device_mcp/glasses/camera.py) | `glasses_get_photo` 接受 `latest` 或资产标识，眼镜相册包含手动拍摄和已导入手机的眼镜照片。用 `glasses_list_captures` 按类型、时间和页码查找，把目标 `captureId` 作为 `capture_id` 读取。拍摄和读取默认交付识图 JPEG，要求原件时传 `original=true`，按 `originalPath` 或 `originalError` 核实 HEIC 是否取回。 |
 | [录像与历史视频](sdk/04-camera-and-media-pipeline.md#22-短视频) | `glasses_record_video` 支持 `timed`、`start`、`stop`。`glasses_get_video` 需要明确资产标识。完整文件交给 Mac，MCP 返回本地资源链接和路径。实际模型能否读取画面、使用音轨需独立验证。 |
 | 升级范围 | 原独立手机服务、单独朗读与关闭文稿、通用设备控制和手势工具不再导出。保留设备协议、手动设置和调试能力。旧记录仍可回看，升级检查见[桥接手册](sdk/07-jarvisd-bridge-and-mcp-api.md#4-现有-mcp-注册清单)。 |
 

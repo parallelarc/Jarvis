@@ -76,7 +76,7 @@ class LiveLensTest {
         assertFalse(question.matchesVoice("reply", JarvisPhase.SPEAKING))
     }
 
-    @Test fun noBrowserKeepsNativePresentationAndAttachOnlyGetsCurrentPage() {
+    @Test fun noBrowserDoesNotRespondAndAttachOnlyGetsCurrentPage() {
         assertFalse(lens.present(page))
         assertEquals("home", current.mode)
         lens.enable(true)
@@ -93,24 +93,32 @@ class LiveLensTest {
         assertFalse(lens.heartbeat(owner))
     }
 
-    @Test fun tunnelResetDefersOnlyTheLatestUnseenPageButExplicitExitDoesNot() {
+    @Test fun noWakeOnHideOrTunnelLossAndOnlyCurrentAppCanResume() {
+        var exits = 0
+        lens.onHidden = { exits++ }
+        assertFalse(lens.active())
         lens.enable(true)
+        assertFalse(lens.active())
         lens.attach(owner)
+        assertTrue(lens.active())
         lens.detach(owner)
+        assertFalse(lens.active())
+        assertEquals(0, exits)
         assertFalse(lens.present(page))
-        val first = current.revision
-        assertEquals(3500L, lens.remainingLease())
-        time += 1000
-        lens.present(page.copy(index = 1))
-        assertEquals(2500L, lens.remainingLease())
-        time += 2500
-        assertFalse(lens.pending(first))
-        assertTrue(lens.pending(current.revision))
-        lens.attach(owner)
-        lens.acknowledge(owner, current.revision)
+        time += 30_000
+        val last = page.copy(index = 2)
+        assertFalse(lens.present(last))
+        val next = Any()
+        lens.attach(next)
         lens.detach(owner, hidden = true)
-        assertFalse(lens.pending(current.revision))
-        assertEquals(0L, lens.remainingLease())
+        assertTrue(lens.active())
+        assertEquals(last, current.copy(revision = 0))
+        lens.detach(next, hidden = true)
+        assertEquals(1, exits)
+        assertFalse(lens.active())
+        assertFalse(lens.heartbeat(next))
+        assertNull(lens.picture("image"))
+        assertFalse(lens.active())
     }
 
     @Test fun lostBeforeFirstPaintAndRejectedGestureCanRecover() {
@@ -118,14 +126,13 @@ class LiveLensTest {
         lens.attach(owner)
         lens.present(page)
         val rev = current.revision
-        assertTrue(lens.pending(rev))
-        assertEquals(3500L, lens.remainingLease())
+        assertTrue(lens.active())
         time += 3501
-        assertEquals(0L, lens.remainingLease())
-        assertTrue(lens.pending(rev))
+        assertFalse(lens.active())
+        assertEquals(rev, current.revision)
         lens.attach(owner)
         assertTrue(lens.acknowledge(owner, rev))
-        assertFalse(lens.pending(rev))
+        assertTrue(lens.active())
         assertFalse(lens.step(owner, rev, "next"))
         lens.onPage = { _, _ -> true }
         assertTrue(lens.step(owner, rev, "next"))

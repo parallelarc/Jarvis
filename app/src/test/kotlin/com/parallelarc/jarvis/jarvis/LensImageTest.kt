@@ -81,14 +81,27 @@ class LensImageTest {
         assertEquals(210 to 140, imageSize(210, 140))
     }
 
-    @Test fun nativeImagesOnlyTakeIdleOrThinkingAndWebGapsCannotOverrideCaptureOrReading() {
+    @Test fun appImagesAreInvisibleToSystemCardsEvenWhileDrawing() = runBlocking {
+        val display = LensImage()
+        val photo = LensPhoto(byteArrayOf(1), true, fullScreen = true)
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            display.show({ photo }, { null }, { awaitCancellation() }, {}, {})
+        }
+        assertTrue(display.active)
+        assertNull(display.panelPhoto)
+        assertNull(display.lookup(photo.url))
+        display.dismiss()
+        job.join()
+    }
+
+    @Test fun appImagesOnlyTakeIdleOrThinkingAndWebGapsCannotOverrideCaptureOrReading() {
         for (phase in JarvisPhase.entries) {
             val expected = if (phase in listOf(JarvisPhase.IDLE, JarvisPhase.THINKING)) null else "VOICE_BUSY"
             assertEquals(expected, imageBlock(true, false, phase, true))
         }
         assertEquals("MANUAL_READING", imageBlock(true, true, JarvisPhase.IDLE, true))
         assertEquals("DISPLAY_UNAVAILABLE", imageBlock(false, false, JarvisPhase.THINKING, true))
-        assertEquals("DISPLAY_CONTROL_UNAVAILABLE", imageBlock(true, false, JarvisPhase.IDLE, false))
+        assertEquals("DISPLAY_UNAVAILABLE", imageBlock(true, false, JarvisPhase.IDLE, false))
         for (phase in listOf(JarvisPhase.STARTING, JarvisPhase.RECORDING)) {
             assertEquals("VOICE_BUSY", imageBlock(true, false, phase, true, webSpeechGap = true))
         }

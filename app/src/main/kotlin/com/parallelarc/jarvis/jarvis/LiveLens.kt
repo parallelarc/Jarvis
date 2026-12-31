@@ -38,6 +38,7 @@ internal data class LensFrame(
 class LiveLens @Inject constructor() {
     internal var now: () -> Long = { System.nanoTime() / 1_000_000L }
     internal var preview: suspend (String, JarvisChatImage) -> String? = { _, _ -> null }
+    internal var onHidden: () -> Unit = {}
     internal var onPaint: (LensFrame) -> Unit = {}
     internal var onPage: (LensFrame, String) -> Boolean = { _, _ -> false }
     internal var onInterrupt: (LensFrame) -> Boolean = { false }
@@ -49,7 +50,6 @@ class LiveLens @Inject constructor() {
     private var client: Any? = null
     private var leaseUntil = 0L
     private var drawn: LensFrame? = null
-    private var lastPaint = -1L
     private var lastInput: Long? = null
     private var imageAck: CompletableDeferred<Boolean>? = null
     private var base = LensFrame()
@@ -84,18 +84,9 @@ class LiveLens @Inject constructor() {
         client = null
         paintedVersion.value = 0
         drawn = null
-        if (hidden) leaseUntil = 0L
+        leaseUntil = 0L
+        if (hidden) onHidden()
     }
-
-    // A tunnel can reset while the browser is still visible. Keep only the last unpainted update
-    // for the remainder of the existing lease. An explicit page hide relinquishes it immediately.
-    @Synchronized internal fun remainingLease() = if (enabled) {
-        (leaseUntil - now()).coerceIn(0L, LEASE_MS)
-    } else 0L
-
-    @Synchronized internal fun pending(revision: Long) =
-        current.value.revision == revision && (!enabled || lastPaint != revision)
-
 
     @Synchronized internal fun heartbeat(owner: Any): Boolean {
         if (!enabled || client !== owner) return false
@@ -112,7 +103,6 @@ class LiveLens @Inject constructor() {
     @Synchronized internal fun acknowledge(owner: Any, revision: Long): Boolean {
         if (!heartbeat(owner) || revision != current.value.revision) return false
         drawn = current.value
-        lastPaint = revision
         onPaint(current.value)
         imageAck?.complete(true)
         return true
@@ -155,7 +145,7 @@ class LiveLens @Inject constructor() {
         return true
     }
 
-    /** True means the foreground web page owns this update. Otherwise keep using the native HUD. */
+    /** Keep one current frame for reconnect. Only a visible connected app can draw it. */
     @Synchronized internal fun present(frame: LensFrame): Boolean {
         if (!enabled) return false
         base = frame

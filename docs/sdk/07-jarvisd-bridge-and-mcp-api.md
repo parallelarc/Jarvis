@@ -129,7 +129,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 | `history.updated` | 提示刷新历史，可能来自转写完成或停止播放后的回答留档。 |
 | `mic.start`、`mic.stop`、`mic.cancel`、`earcon.play` | 收音与提示音控制。`mic.start` 可携带 `handsFree`、`autoEndpoint`、`noSpeechTimeoutSec` 和 `promptHud`。 |
 | `tts.start`、`tts.clause`、`tts.end`、`tts.interrupt` | 播报控制。手机合成使用文本分句。旧桥打断时可用 `promoteBargeTurnId` 沿用插话录音。 |
-| `hud.show`、`hud.close` | 控制提词器。分页文稿另带 `pageIndex`、`pageCount`、`turnId`，翻页指令另带 `pageAction`。 |
+| `hud.show`、`hud.close` | 控制全屏应用内文稿。分页文稿另带 `pageIndex`、`pageCount`、`turnId`，翻页指令另带 `pageAction`。 |
 | `chat.turn_started`、`chat.activity`、`chat.delta`、`chat.attachments`、`turn.summary` | 同步对话过程。`pushHud` 控制镜片输出，`listenAfter` 表示 Codex 请求续听。仅等待具体问题的原声时带 `replyTurnId`。 |
 | `conversation.end` | 按 `turnId` 结束眼镜交谈，手机用 `rpc.result` 回传 `requestId` 和 `turnId`。 |
 | `camera.*`、`glasses.control`、`band.control`、`phone.control` | 带 `requestId` 的设备请求。 |
@@ -268,7 +268,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 当手机上报 `conversationEnd = true` 时，当前眼镜原声附带 `voice_turn`，即使关闭连续追问也可结束。Codex 根据语境决定是否调用 `glasses_end_conversation`。Jarvis 不匹配告别词。用户刚回答过询问时，使用最新回复的标识。
 
-`POST /internal/glasses/end` 仅接受与处理或播报中的眼镜语音匹配的 `voiceTurn`。Mac 停止后续呈现，手机核对轮次后停播、取消本轮后续开麦、请求关闭提词器并回到待机。成功回执表示手机已处理指令。`VOICE_TURN_UNAVAILABLE` 表示轮次或设备条件不符，`END_UNCONFIRMED` 表示没有匹配的完成回执。过期请求不能影响下一轮。
+`POST /internal/glasses/end` 仅接受与处理或播报中的眼镜语音匹配的 `voiceTurn`。Mac 停止后续呈现，手机核对轮次后停播、取消本轮后续开麦、收起文稿并回到待机。成功回执表示手机已处理指令。`VOICE_TURN_UNAVAILABLE` 表示轮次或设备条件不符，`END_UNCONFIRMED` 表示没有匹配的完成回执。过期请求不能影响下一轮。
 
 这项操作不修改追问偏好、不删除历史、不重建主对话，也不打断电脑任务。与[手动阅读](05-display-hud-and-virtual-band.md#手动阅读)分别验收。核对结束后没有二次开麦和迟到播报，再唤醒时仍能正常追问。
 

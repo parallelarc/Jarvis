@@ -8,6 +8,8 @@
 
 ## 1. 唤醒与录入
 
+仅在[眼镜全屏应用](05-display-hud-and-virtual-band.md#手动打开全屏应用)处于前台并保持心跳时接受唤醒。手机在唤醒检测、启动麦克风、首帧确认和自动追问前分别核对。退出后不响应唤醒，已交给 Codex 的任务继续执行。
+
 [JarvisBridge.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 在 `ensureGlassesWakeArmed` 中检查设备和录入状态。设备设置读写必须遵守[去重与保护条件](06-settings-and-mobileconfig.md)。
 
 | 设置键 | 接管要求 |
