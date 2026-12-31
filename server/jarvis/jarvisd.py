@@ -740,7 +740,7 @@ class JarvisHubState:
         self.pending_rpc: dict[str, asyncio.Future] = {}
         self.asset_receivers: dict[str, AssetReceiver] = {}
         self.media_uploads: dict[str, MediaUpload] = {}
-        self.media_downloads: dict[str, tuple[str, str, bytes]] = {}
+        self.media_downloads: dict[str, tuple[object, str, bytes]] = {}
         self.archive = VoiceArchive(self.audio_cache_dir)
         self._upload_lock = asyncio.Lock()
         self._awaiting_registry: set[str] = set()
@@ -2727,12 +2727,12 @@ class JarvisHubState:
         self.pending_rpc[req_id] = fut
         upload = None
         if image is not None:
-            peer = self.bridge_ws.client.host if self.bridge_ws.client else ""
+            peer = _media_peer(self.bridge_ws)
             fields["mediaTicket"] = secrets.token_urlsafe(32)
             fields["imageBytes"] = len(image)
             self.media_downloads[req_id] = (peer, fields["mediaTicket"], image)
         elif self.device.get("mediaHttp") and carries_media(msg_type, fields):
-            peer = self.bridge_ws.client.host if self.bridge_ws.client else ""
+            peer = _media_peer(self.bridge_ws)
             upload = MediaUpload(peer, receiver, fields.get("captureId", ""))
             self.media_uploads[req_id] = upload
             fields["mediaTicket"] = upload.ticket
@@ -2747,7 +2747,10 @@ class JarvisHubState:
                 return await asyncio.wait_for(fut, timeout=timeout)
             except asyncio.TimeoutError:
                 if upload:
-                    return {"ok": False, "error": "MEDIA_UPLOAD_TIMEOUT"}
+                    failure = {"ok": False, "error": "MEDIA_UPLOAD_TIMEOUT"}
+                    if upload.expected:
+                        failure["captureId"] = upload.expected
+                    return failure
                 raise
         finally:
             self.pending_rpc.pop(req_id, None)
@@ -2758,6 +2761,12 @@ class JarvisHubState:
                 # Never close the destination under a worker writing the last block.
                 async with upload.lock:
                     pass
+
+
+def _media_peer(connection: Request | WebSocket) -> object:
+    # Only the paired HTTPS/WSS listener authenticates a dedicated phone credential.
+    # A new TCP connection may choose a different IPv6 address from the control socket.
+    return connection.scope.get("jarvis_paired_phone") or (connection.client.host if connection.client else "")
 
 
 def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Starlette:
@@ -2795,7 +2804,7 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
         if not (upload or download) or not future or future.done():
             return JSONResponse({"error": "TRANSFER_NOT_ACTIVE"}, status_code=404)
         peer, expected = (upload.peer, upload.ticket) if upload else download[:2]
-        if (not request.client or peer != request.client.host or not ticket.isascii()
+        if (not request.client or peer != _media_peer(request) or not ticket.isascii()
                 or not secrets.compare_digest(ticket, expected)):
             return JSONResponse({"error": "TRANSFER_NOT_ACTIVE"}, status_code=404)
         if err := await asyncio.to_thread(require_auth, request):

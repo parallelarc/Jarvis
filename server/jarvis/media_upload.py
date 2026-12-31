@@ -22,7 +22,7 @@ def carries_media(kind: str, fields: dict) -> bool:
 class MediaUpload:
     """Keep the last block idempotent if the HTTP response was lost. Never buffer a movie in memory."""
 
-    def __init__(self, peer: str, asset: AssetReceiver | None, capture_id: str = ""):
+    def __init__(self, peer: object, asset: AssetReceiver | None, capture_id: str = ""):
         self.peer = peer
         self.ticket = secrets.token_urlsafe(32)
         self.lock = asyncio.Lock()

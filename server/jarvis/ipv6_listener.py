@@ -95,6 +95,8 @@ def phone_only(app, state, *, phone_token: str | None = None):
     """Never expose localhost controls, query credentials or token-free discovery via this listener."""
     from starlette.responses import Response
 
+    # Scoped to this listener. Never derive identity from a client-supplied header.
+    paired_phone = object()
     get_paths = {"/api/v1/health", "/api/v1/status", "/api/v1/history", "/api/v1/media"}
     post_paths = {"/api/v1/media", "/api/v1/hud/page", "/api/v1/chat/audio"}
 
@@ -122,7 +124,7 @@ def phone_only(app, state, *, phone_token: str | None = None):
         if phone_token is not None:
             # Only translate a phone credential after checking the public route allowlist.
             clean = [(k, v) for k, v in scope["headers"] if k != b"authorization"]
-            scope = dict(scope, headers=clean + [(b"authorization", b"Bearer " + state.token.encode())])
+            scope = dict(scope, jarvis_paired_phone=paired_phone, headers=clean + [(b"authorization", b"Bearer " + state.token.encode())])
         await app(scope, receive, send)
 
     return gate
@@ -157,7 +159,7 @@ def bridge_server(config, state, endpoint: Endpoint | None, *, phone_token: str 
                 listener = await loop.create_server(
                     lambda: secured.http_protocol_class(config=secured, server_state=self.server_state,
                                                        app_state=self.lifespan.state, _loop=loop),
-                    sock=sock, ssl=tls, ssl_handshake_timeout=10,
+                    sock=sock, ssl=tls, ssl_handshake_timeout=10, ssl_shutdown_timeout=3,
                 )
                 self.servers.append(listener)
                 state.ipv6_url = endpoint.url

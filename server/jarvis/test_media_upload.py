@@ -14,6 +14,7 @@ from starlette.testclient import TestClient
 
 from device_mcp.glasses import camera
 from jarvisd import JarvisHubState, create_app
+from ipv6_listener import phone_only
 from media_upload import MAX_CHUNK
 from test_jarvis import (AUTH, BRIDGE_URL, PHONE_DEVICE_STATE, TEST_TOKEN, BridgeLog, FakeSpeechEngine,
                          VoiceCaptureCodex, _fake_sof0_jpeg, _upload)
@@ -31,12 +32,28 @@ class MediaTests(unittest.TestCase):
         self.enterContext(patch("jarvisd.PHOTO_CACHE_DIR", self.root / "photos"))
         self.state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=VoiceCaptureCodex(),
                                     audio_cache_dir=self.root / "audio")
-        self.client = self.enterContext(TestClient(create_app(self.state)))
+        app = create_app(self.state)
+        public = phone_only(app, self.state, phone_token="test-phone-only")
+        self.paired = False
+
+        async def route(scope, receive, send):
+            if self.paired and scope.get("path") in ("/ws/bridge", MEDIA):
+                # A long-lived control socket can outlive the preferred IPv6 address.
+                host = "2001:db8::1" if scope["type"] == "websocket" else "2001:db8::2"
+                await public(dict(scope, client=(host, 1234)), receive, send)
+            else:
+                await app(scope, receive, send)
+
+        self.client = self.enterContext(TestClient(route))
         self.pool = self.enterContext(ThreadPoolExecutor(3))
         self.connect()
 
     def connect(self):
-        self.ws = self.enterContext(self.client.websocket_connect(BRIDGE_URL))
+        if self.paired:
+            self.ws = self.enterContext(self.client.websocket_connect(
+                "/ws/bridge", headers={"Authorization": "Bearer test-phone-only"}))
+        else:
+            self.ws = self.enterContext(self.client.websocket_connect(BRIDGE_URL))
         self.log = BridgeLog(self.ws)
         self.ws.send_json({**PHONE_DEVICE_STATE, "assetTransfer": True, "mediaHttp": True})
         self.ws.send_json({"type": "ping"})
@@ -99,6 +116,21 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(result["voiceTurn"], "original-turn")
         self.assertEqual(Path(result["videoPath"]).read_bytes(), raw)
         self.assertEqual(len(self.state.codex.asked_audio), 1)
+
+    def test_paired_ipv6_rotation_keeps_ticket_scoped_to_phone_listener(self):
+        self.paired = True
+        self.connect()
+        self.start("fetch_hd", "camera.fetch_hd", captureId="one")
+        raw = _fake_sof0_jpeg(1200, 1600)
+        self.assertEqual(self.send(raw), 401)  # Local token on public listener.
+        self.paired = False
+        self.assertEqual(self.send(raw, **{"X-Jarvis-Paired-Phone": "1"}), 404)
+        self.paired = True
+        self.headers["Authorization"] = "Bearer test-phone-only"
+        self.assertEqual(self.send(raw, **{"X-Jarvis-Ticket": "wrong"}), 404)
+        self.assertEqual(self.send(raw), 200)
+        self.assertTrue(self.finish(**receipt(raw, captureId="one"))["ok"])
+        self.assertEqual(self.send(raw), 404)
 
     def test_jpeg_retries_across_bridge_replacement_and_rejects_wrong_blocks(self):
         raw = _fake_sof0_jpeg(1200, 1600) + bytes(120000)
