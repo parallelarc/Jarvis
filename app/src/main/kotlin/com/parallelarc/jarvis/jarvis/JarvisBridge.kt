@@ -469,6 +469,7 @@ class JarvisBridge @Inject constructor(
     @Volatile private var bgSyncJob: Job? = null
     @Volatile private var activeWakeInteractionId: String = ""
     @Volatile private var resumeWake: Job? = null
+    @Volatile private var cameraPause: LiveLens.CameraCover? = null
     @Volatile private var activeWakeTurnId: String = ""
     @Volatile private var bargeMonitorJob: Job? = null
     @Volatile private var bargePromotedTurnId: String = ""
@@ -480,7 +481,10 @@ class JarvisBridge @Inject constructor(
             fun belongs() = _history.value.any { it.turnId == turn && photo in it.images }
             if (!belongs()) null else loadChatPhoto(photo.filename)?.takeIf { belongs() }?.let { lensPreview(it) }
         }
-        liveLens.onPaint = { frame -> voiceTiming?.painted(frame, SystemClock.elapsedRealtime()) }
+        liveLens.onPaint = { frame ->
+            voiceTiming?.painted(frame, SystemClock.elapsedRealtime())
+            cameraPause?.let { finishCameraPause(it, painted = true) }
+        }
         liveLens.onHidden = {
             resumeWake?.cancel()
             Log.i("JarvisResume", "page hidden, asleep=${virtualBand.displayAsleep}")
@@ -489,7 +493,20 @@ class JarvisBridge @Inject constructor(
             val state = _state.value
             when (state.phase) {
                 JarvisPhase.STARTING, JarvisPhase.RECORDING -> cancelHiddenMic(state.turnId)
-                JarvisPhase.SPEAKING -> stopPresentation(state.turnId)
+                JarvisPhase.THINKING, JarvisPhase.SPEAKING -> {
+                    val cover = liveLens.cameraCover(state.turnId)
+                    val speech = phoneSpeech
+                    if (cover != null && !virtualBand.displayAsleep && presentation.allows(state.turnId) &&
+                        speakerJob?.isActive != true && (speech == null || speech.turnId == state.turnId && speech.pauseForCamera())
+                    ) {
+                        cameraPause = cover
+                        Log.i("JarvisResume", "camera overlay paused")
+                        scope.launch {
+                            delay(12_000L)
+                            synchronized(liveLens) { finishCameraPause(cover, painted = false) }
+                        }
+                    } else if (state.phase == JarvisPhase.SPEAKING) stopPresentation(state.turnId)
+                }
                 else -> Unit
             }
         }
@@ -710,6 +727,22 @@ class JarvisBridge @Inject constructor(
 
     private fun hasGlasses(): Boolean = connection.state.value.let {
         glassesAvailable(it.link == LinkState.READY, it.device?.mount, it.device?.hinge)
+    }
+
+    // Called under the lens lock. A late timer cannot restart audio or stop a newer turn.
+    private fun finishCameraPause(cover: LiveLens.CameraCover, painted: Boolean) {
+        if (cameraPause !== cover) return
+        val turn = cover.turn
+        val resume = painted && liveLens.canResumeCamera(cover, _state.value.turnId) &&
+            hasGlasses() && !virtualBand.displayAsleep && presentation.allows(turn)
+        Log.i("JarvisResume", "camera overlay resumed=$resume")
+        if (resume) {
+            cameraPause = null
+            phoneSpeech?.takeIf { it.turnId == turn }?.resumeAfterCamera()
+        } else {
+            if (_state.value.turnId == turn || phoneSpeech?.turnId == turn) stopPresentation(turn)
+            cameraPause = null
+        }
     }
 
     private fun stopPresentation(turnId: String, notify: Boolean = true) {
@@ -1742,7 +1775,8 @@ class JarvisBridge @Inject constructor(
             }
             "tts.start" -> synchronized(liveLens) {
                 val turnId = msg.optString("turnId")
-                if (!liveLens.active() || !hasGlasses() || !presentation.allows(turnId)) {
+                val paused = cameraPause?.turn == turnId && _state.value.turnId == turnId && msg.optString("mode") == "phone"
+                if ((!liveLens.active() && !paused) || !hasGlasses() || !presentation.allows(turnId)) {
                     stopPresentation(turnId)
                     return
                 }
@@ -3253,7 +3287,7 @@ class JarvisBridge @Inject constructor(
         @Volatile private var hadSpeakableClause = false
         @Volatile private var lastClauseError: Throwable? = null
         @Volatile private var trackBroken = false
-        private var playing = false
+        @Volatile private var playing = false
         private var playThresholdBytes = PHONE_SPEECH_PREBUFFER_BYTES
         private var lastUnderruns = 0
         private var hudFollower: Job? = null
@@ -3283,7 +3317,7 @@ class JarvisBridge @Inject constructor(
                 onFinished = { drainJob = scope.launch { drainAndFinish() } },
             )
             // Voice previews have no conversation to interrupt and need no microphone.
-            if (notifyServerDone && _config.value.fullDuplexBargeIn) startBargeInMonitor(turnId)
+            if (notifyServerDone && _config.value.fullDuplexBargeIn && !cameraPaused()) startBargeInMonitor(turnId)
             bargeMonitor = bargeMonitorJob
             if (syncHud) startHudFollower()
             idleWatchdog = scope.launch {
@@ -3358,7 +3392,26 @@ class JarvisBridge @Inject constructor(
             }
         }
 
-        private fun startPlayback(t: AudioTrack) {
+        private fun cameraPaused() = notifyServerDone && cameraPause?.turn == turnId
+
+        fun pauseForCamera(): Boolean {
+            if (!notifyServerDone || cancelled.get() || endRequested) return false
+            if (playing && runCatching { track?.pause() }.isFailure) return false
+            if (bargeMonitor != null && bargeMonitorJob === bargeMonitor) stopBargeInMonitor()
+            return true
+        }
+
+        fun resumeAfterCamera() {
+            if (cancelled.get()) return
+            if (playing || writtenBytes >= playThresholdBytes) track?.let { startPlayback(it) }
+            if (!endRequested && _config.value.fullDuplexBargeIn) {
+                startBargeInMonitor(turnId)
+                bargeMonitor = bargeMonitorJob
+            }
+        }
+
+        private fun startPlayback(t: AudioTrack): Unit = synchronized(liveLens) {
+            if (cancelled.get() || cameraPaused()) return
             runCatching { t.play() }
             playing = true
             // Sample until the first advancing head, even for a single page or a disabled HUD.
@@ -3381,6 +3434,7 @@ class JarvisBridge @Inject constructor(
             runCatching { t.playbackHeadPosition.toLong() and 0xFFFFFFFFL }.getOrDefault(0L)
 
         private suspend fun write(pcm: ByteArray) {
+            while (cameraPaused() && !cancelled.get()) delay(40L)
             if (cancelled.get() || trackBroken) return
             lastActivityMs = SystemClock.elapsedRealtime()
             if (pcm.isNotEmpty()) timing?.pcm(lastActivityMs)
@@ -3433,6 +3487,7 @@ class JarvisBridge @Inject constructor(
         private suspend fun drainAndFinish() {
             var shouldAutoFollowUp = false
             try {
+                while (cameraPaused() && !cancelled.get()) delay(40L)
                 if (cancelled.get()) return
                 val t = track
                 val expected = writtenBytes / 2L
@@ -3684,9 +3739,26 @@ class JarvisBridge @Inject constructor(
 
     private suspend fun handleCameraSnap(ws: WebSocket, requestId: String, highRes: Boolean, forAiContext: Boolean, upload: MediaTransfer) {
         if (assetTransfer.busy) return sendCameraError(ws, requestId, "CAMERA_BUSY")
+        val turn = _state.value.turnId
         val payload = captureBackgroundIspPhotoPayload(highRes = highRes, forAiContext = forAiContext)
+        val progress = synchronized(liveLens) {
+            val state = _state.value
+            val frame = liveLens.frames.value
+            if (payload.optBoolean("ok") && state.turnId == turn && presentation.allows(turn) &&
+                _config.value.hudEnabled && !localHudManualOverride && frame.matchesVoice(turn, state.phase) &&
+                frame.mode in setOf("think", "stream", "speak")
+            ) {
+                showFrame(LensFrame("think", "正在上传照片", turn = turn))
+                liveLens.frames.value.revision
+            } else null
+        }
         // Preserve the handle even when the shutter worked but the original cannot be imported.
         sendImages(ws, requestId, payload, upload)
+        synchronized(liveLens) {
+            if (progress == liveLens.frames.value.revision && _state.value.turnId == turn && presentation.allows(turn)) {
+                showFrame(LensFrame("think", "等待 Jarvis 回复", turn = turn))
+            }
+        }
     }
 
     private suspend fun cameraMicReady() = awaitCameraMic {
@@ -3753,8 +3825,11 @@ class JarvisBridge @Inject constructor(
             }
 
             val shutterBudgetMs = if (glassesConfig.state.value.values[ROBUSTA] == true) 1_800L else 600L
+            val turn = _state.value.turnId
+            liveLens.expectCamera(turn)
             checkShutter("robusta_shutter", shutter.photo(timeoutMs = shutterBudgetMs))?.let { return it }
             if (isDisplay && connection.state.value.device?.mount == "DON") {
+                liveLens.expectCamera(turn)
                 val band = virtualBand.triggerAsyncInstantCapture(timeoutMs = 650L)
                 checkShutter(band.getOrNull() ?: "band_instant_action_capture", band.isSuccess)?.let { return it }
             }

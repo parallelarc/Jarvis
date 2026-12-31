@@ -85,7 +85,11 @@ internal class MediaTransfer(
                 if (!allowed()) throw MediaFailure("BRIDGE_CHANGED")
                 val start = System.nanoTime()
                 val response = try {
-                    client.newCall(request).executeBlock(download = data == null)
+                    // The OS can buffer the entire POST before the peer has received it.
+                    val sender = if (!done && data != null && data.size > 128 * 1024) {
+                        client.newBuilder().readTimeout(50, TimeUnit.SECONDS).build()
+                    } else client
+                    sender.newCall(request).executeBlock(download = data == null)
                 } catch (_: javax.net.ssl.SSLPeerUnverifiedException) {
                     throw MediaFailure("MEDIA_TLS_FAILED")
                 } catch (e: IOException) {
@@ -129,7 +133,13 @@ internal class MediaTransfer(
         repeat(frames?.length() ?: 1) { index ->
             val frame = frames?.getJSONObject(index) ?: result
             val bytes = frame.remove("jpegBytes") as ByteArray
-            file(bytes.inputStream(), frame, index)
+            // A vision JPEG normally fits in one acknowledged request. Don't probe the
+            // round-trip time with many small writes for an already bounded payload.
+            if (bytes.size <= ASSET_CHUNK_BYTES) {
+                streamAsset(bytes.inputStream(), frame) { offset, data -> exchange(index.toString(), offset, data) }
+            } else {
+                file(bytes.inputStream(), frame, index)
+            }
         }
         finish(result)
     }

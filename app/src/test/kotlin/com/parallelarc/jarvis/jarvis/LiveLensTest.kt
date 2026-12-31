@@ -14,6 +14,47 @@ class LiveLensTest {
     private val page = LensFrame("speak", "测试", 0, 3, "one")
     private val current get() = lens.frames.value
 
+    @Test fun cameraCoverRequiresTheSameTurnAndFreshPaintOnTheOriginalPage() {
+        lens.enable(true)
+        lens.attach(owner, "camera")
+        lens.present(page)
+        lens.acknowledge(owner, current.revision)
+        lens.expectCamera("one")
+        lateinit var cover: LiveLens.CameraCover
+        lens.onHidden = {
+            assertNull(lens.cameraCover("other"))
+            cover = checkNotNull(lens.cameraCover("one"))
+        }
+        lens.detach(owner, hidden = true)
+        assertNull(lens.cameraCover("one"))
+        lens.attach(owner, "camera")
+        assertFalse(lens.canResumeCamera(cover, "one"))
+        lens.acknowledge(owner, current.revision)
+        assertFalse(lens.canResumeCamera(cover, "other"))
+        assertTrue(lens.canResumeCamera(cover, "one"))
+        lens.attach(owner, "new")
+        lens.acknowledge(owner, current.revision)
+        assertFalse(lens.canResumeCamera(cover, "one"))
+        time += 12_001L
+        lens.attach(owner, "camera")
+        lens.acknowledge(owner, current.revision)
+        assertFalse(lens.canResumeCamera(cover, "one"))
+    }
+
+    @Test fun ordinaryExitAndLateHideCannotPauseForCamera() {
+        lens.enable(true)
+        var hides = 0
+        lens.onHidden = { hides++; assertNull(lens.cameraCover("one")) }
+        repeat(2) {
+            lens.attach(owner, "camera")
+            lens.acknowledge(owner, current.revision)
+            if (it == 1) lens.expectCamera("one")
+            time += 3_001L
+            lens.detach(owner, hidden = true)
+        }
+        assertEquals(2, hides)
+    }
+
     @Test fun localChoiceUsesNormalSwipesWithoutSendingAnAnswerToTheConversation() = runBlocking {
         lens.enable(true)
         lens.attach(owner)

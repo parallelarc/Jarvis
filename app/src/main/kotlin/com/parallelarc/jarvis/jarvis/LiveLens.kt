@@ -50,6 +50,8 @@ class LiveLens @Inject constructor() {
     private var client: Any? = null
     private var pageId: String? = null
     private var hiddenPage: Pair<String, Long>? = null
+    private var shutter: CameraCover? = null
+    internal class CameraCover(val turn: String, val page: String, val deadline: Long)
     private var leaseUntil = 0L
     private var drawn: LensFrame? = null
     private var lastInput: Long? = null
@@ -77,6 +79,7 @@ class LiveLens @Inject constructor() {
         if (!enabled) return
         client = owner
         pageId = page
+        shutter = null
         hiddenPage = null
         paintedVersion.value = 0
         drawn = null
@@ -92,7 +95,22 @@ class LiveLens @Inject constructor() {
         drawn = null
         leaseUntil = 0L
         if (hidden) onHidden()
+        shutter = null
     }
+
+    // Only the first hide immediately following our shutter can be a camera overlay.
+    @Synchronized internal fun expectCamera(turn: String) {
+        shutter = pageId?.takeIf { active() && turn.isNotBlank() }?.let { CameraCover(turn, it, now() + 3_000L) }
+    }
+
+    @Synchronized internal fun cameraCover(turn: String): CameraCover? {
+        val shot = shutter ?: return null
+        if (shot.turn != turn || shot.page != hiddenPage?.first || now() > shot.deadline) return null
+        return CameraCover(turn, shot.page, now() + 12_000L)
+    }
+
+    @Synchronized internal fun canResumeCamera(cover: CameraCover, turn: String) =
+        cover.turn == turn && now() <= cover.deadline && resumed(cover.page)
 
     // Screen state and visibility travel on different channels. A prior exit or a dead socket
     // cannot arm a later sleep. A different document must never inherit the wake.
@@ -192,6 +210,7 @@ class LiveLens @Inject constructor() {
     }
 
     @Synchronized internal fun clear() {
+        shutter = null
         hiddenPage = null
         drawn = null
         base = LensFrame()
