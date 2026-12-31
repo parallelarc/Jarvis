@@ -121,6 +121,53 @@ class LiveLensTest {
         assertFalse(lens.active())
     }
 
+    @Test fun onlySleepCoincidentWithHideCanResumeTheSamePaintedDocument() {
+        time = 2000
+        lens.enable(true)
+        lens.attach(owner, "a")
+        assertTrue(lens.acknowledge(owner, current.revision))
+        lens.detach(owner, hidden = true)
+        assertNull(lens.sleepingPage(null))
+        assertNull(lens.sleepingPage(3000)) // exit before a later sleep
+        assertNull(lens.sleepingPage(100))
+        time += 60_000
+        assertEquals("a", lens.sleepingPage(2300))
+        assertEquals("a", lens.sleepingPage(1700))
+        assertFalse(lens.resumed("a"))
+        val next = Any()
+        lens.attach(next, "a")
+        assertNull(lens.sleepingPage(2000))
+        assertFalse(lens.resumed("a"))
+        assertFalse(lens.acknowledge(owner, current.revision))
+        assertTrue(lens.acknowledge(next, current.revision))
+        assertTrue(lens.resumed("a"))
+        assertFalse(lens.resumed("other"))
+        time += 3501
+        assertFalse(lens.resumed("a"))
+        lens.detach(next, hidden = true)
+        assertNull(lens.sleepingPage(time))
+    }
+
+    @Test fun missingPageIdentityUnpaintedPagesTunnelLossAndDisconnectCannotArmWake() {
+        lens.enable(true)
+        lens.attach(owner)
+        lens.acknowledge(owner, current.revision)
+        lens.detach(owner, hidden = true)
+        assertNull(lens.sleepingPage(time))
+        lens.attach(owner, "a")
+        lens.detach(owner, hidden = true)
+        assertNull(lens.sleepingPage(time))
+        lens.attach(owner, "a")
+        lens.acknowledge(owner, current.revision)
+        lens.detach(owner)
+        assertNull(lens.sleepingPage(time))
+        lens.attach(owner, "a")
+        lens.acknowledge(owner, current.revision)
+        lens.detach(owner, hidden = true)
+        lens.clear()
+        assertNull(lens.sleepingPage(time))
+    }
+
     @Test fun lostBeforeFirstPaintAndRejectedGestureCanRecover() {
         lens.enable(true)
         lens.attach(owner)

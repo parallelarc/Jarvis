@@ -23,7 +23,7 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
         static OPEN = 1;
         readyState = 1;
         sent = [];
-        constructor() { clients.push(this); queueMicrotask(() => this.onopen()); }
+        constructor(url) { this.page = new URL(url).searchParams.get("page"); clients.push(this); queueMicrotask(() => this.onopen()); }
         send(raw) { this.sent.push(raw); }
         close() { this.readyState = 3; this.onclose(); }
         frame(f) { this.onmessage({data:JSON.stringify(f)}); }
@@ -218,6 +218,9 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
     });
     assert.equal((await draw('当前',102,{mode:'read',index:1})).text,'当前');
     assert.equal(await page.locator('#detail').innerText(),'2 / 2');
+    const ids = await page.evaluate(() => clients.map(c => c.page));
+    assert.match(ids[0], /^[a-f0-9]{32}$/);
+    assert.equal(ids[1], ids[0]);
     assert.deepEqual(await page.evaluate(() => clients[1].sent.filter(s => !s.startsWith('ping:'))),['ready','draw:102']);
     await page.evaluate(() => {
       clients[1].frame({mode:'think',text:'',revision:103});

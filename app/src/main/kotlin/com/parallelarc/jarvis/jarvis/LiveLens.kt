@@ -48,6 +48,8 @@ class LiveLens @Inject constructor() {
     private val paintedVersion = MutableStateFlow(0)
     internal val contentVersion = paintedVersion.asStateFlow()
     private var client: Any? = null
+    private var pageId: String? = null
+    private var hiddenPage: Pair<String, Long>? = null
     private var leaseUntil = 0L
     private var drawn: LensFrame? = null
     private var lastInput: Long? = null
@@ -71,9 +73,11 @@ class LiveLens @Inject constructor() {
     @Synchronized internal fun isOwner(owner: Any) = enabled && client === owner
 
     // Ready is sent only by a visible page. Older sockets cannot renew, turn or dismiss its replacement.
-    @Synchronized internal fun attach(owner: Any) {
+    @Synchronized internal fun attach(owner: Any, page: String? = null) {
         if (!enabled) return
         client = owner
+        pageId = page
+        hiddenPage = null
         paintedVersion.value = 0
         drawn = null
         leaseUntil = now() + LEASE_MS
@@ -81,12 +85,23 @@ class LiveLens @Inject constructor() {
 
     @Synchronized internal fun detach(owner: Any, hidden: Boolean = false) {
         if (client !== owner) return
+        hiddenPage = if (hidden && active() && drawn != null) pageId?.let { it to now() } else null
+        pageId = null
         client = null
         paintedVersion.value = 0
         drawn = null
         leaseUntil = 0L
         if (hidden) onHidden()
     }
+
+    // Screen state and visibility travel on different channels. A prior exit or a dead socket
+    // cannot arm a later sleep. A different document must never inherit the wake.
+    @Synchronized internal fun sleepingPage(sleptAt: Long?): String? {
+        val (page, hiddenAt) = hiddenPage ?: return null
+        return page.takeIf { enabled && sleptAt != null && hiddenAt - sleptAt in -500L..1_500L }
+    }
+
+    @Synchronized internal fun resumed(page: String) = active() && pageId == page && drawn != null
 
     @Synchronized internal fun heartbeat(owner: Any): Boolean {
         if (!enabled || client !== owner) return false
@@ -177,6 +192,7 @@ class LiveLens @Inject constructor() {
     }
 
     @Synchronized internal fun clear() {
+        hiddenPage = null
         drawn = null
         base = LensFrame()
         imageAck?.complete(false)

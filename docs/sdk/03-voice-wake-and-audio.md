@@ -8,7 +8,7 @@
 
 ## 1. 唤醒与录入
 
-仅在[眼镜全屏应用](05-display-hud-and-virtual-band.md#手动打开全屏应用)处于前台并保持心跳时接受唤醒。手机在唤醒检测、启动麦克风、首帧确认和自动追问前分别核对。退出后不响应唤醒，已交给 Codex 的任务继续执行。
+[眼镜全屏应用](05-display-hud-and-virtual-band.md#手动打开全屏应用)处于前台并保持心跳时可直接唤醒。镜片自然熄屏后，唤醒词先触发[原页恢复](05-display-hud-and-virtual-band.md#镜片休眠恢复)，听到就绪音再提问。手机在唤醒检测、启动麦克风、首帧确认和自动追问前分别核对。退出后不响应唤醒，已交给 Codex 的任务继续执行。
 
 [JarvisBridge.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 在 `ensureGlassesWakeArmed` 中检查设备和录入状态。设备设置读写必须遵守[去重与保护条件](06-settings-and-mobileconfig.md)。
 
@@ -50,7 +50,7 @@
 ## 2. 从触发到可以说话
 
 1. [Assistant.kt](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 在 `svc15` 处理 `MT_START_INTERACTION (1023)` 等触发。按交互标识去重，接管时停用旧版内置回复路径，避免两个回复器争用同一轮。
-2. 检测唤醒后进入准备状态。立即请求 `dismissNativeWakeOverlayNow` 收起原生浮层，关闭事件之间不要人为插入延时。发送关闭请求与浮层实际消失是两个观察点。
+2. 前台检测唤醒后进入准备状态。休眠时先等待屏幕和原页恢复，再进入准备状态。两种路径均在检测时立即请求 `dismissNativeWakeOverlayNow` 收起原生浮层，关闭事件之间不要人为插入延时。发送关闭请求与浮层实际消失是两个观察点。
 3. `interceptWakeOnce` 记录已接管的交互。`Assistant.kt` 对相应的 `MT_STREAM_AUDIO` 有忽略分支。`JarvisBridge.handleHardwareWakeDismissedReady` 启动 `streamContinuous`，仅从眼镜收音。
 4. **收到当前轮次的首帧真实非零 PCM 后**，`notifyMicLive` 才能通知 `mic.started`、播放就绪提示并按设置显示「正在听」。手机在本地更新计时，Mac 不代推收音提示。`wake.detected`、开麦请求或上一轮的迟到回执均不算就绪。
 

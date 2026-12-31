@@ -468,6 +468,7 @@ class JarvisBridge @Inject constructor(
     private val programmaticCapturesInFlight = AtomicInteger(0)
     @Volatile private var bgSyncJob: Job? = null
     @Volatile private var activeWakeInteractionId: String = ""
+    @Volatile private var resumeWake: Job? = null
     @Volatile private var activeWakeTurnId: String = ""
     @Volatile private var bargeMonitorJob: Job? = null
     @Volatile private var bargePromotedTurnId: String = ""
@@ -481,6 +482,8 @@ class JarvisBridge @Inject constructor(
         }
         liveLens.onPaint = { frame -> voiceTiming?.painted(frame, SystemClock.elapsedRealtime()) }
         liveLens.onHidden = {
+            resumeWake?.cancel()
+            Log.i("JarvisResume", "page hidden, asleep=${virtualBand.displayAsleep}")
             cancelScheduledFollowUp()
             requestedFollowUp = null
             val state = _state.value
@@ -1072,7 +1075,8 @@ class JarvisBridge @Inject constructor(
             }
             assistant.jarvisWakeInterceptor = object : JarvisWakeInterceptor {
                 override val active: Boolean
-                    get() = _config.value.enabled && _config.value.handsFreeWake && hasDestination() && liveLens.active()
+                    get() = _config.value.enabled && _config.value.handsFreeWake && hasDestination() &&
+                        (liveLens.active() || sleepingPage() != null)
 
                 override fun onWakeDetected(interactionId: String, customWakePhrase: String?) {
                     handleHardwareWakeDetected(interactionId, customWakePhrase)
@@ -2741,6 +2745,8 @@ class JarvisBridge @Inject constructor(
     }
 
     private fun stopLocalMic() {
+        resumeWake?.cancel()
+        resumeWake = null
         cancelScheduledFollowUp()
         activeQuestion = null
         activeTurnIsFollowUp = false
@@ -2763,7 +2769,17 @@ class JarvisBridge @Inject constructor(
         activeTurnEndpointer = null
     }
 
+    private fun sleepingPage(): String? {
+        if (!virtualBand.state.value.ready || connection.state.value.device?.mount != "DON") return null
+        return liveLens.sleepingPage(virtualBand.displaySleptAt)
+    }
+
     private fun handleHardwareWakeDetected(interactionId: String, customWakePhrase: String?): Unit = synchronized(liveLens) {
+        if (resumeWake?.isActive == true || virtualBand.displayAsleep) return
+        beginForegroundWake(interactionId, customWakePhrase)
+    }
+
+    private fun beginForegroundWake(interactionId: String, customWakePhrase: String?) {
         if (!liveLens.active() || !hasGlasses() || !_config.value.enabled || !hasDestination()) return
         cancelScheduledFollowUp()
         networkHints?.notifyChange()
@@ -2801,7 +2817,35 @@ class JarvisBridge @Inject constructor(
     }
 
     private fun handleHardwareWakeDismissedReady(interactionId: String, customWakePhrase: String?): Unit = synchronized(liveLens) {
-        if (interactionId != activeWakeInteractionId) return
+        if (interactionId == activeWakeInteractionId) return startDetectedWake(interactionId)
+        val page = sleepingPage() ?: return
+        if (resumeWake?.isActive == true || !hasGlasses()) return
+        // Dismiss the native overlay first. No voice turn, earcon or microphone until the
+        // sleeping document itself acknowledges a new draw on its foreground socket.
+        resumeWake = scope.launch {
+            Log.i("JarvisResume", "requesting screen wake")
+            if (sleepingPage() != page) return@launch
+            virtualBand.wakeScreenOnly()
+            val ready = withTimeoutOrNull(4_000L) {
+                while (virtualBand.displayAsleep || !liveLens.resumed(page)) delay(40L)
+                true
+            }
+            synchronized(liveLens) {
+                if (!isActive || ready != true || !liveLens.resumed(page) || virtualBand.displayAsleep ||
+                    !hasGlasses() || !_config.value.handsFreeWake || connection.state.value.device?.mount != "DON"
+                ) {
+                    Log.i("JarvisResume", "wake expired, asleep=${virtualBand.displayAsleep} visible=${liveLens.active()}")
+                    return@launch
+                }
+                resumeWake = null
+                Log.i("JarvisResume", "original page redrawn")
+                beginForegroundWake(interactionId, customWakePhrase)
+                if (activeWakeInteractionId == interactionId) startDetectedWake(interactionId)
+            }
+        }
+    }
+
+    private fun startDetectedWake(interactionId: String) {
         val tid = activeWakeTurnId.ifBlank { interactionId.replace("-", "").take(8) }
         rememberVoiceConversationTurn(tid)
         activeWakeInteractionId = ""
