@@ -6,7 +6,7 @@
 
 ## 运行条件
 
-首次安装需要联网和私有仓库读取权限。Mac 使用日常登录账号，Linux 首次自动配置面向 Ubuntu 24.04、systemd 和有 sudo 权限的管理员。两端都支持 x86_64、ARM64。已有仓库时执行 `./install.sh --start`。首次的 GitHub、Codex、Tailscale 登录和手机绑定按终端提示完成。保留已有账号和主对话。
+首次安装需要联网和仓库读取权限。Mac 使用日常登录账号，Linux 首次自动配置面向 Ubuntu 24.04、systemd 和有 sudo 权限的管理员。两端都支持 x86_64、ARM64。已有仓库时执行 `./install.sh --start`。首次的 Codex、Tailscale 登录和手机绑定按终端提示完成。保留已有账号和主对话。
 
 | 命令 | 行为 |
 | --- | --- |
@@ -33,7 +33,13 @@ Mac 首次启动[自动登记和接管](#主机登记与手动上线)。在同�
 <details>
 <summary>其他安装方式与目录</summary>
 
-已配置 netrc 认证且 Git 可读取私有仓库时，可使用 curl。不要把访问令牌粘贴到命令或网址中。
+公开仓库或已配置认证时，也可直接使用 `curl` 获取安装脚本。不要把访问令牌粘贴到命令或网址中。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/parallelarc/Jarvis/main/install.sh | bash -s -- --start
+```
+
+如需从私有 Fork 安装且已配置 netrc 认证，可使用：
 
 ```sh
 curl -fsS --netrc -H 'Accept: application/vnd.github.raw+json' https://api.github.com/repos/parallelarc/Jarvis/contents/install.sh | bash -s -- --start
@@ -92,7 +98,7 @@ Mac 的 [Python 依赖清单](requirements.txt)对应 `~/Library/Application Sup
 
 - **连接**　首次配对由 Tailscale 完成。`/etc/jarvis/phone.json` 中的 `id`、`ip` 分别绑定手机的稳定节点标识和隧道地址。只允许同一账号名下未共享、未加标签的已绑定 Android 设备访问隧道端口。公网只放行目标实例的 IPv6 TCP 18770，保留本机及隧道的 18768 端口限制。
 - **凭据**　`/etc/jarvis/tls/` 中的 `address` 为本机公网 IPv6，`phone.pem` 的 SAN 须包含该地址，`phone.key` 只供服务账号读取。服务另行生成手机令牌，不下发本机管理令牌。地址变化或证书到期前更新这三项，在空闲时重载并通过同一台手机的 Tailscale 连接[同步配对信息](../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#1-鉴权与网络接入点)。私钥、令牌和地址不得提交到仓库。
-- **升级**　在 Linux 主机运行 `jarvis update`，从 Jarvis 私有仓库读取 `main`。新安装通过管理员的 GitHub CLI 读取，已有专用只读密钥时继续使用。后续更新只允许快进。管理命令单独安装，桥接升级不会覆盖它。
+- **升级**　在 Linux 主机运行 `jarvis update`，从 Jarvis 仓库读取 `main`。新安装默认通过 HTTPS 或管理员的 GitHub CLI 读取，已有专用只读密钥时继续使用。后续更新只允许快进。管理命令单独安装，桥接升级不会覆盖它。
 - **验收**　检查本机健康接口、IPv6 监听和 TLS 验证，核实公网无凭据请求被拒绝。在手机连接页核对实际路径。确认回退和切回都保持同一个主对话，并通过 `glasses_status` 检查手机及眼镜的实时回执。不要只依据 Tailscale 节点在线判断实际路径。
 
 ### Linux 更新配置与恢复
@@ -170,7 +176,7 @@ sudo git --git-dir=/etc/jarvis/update/source.git remote add origin git@github.co
 
 ## 更新与卸载
 
-**更新**　执行 `jarvis update`。管道安装会跟随安装分支，默认是 `main`。开发仓库只在 `main` 上更新。需要能访问私有仓库。更新会核对仓库来源、工作区和提交历史，在临时目录检查新版代码和依赖，再快进到已检查的提交。遇到本地改动、分叉或依赖校验失败时保留原代码。没有 Git 记录的安装包需用新版安装包更新。
+**更新**　执行 `jarvis update`。管道安装会跟随安装分支，默认是 `main`。开发仓库只在 `main` 上更新。需要能访问配置的上游仓库。更新会核对仓库来源、工作区和提交历史，在临时目录检查新版代码和依赖，再快进到已检查的提交。遇到本地改动、分叉或依赖校验失败时保留原代码。没有 Git 记录的安装包需用新版安装包更新。
 
 **新版何时生效。** 在线时，命令会在前台等问答、播报、传输、待确认操作和 Codex 主对话都空闲，再重启本机桥接。手机会短暂断开并自动重连。命令会核对服务就绪状态和实际加载的提交。已经运行最新版时跳过重启。原本离线、等待期间被停止或已由另一台 Mac 接管时，更新不会主动上线。离线时下次 `jarvis start` 加载新版。
 
