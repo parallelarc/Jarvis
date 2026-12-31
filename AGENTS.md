@@ -16,7 +16,7 @@ Jarvis 把桥接主机上的 Codex 主对话延伸到眼镜等设备。手机负
 | 受影响的端 | 部署与验收 |
 | --- | --- |
 | Android 手机及随 App 分发的镜片页面 | 按[手机构建与部署](README.md#android-构建与部署)使用原签名覆盖安装，核对安装包、应用数据、配对和自动重连。镜片页面另按[显示验证](app/src/webProbe/README.md#本机验证)核对实际加载。 |
-| Codex 桥接 | 当前在线目标为[东京 Linux 主机](server/jarvis/README.md#linux-云端桥接)。Mac 作为备用，切回时按[服务验证与重新加载](server/jarvis/README.md#验证与重新加载)操作。核对在线主机和版本，等空闲再加载，验证主对话、手机连接和改动路径。开发机不得自行接管，离线主机保持离线。 |
+| Codex 桥接 | 当前在线目标为[在线 Linux 云端主机](server/jarvis/README.md#linux-云端桥接)。Mac 作为备用，切回时按[服务验证与重新加载](server/jarvis/README.md#验证与重新加载)操作。核对在线主机和版本，等空闲再加载，验证主对话、手机连接和改动路径。开发机不得自行接管，离线主机保持离线。 |
 
 ## 工程原则
 

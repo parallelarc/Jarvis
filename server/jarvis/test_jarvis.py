@@ -85,7 +85,7 @@ class FakeCodexHub:
         self.conn = FakeCodexConn()
         self.master_thread_id = "thread-jarvis-master-01"
         self.master_name = "Jarvis · 眼镜主控"
-        self.master_cwd = "/Users/rjv/Projects"
+        self.master_cwd = "/Users/example/Projects"
         self.reasoning_effort = "medium"
         self.active_turn_id: str | None = None
         self.asked: list[str] = []
@@ -1716,7 +1716,7 @@ class JarvisHubTests(unittest.TestCase):
         clause = "我已经看清你眼前的画面了，而且光线非常清晰，"
         self.assertEqual(phrase_boundary(clause, first_chunk=False), 0)
         self.assertEqual(phrase_boundary(clause, first_chunk=True), len(clause))
-        self.assertEqual(clean_for_tts("请查看 `/Users/rjv/Projects/personal/jarvis/server/jarvis/jarvisd.py`"), "请查看 jarvisd.py")
+        self.assertEqual(clean_for_tts("请查看 `/Users/example/Projects/jarvis/server/jarvis/jarvisd.py`"), "请查看 jarvisd.py")
 
         # 2. Loudness mastering lifts quiet -34 dBFS signals into crisp open-ear glasses range without clipping
         t = np.linspace(0, 0.5, 12_000, dtype=np.float32)
@@ -3344,13 +3344,13 @@ class JarvisHubTests(unittest.TestCase):
 
         # 1. Tailscale IPv4 CGNAT (100.64.0.0/10), IPv4-mapped IPv6, and Tailscale ULA IPv6 (fd7a:115c:a1e0::/48) checks
         self.assertTrue(is_tailscale_ip("100.64.0.0"))
-        self.assertTrue(is_tailscale_ip("100.106.230.36"))
+        self.assertTrue(is_tailscale_ip("100.64.10.36"))
         self.assertTrue(is_tailscale_ip("100.127.255.255"))
-        self.assertTrue(is_tailscale_ip("::ffff:100.106.230.36"))
+        self.assertTrue(is_tailscale_ip("::ffff:100.64.10.36"))
         self.assertTrue(is_tailscale_ip("fd7a:115c:a1e0::1234%utun4"))
         self.assertFalse(is_tailscale_ip("100.63.255.255"))
         self.assertFalse(is_tailscale_ip("100.128.0.0"))
-        self.assertFalse(is_tailscale_ip("192.168.32.88"))
+        self.assertFalse(is_tailscale_ip("192.0.2.88"))
         self.assertFalse(is_tailscale_ip("127.0.0.1"))
         self.assertFalse(is_tailscale_ip("fe80::1"))
         self.assertFalse(is_tailscale_ip(""))
@@ -3359,29 +3359,29 @@ class JarvisHubTests(unittest.TestCase):
             json.dumps(
                 {
                     "BackendState": "Running",
-                    "Self": {"TailscaleIPs": ["100.108.131.12", "fd7a:115c:a1e0::12"]},
-                    "Peer": {"nodekey:phone": {"TailscaleIPs": ["100.106.230.36", "fd7a:115c:a1e0::36"]}},
+                    "Self": {"TailscaleIPs": ["100.64.10.12", "fd7a:115c:a1e0::12"]},
+                    "Peer": {"nodekey:phone": {"TailscaleIPs": ["100.64.10.36", "fd7a:115c:a1e0::36"]}},
                 }
             )
         )
-        self.assertEqual(parsed_peers, frozenset({"100.108.131.12", "100.106.230.36", "fd7a:115c:a1e0::12", "fd7a:115c:a1e0::36"}))
+        self.assertEqual(parsed_peers, frozenset({"100.64.10.12", "100.64.10.36", "fd7a:115c:a1e0::12", "fd7a:115c:a1e0::36"}))
         self.assertEqual(_parse_tailscale_status_ips(json.dumps({"BackendState": "Stopped"})), frozenset())
 
         state = JarvisHubState(
             token=TEST_TOKEN,
             speech=FakeSpeechEngine(),
             codex=FakeCodexHub(),
-            trusted_tailnet_ips={"100.106.230.36", "fd7a:115c:a1e0::36"},
+            trusted_tailnet_ips={"100.64.10.36", "fd7a:115c:a1e0::36"},
         )
         app = create_app(state)
 
-        # 2. Verified Tailnet peer (`100.106.230.36`) succeeds with NO token and even with a stale/wrong token
+        # 2. Verified Tailnet peer (`100.64.10.36`) succeeds with NO token and even with a stale/wrong token
         # when no browser `Origin` header is present (both check_request_auth, HTTP, and /ws/bridge).
-        self.assertTrue(state.check_request_auth(client_host="100.106.230.36"))
-        self.assertTrue(state.check_request_auth(client_host="::ffff:100.106.230.36", auth_header="Bearer stale-other-mac-token"))
+        self.assertTrue(state.check_request_auth(client_host="100.64.10.36"))
+        self.assertTrue(state.check_request_auth(client_host="::ffff:100.64.10.36", auth_header="Bearer stale-other-mac-token"))
         self.assertTrue(state.check_request_auth(client_host="fd7a:115c:a1e0::36%utun2", query_token="wrong-query-token"))
 
-        with TestClient(app, client=("100.106.230.36", 51234)) as ts_client:
+        with TestClient(app, client=("100.64.10.36", 51234)) as ts_client:
             self.assertEqual(ts_client.get("/api/v1/status").status_code, 200)
             self.assertEqual(
                 ts_client.get("/api/v1/status", headers={"Authorization": "Bearer stale-token-from-laptop"}).status_code,
@@ -3393,10 +3393,10 @@ class JarvisHubTests(unittest.TestCase):
                 self.assertEqual(ws.receive_json()["type"], "bridge.welcome")
 
             # 3. Browser CSRF / CSWSH guard: any non-empty `Origin` header from a Tailnet IP without valid token is rejected!
-            self.assertFalse(state.check_request_auth(client_host="100.106.230.36", origin_header="https://evil.example"))
+            self.assertFalse(state.check_request_auth(client_host="100.64.10.36", origin_header="https://evil.example"))
             self.assertFalse(
                 state.check_request_auth(
-                    client_host="100.106.230.36",
+                    client_host="100.64.10.36",
                     auth_header="Bearer stale-token",
                     origin_header="null",
                 )
@@ -3420,10 +3420,10 @@ class JarvisHubTests(unittest.TestCase):
             # Internal MCP endpoints remain strictly bound to 127.0.0.1 / ::1 + valid Bearer token
             self.assertEqual(ts_client.post("/internal/glasses/hud", json={"close": True}).status_code, 403)
 
-        # 4. Non-Tailnet LAN IP (`192.168.32.88`) and unlisted CGNAT IP (`100.99.88.77`) without valid token are rejected!
-        self.assertFalse(state.check_request_auth(client_host="192.168.32.88"))
+        # 4. Non-Tailnet IP (`192.0.2.88`) and unlisted CGNAT IP (`100.99.88.77`) without valid token are rejected!
+        self.assertFalse(state.check_request_auth(client_host="192.0.2.88"))
         self.assertFalse(state.check_request_auth(client_host="100.99.88.77"))
-        with TestClient(app, client=("192.168.32.88", 52345)) as lan_client:
+        with TestClient(app, client=("192.0.2.88", 52345)) as lan_client:
             self.assertEqual(lan_client.get("/api/v1/status").status_code, 401)
             self.assertEqual(
                 lan_client.get("/api/v1/status", headers={"Authorization": "Bearer wrong-token"}).status_code,
@@ -3446,12 +3446,12 @@ class JarvisHubTests(unittest.TestCase):
         # A local tunnel is insufficient when peer verification fails. Token-based access still works.
         auto_state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=FakeCodexHub())
         with patch("jarvisd._TAILNET_PEER_CACHE", None), patch("tailscale_cli.find", return_value=""), patch(
-            "jarvisd.detect_mac_endpoints", return_value={"macTailscaleIp": "100.108.131.12"}
+            "jarvisd.detect_mac_endpoints", return_value={"macTailscaleIp": "100.64.10.12"}
         ):
-            self.assertFalse(auto_state.check_request_auth(client_host="100.106.230.36"))
-            self.assertTrue(auto_state.check_request_auth(client_host="100.106.230.36", auth_header=AUTH["Authorization"]))
-            self.assertFalse(auto_state.check_request_auth(client_host="100.106.230.36", origin_header="https://evil.example"))
-            self.assertFalse(auto_state.check_request_auth(client_host="192.168.32.88"))
+            self.assertFalse(auto_state.check_request_auth(client_host="100.64.10.36"))
+            self.assertTrue(auto_state.check_request_auth(client_host="100.64.10.36", auth_header=AUTH["Authorization"]))
+            self.assertFalse(auto_state.check_request_auth(client_host="100.64.10.36", origin_header="https://evil.example"))
+            self.assertFalse(auto_state.check_request_auth(client_host="192.0.2.88"))
 
 
     def test_stopping_output_during_generation_preserves_work_and_archive(self) -> None:

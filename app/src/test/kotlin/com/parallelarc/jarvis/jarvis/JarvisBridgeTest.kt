@@ -116,7 +116,7 @@ class JarvisBridgeTest {
     @Test
     fun detectsTailscaleEndpointsAndAllowsTokenFreeTailscaleConfiguration() {
         val tailscaleUrls = listOf(
-            "100.108.131.12:18768",
+            "100.64.10.12:18768",
             "http://100.64.0.1:18768",
             "ws://100.127.255.254:18768/ws/bridge",
             "http://mac-mini.tail1234.ts.net:18768",
@@ -136,27 +136,27 @@ class JarvisBridgeTest {
             "   ",
             "http://100.63.255.1:18768",
             "http://100.128.0.1:18768",
-            "http://192.168.32.12:18768",
+            "http://192.0.2.12:18768",
             "http://127.0.0.1:18768",
             "http://evil-ts.net:18768",
-            "http://100.108.131.12@192.168.32.12:18768",
+            "http://100.64.10.12@192.0.2.12:18768",
         )
         for (url in nonTailscaleUrls) {
             assertFalse("Expected non-Tailscale URL: $url", isTailscaleServerUrl(url))
             assertFalse("Non-Tailscale URL must require non-blank token: $url", JarvisConfig(serverUrl = url, token = "").configured)
         }
-        assertTrue(JarvisConfig(serverUrl = "http://192.168.32.12:18768", token = "valid-lan-token").configured)
+        assertTrue(JarvisConfig(serverUrl = "http://192.0.2.12:18768", token = "valid-lan-token").configured)
 
         // Request auth header helper: always sends X-Jarvis-Client=android, never sends empty "Bearer " when token is blank.
         val tokenlessReq = okhttp3.Request.Builder()
-            .url("http://100.108.131.12:18768/api/v1/status")
+            .url("http://100.64.10.12:18768/api/v1/status")
             .applyJarvisClientAuth("   ")
             .build()
         assertEquals("android", tokenlessReq.header("X-Jarvis-Client"))
         assertNull(tokenlessReq.header("Authorization"))
 
         val bearerReq = okhttp3.Request.Builder()
-            .url("http://192.168.32.12:18768/api/v1/status")
+            .url("http://192.0.2.12:18768/api/v1/status")
             .applyJarvisClientAuth("  test-token-123  ")
             .build()
         assertEquals("android", bearerReq.header("X-Jarvis-Client"))
