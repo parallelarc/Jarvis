@@ -4,6 +4,8 @@
 
 按[场景 01–05](../SPEC.md#语音与阅读)验证眼镜交互，按[场景 13](../SPEC.md#设备与连接)检查断开与恢复。下文记录现有代码和[基线设备](README.md)约束。静音阈值及计时器用于定位实现，不能代替场景验收。信令与兼容条件见[桥接手册](07-jarvisd-bridge-and-mcp-api.md)。
 
+本册的收音、打断和翻页流程适用于眼镜。小爱音箱复用设备原生语音识别和播报，按[音箱入口](07-jarvisd-bridge-and-mcp-api.md#小爱音箱入口)单独验收。手机上的小爱语音引擎只用于眼镜回答合成。
+
 ## 1. 唤醒与录入
 
 [JarvisBridge.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 在 `ensureGlassesWakeArmed` 中检查设备和录入状态。设备设置读写必须遵守[去重与保护条件](06-settings-and-mobileconfig.md)。

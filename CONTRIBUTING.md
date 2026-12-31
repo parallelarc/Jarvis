@@ -45,6 +45,15 @@
    python3 -B -m unittest discover -s app/src/webProbe
    ```
 
+5. **小爱音箱网关与设备侧程序（可选）**
+
+   ```sh
+   node --test server/xiaoai/gateway.test.mjs
+   (cd server/xiaoai/device && go test ./...)
+   ```
+
+   更多静默验证与真机边界见 [server/xiaoai/README.md](server/xiaoai/README.md#静默验证)。
+
 ## 提交与 Pull Request 规范
 
 - **提交消息格式**：使用 `<type>(<scope>): <subject>`（如 `feat(hud): ...`、`fix(bridge): ...`、`docs(docs): ...`）。破坏性变更请在类型后加 `!`，并在正文使用 `BREAKING CHANGE:` 说明影响和迁移办法。

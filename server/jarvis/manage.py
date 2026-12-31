@@ -236,7 +236,7 @@ async def run_bridge(session) -> None:
     if state.codex.master_thread_id != thread:
         raise Problem("主对话绑定发生变化，未启动桥接。")
     state.codex.conn.admission = session.admit
-    config = uvicorn.Config(jarvisd.create_app(state), host=os.getenv("JARVIS_BIND", "0.0.0.0"),
+    config = uvicorn.Config(jarvisd.create_app(state, speaker_dir=APP_SUPPORT / "xiaoai"), host=os.getenv("JARVIS_BIND", "0.0.0.0"),
                             port=PORT, log_level="warning", access_log=False,
                             proxy_headers=False, ws_max_size=16 * 1024 * 1024)
 

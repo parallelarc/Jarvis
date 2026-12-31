@@ -8,6 +8,8 @@
 
 首次安装需要联网和仓库读取权限。Mac 使用日常登录账号，Linux 首次自动配置面向 Ubuntu 24.04、systemd 和有 sudo 权限的管理员。两端都支持 x86_64、ARM64。已有仓库时执行 `./install.sh --start`。首次的 Codex、Tailscale 登录和手机绑定按终端提示完成。保留已有账号和主对话。
 
+[小爱音箱](../xiaoai/README.md)按需启用。Mac 服务启动时检测支持目录中的 `xiaoai/server.json`，存在时才启动 JavaScript 网关（需确保服务的 `PATH` 能找到 `node`）。未配对时不监听音箱端口，不改变眼镜的连接条件；网关异常时独立重试。
+
 | 命令 | 行为 |
 | --- | --- |
 | `jarvis install` | 准备运行环境和工具执行器，离线时保持离线。 |

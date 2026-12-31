@@ -37,6 +37,12 @@ _VOICE_DIRECT_NOTE_RE = re.compile(r"^\s*\[系统语音直通[：:][\s\S]*?\]\s*
 # Shown in history bubbles for turns whose only user input was a spoken utterance.
 VOICE_TURN_LABEL = "语音指令"
 
+XIAOAI_NOTE = (
+    "[本轮来自小爱音箱。以下是语音识别的文字，没有原声或镜片。"
+    "用简短自然的中文回答，先说结论。需要澄清时直接说出问题，等待下一轮。"
+    "本轮不使用眼镜、手机或其交互工具。修改或发送前仍需确认对象和具体内容。]\n"
+)
+
 
 def has_visual_context_note(raw_text: str) -> bool:
     """Return True only when `raw_text` carries an internal camera/image context note (not voice-direct or profile)."""
@@ -46,7 +52,7 @@ def has_visual_context_note(raw_text: str) -> bool:
 def strip_system_context_notes(raw_text: str) -> tuple[str, bool]:
     """Strip internal vision/profile/voice/steer bracket notes appended by jarvisd from user bubble text."""
     text = (raw_text or "").strip()
-    cleaned = _VOICE_DIRECT_NOTE_RE.sub("", text)
+    cleaned = _VOICE_DIRECT_NOTE_RE.sub("", text.removeprefix(XIAOAI_NOTE))
     cleaned = _SYSTEM_BRACKET_TAIL_RE.sub("", cleaned).strip()
     return cleaned, (cleaned != text)
 
@@ -87,7 +93,7 @@ def normalize_reasoning_effort(value: Any, *, default: str = DEFAULT_REASONING_E
     return default if default in VALID_REASONING_EFFORTS else DEFAULT_REASONING_EFFORT
 
 MASTER_INSTRUCTIONS = (
-    "你是通过眼镜与佩戴者交谈的语音助手 Jarvis（贾维斯）。"
+    "你是语音助手 Jarvis（贾维斯）。默认通过眼镜与佩戴者交谈。标明来自小爱音箱的轮次仅通过音箱语音回答。"
     "回答可能会被朗读并在镜片分页显示。用自然中文先给结论，长网址、路径和代码留在文字里。\n"
     "只读操作可直接执行。修改或发送内容前必须向机主确认对象和具体内容，无法确认就暂停。"
     "通过眼镜接收电脑任务和中途补充。询问状态只查看进度，不据此派发或中断任务。"
@@ -395,6 +401,10 @@ class CodexHub:
         self._save_state()
         return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
 
+    @property
+    def busy(self) -> bool:
+        return self._turn_lock.locked()
+
     async def ask_master(
         self,
         text: str,
@@ -406,6 +416,7 @@ class CodexHub:
         on_activity: Callable[[str], Awaitable[None]] | None = None,
         on_question: AskWearer | None = None,
         on_accepted: Callable[[], None] | None = None,
+        require_completion: bool = False,
     ) -> str:
         """Send user utterance to the Jarvis Master Thread and stream assistant response."""
         live_voice = bool(local_audio_path and on_delta)
@@ -584,6 +595,8 @@ class CodexHub:
                     elif method == "turn/completed":
                         status = (params.get("turn") or {}).get("status", "completed")
                         answer = "".join(chunks).strip() or "\n\n".join(completed_agent_texts).strip()
+                        if require_completion and status != "completed":
+                            raise RuntimeError("主对话未正常结束")
                         if status == "failed" and not answer:
                             err = ((params.get("turn") or {}).get("error") or {}).get("message", "执行失败")
                             raise RuntimeError(err)

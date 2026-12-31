@@ -16,6 +16,7 @@
 | 镜片全屏网页与联网验证 | [对话页面](../../app/src/main/assets/live/)、[手机配对服务](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/PairedLens.kt)、[配置和验收](../../app/src/webProbe/README.md) | [05 显示交接](05-display-hud-and-virtual-band.md#手动打开全屏应用)、[07 联网验证](07-jarvisd-bridge-and-mcp-api.md#镜片联网验证)、[08 故障排查](08-pitfalls-and-troubleshooting.md) |
 | 镜片排版、翻页、显示工具与虚拟手环 | [Teleprompter](../../core/connection/src/main/kotlin/com/parallelarc/jarvis/core/connection/Teleprompter.kt)、[band](../../app/src/main/kotlin/com/parallelarc/jarvis/band/) | [05 镜片与虚拟手环](05-display-hud-and-virtual-band.md) |
 | 设备设置和固件参数 | [settings](../../core/settings/)、[GlassesConfig](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/GlassesConfig.kt) | [06 设置与 MobileConfig](06-settings-and-mobileconfig.md) |
+| 小爱音箱接入 | [设备程序与 JavaScript 网关](../../server/xiaoai/README.md)、[主对话转接](../../server/jarvis/xiaoai_gateway.py) | [07 小爱音箱入口](07-jarvisd-bridge-and-mcp-api.md#小爱音箱入口) |
 | Jarvis App 与 Jarvis Connector 的通信、历史、接口与工具 | [Jarvis App 桥接模块](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/)、[Jarvis Connector](../../server/jarvis/) | [07 桥接与 MCP](07-jarvisd-bridge-and-mcp-api.md)、[MCP 工具契约](../MCP.md) |
 | 排查跨模块异常 | 先确认设备、触发入口及实际走过的分支 | [08 故障排查](08-pitfalls-and-troubleshooting.md) 和涉及的分册 |
 

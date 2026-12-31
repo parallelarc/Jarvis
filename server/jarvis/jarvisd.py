@@ -46,6 +46,7 @@ from asset_transfer import AssetReceiver
 from media_upload import MAX_CHUNK, MediaUpload, carries_media
 from portal_probe import PortalProbe
 from voice_questions import QUESTION_HINT, LensChoice, PendingRecording, Prompt
+from xiaoai_gateway import speaker_gateway
 from speech_engine import (
     SpeechEngine,
     SpeechTurnSession,
@@ -2759,7 +2760,7 @@ class JarvisHubState:
                     pass
 
 
-def create_app(state: JarvisHubState) -> Starlette:
+def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Starlette:
 
     def require_auth(request: Request) -> JSONResponse | None:
         if not state.online():
@@ -3713,7 +3714,8 @@ def create_app(state: JarvisHubState) -> Starlette:
         state.endpoints = await asyncio.to_thread(detect_mac_endpoints, PORT)
         discovery = asyncio.create_task(refresh_endpoints())
         try:
-            yield
+            async with speaker_gateway(state, speaker_dir):
+                yield
         finally:
             discovery.cancel()
             with contextlib.suppress(asyncio.CancelledError):

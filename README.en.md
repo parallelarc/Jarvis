@@ -33,6 +33,7 @@ Semantic understanding, code inspection, tool authorization, and agent orchestra
 - **600 × 600 Lens HUD & Full-Screen Reader** — Everyday voice turns work without opening any glasses app, and text/image briefings work without signing in to a Meta account. When you open the full-screen **Jarvis** lens page, you get synchronized rich text, structured cards, trend/comparison charts, and interactive option pickers—manual paging immediately stops speech and keeps reading in control.
 - **On-Demand Vision, Local-First Privacy** — Photos, videos, and dual-track Display Recordings captured by you stay local on your phone; gallery import never triggers cloud or host upload. Codex fetches or captures media strictly on demand via `jarvis_glasses` MCP over an isolated HTTP channel so large transfers never stall voice.
 - **Zero-Config Roaming & Multi-Host Handoff** — Runs on both macOS and Ubuntu 24.04 (`systemd`). Over a private Tailscale tailnet, the Android app auto-discovers and follows the active host; switching between your Mac mini and MacBook is a single `jarvis start`. Public IPv6 TLS 1.2+ direct connections with automatic Tailscale fallback are also built in.
+- **Multi-Device Reach (XiaoAI Smart Speaker)** — Alongside glasses, Jarvis includes an optional [XiaoAI speaker bridge](server/xiaoai/README.md) (Go device daemon + Node.js TLS gateway) that routes coding and Q&A turns into the same Codex main thread while keeping smart-home controls on XiaoAI's native path.
 - **Minimal Companion App** — The Android app stays focused on device connectivity, searchable read-only conversation history with audio replay, dual-track recording compositing, wake-word enrollment, reasoning-effort sync, and encrypted pairing backups.
 
 ## Try the HUD Prototype (No Hardware Needed)
@@ -117,7 +118,7 @@ Sign both your Android phone and host into the **same personal Tailscale account
 
 Jarvis tracks 15 end-to-end user scenarios in [docs/SPEC.md](docs/SPEC.md) and maintains an item-by-item gap matrix in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#当前实现与差距):
 
-- **Verified hardware target**: Meta Ray-Ban Display (`greatwhite`). Non-display Meta glasses and other voice endpoints are outside the current verified scope.
+- **Verified hardware target**: Meta Ray-Ban Display (`greatwhite`). Optional [XiaoAI speaker integration](server/xiaoai/README.md) is verified separately on speakers capable of running custom Linux binaries; non-display Meta glasses remain future scope.
 - **Full-screen lens app**: Requires a one-time same-signature registration step and a local HTTPS compatibility certificate; everyday voice turns and offline image briefings work without it.
 - **Native write approvals**: While voice/choice questions work, destructive file edits or external sends should not yet rely solely on glasses confirmation.
 - **Speech & media**: Transcription runs on the host environment; verifying how a specific Codex model consumes full video frames and audio tracks remains model-dependent.
