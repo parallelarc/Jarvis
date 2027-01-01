@@ -12,6 +12,17 @@ class LinuxPairingTests(unittest.TestCase):
                           TailscaleIPs=["fd7a:115c:a1e0::1", self.pin["ip"]])
         self.status = dict(BackendState="Running", Self=self.vm, Peer=dict(key=self.phone))
 
+    def test_linux_never_starts_apple_silicon_fallback(self):
+        from unittest.mock import patch
+        from speech_engine import SpeechEngine
+        engine = SpeechEngine(load_models=False)
+        with (patch("speech_engine.platform.system", return_value="Linux"),
+              patch("speech_engine.NeuralVoice") as neural, patch("qwen_voice.QwenVoice") as mlx,
+              patch("speech_engine.Path.is_file", return_value=False), patch.dict("os.environ", JARVIS_VOICE="")):
+            engine._init_models()
+            neural.assert_called_once()
+            mlx.assert_not_called()
+
     def test_paired_android_can_wake_from_sleep(self):
         for online in (True, False):
             self.phone["Online"] = online

@@ -12,7 +12,7 @@ from ..client import post_json
 # Allow for sending the file and Android's bounded wait for both card and image requests.
 _IMAGE_RPC_SECONDS = 32
 _IMAGE_GUIDANCE = {
-    "DISPLAY_UNAVAILABLE": "请确认已佩戴显示眼镜，连接正常且已开启镜片显示。",
+    "DISPLAY_UNAVAILABLE": "请佩戴眼镜，手动打开眼镜里的 Jarvis 并等页面连接。",
     "DISPLAY_CONTROL_UNAVAILABLE": "眼镜的显示控制尚未就绪，稍后再试。",
     "VOICE_BUSY": "正在收音或播报，未切换镜片。不要打断当前对话。",
     "MANUAL_READING": "用户正在手动阅读，请保留当前页。",
@@ -29,7 +29,7 @@ _IMAGE_GUIDANCE = {
 
 @service.tool("direct")
 async def glasses_hud_show(text: str, size_sp: int = 28, page: int = 0) -> str:
-    """在 Meta Ray-Ban Display 眼镜镜片上投送中文提示或长文内容。手机会将文稿送至就绪的全屏页面或原生提词器。超长文本会自动按镜片可视宽度分页并显示页码（如 1/3），不会截断末尾内容。"""
+    """在 Meta Ray-Ban Display 眼镜镜片上投送中文提示或长文内容。请先手动打开眼镜里的 Jarvis 全屏应用。发送成功不代表页面已绘制。超长文本会自动按镜片可视宽度分页并显示页码（如 1/3），不会截断末尾内容。"""
     data = await post_json(
         "/internal/glasses/hud",
         {"text": text, "sizeSp": max(24, min(size_sp, 56)), "page": max(0, int(page)), "paged": True},

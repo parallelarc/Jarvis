@@ -720,6 +720,10 @@
     <string name="access_calendar_why">让 Jarvis 能告诉你日历上的安排。</string>
     <string name="access_location_always">始终允许位置信息</string>
     <string name="access_location_always_why">这样即使关闭 Jarvis 也会记录地点。请选择“始终允许”。</string>
+    <string name="access_files">共享文件</string>
+    <string name="access_files_why">系统授予读写权限。Codex 只能查找和读取文件，按需传送副本到已连接的主机。</string>
+    <string name="access_photos">手机照片</string>
+    <string name="access_photos_why">按时间查找本地图片和截图。仅将请求的图片副本发送给 Codex 识图。</string>
     <string name="access_wifi">附近的 Wi-Fi</string>
     <string name="access_wifi_why">通过 Wi-Fi 直连从眼镜导入照片和视频。</string>
     <string name="access_companion">配套设备</string>

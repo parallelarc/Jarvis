@@ -59,7 +59,7 @@ class MediaTransferTest {
     }
 
     @Test fun lostAckRetriesOnlyTheOutstandingBlockAndSpeechPausesFurtherWrites() {
-        val source = ByteArray(230_000) { (it % 253).toByte() }
+        val source = ByteArray(ASSET_CHUNK_BYTES + 1) { (it % 253).toByte() }
         val received = ByteArrayOutputStream()
         val stalled = AtomicBoolean(false)
         val first = CompletableDeferred<Unit>()
@@ -112,6 +112,30 @@ class MediaTransferTest {
         }
     }
 
+    @Test fun typicalPhotoRetriesOneWholeBlockWithAnUnchangedReceipt() {
+        val image = ByteArray(287_124) { (it % 251).toByte() }
+        val parts = mutableListOf<String>()
+        fixture(handle = { call ->
+            val part = call.requestHeaders.getFirst("X-Jarvis-Part")
+            parts.add(part)
+            val data = call.requestBody.readBytes()
+            assertEquals("0", call.requestHeaders.getFirst("X-Jarvis-Offset"))
+            if (part == "done") {
+                val receipt = JSONObject(data.decodeToString())
+                assertEquals(image.size, receipt.getInt("bytes"))
+                val digest = java.security.MessageDigest.getInstance("SHA-256").digest(image)
+                assertEquals(digest.joinToString("") { "%02x".format(it) }, receipt.getString("sha256"))
+            } else {
+                assertArrayEquals(image, data)
+                if (parts.size == 1) return@fixture
+            }
+            call.sendResponseHeaders(200, -1)
+        }) { media ->
+            media.images(JSONObject().put("jpegBytes", image))
+            assertEquals(listOf("0", "0", "done"), parts)
+        }
+    }
+
     @Test fun framesAreIndependentAndOnlyDigestsAreInTheReceipt() {
         val images = listOf(ByteArray(800) { 1 }, ByteArray(700) { 2 })
         val seen = mutableListOf<Int>()
@@ -151,6 +175,15 @@ class MediaTransferTest {
         }
     }
 
+    @Test fun permanentFailuresReportOnlySafeCodes() {
+        for ((status, code) in listOf(401 to "MEDIA_AUTH_FAILED", 409 to "MEDIA_RECEIPT_REJECTED", 413 to "MEDIA_BLOCK_TOO_LARGE")) {
+            fixture(handle = { it.sendResponseHeaders(status, -1) }) { media ->
+                val error = runCatching { media.finish(JSONObject()) }.exceptionOrNull()
+                assertEquals(code, (error as MediaFailure).code)
+            }
+        }
+    }
+
     @Test fun expiredTicketStopsImmediatelyWithoutChangingDestination() {
         val attempts = AtomicInteger()
         fixture(handle = {
@@ -158,7 +191,7 @@ class MediaTransferTest {
             it.sendResponseHeaders(404, -1)
         }) { media ->
             val failure = runCatching { media.file(byteArrayOf(1).inputStream(), JSONObject()) }.exceptionOrNull()
-            assertTrue(failure is java.io.IOException)
+            assertEquals("MEDIA_SESSION_INVALID", (failure as MediaFailure).code)
             assertEquals(1, attempts.get())
         }
     }

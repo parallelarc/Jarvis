@@ -319,11 +319,14 @@
     interruptedRevision = null;
     interruptOnPaint = null;
   }
+  // Stable across sleep and socket reconnects, forgotten when the document is closed.
+  const pageId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2,'0')).join('');
   function connect() {
     if (suspended || document.hidden) return;
     disconnect();
     const url = new URL('view',location.href);
     url.protocol = 'wss:';
+    url.searchParams.set('page',pageId);
     const ws = socket = new WebSocket(url.href);
     lastContact = Date.now();
     let received = 0;

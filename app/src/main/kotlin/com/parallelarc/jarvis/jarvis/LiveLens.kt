@@ -38,6 +38,7 @@ internal data class LensFrame(
 class LiveLens @Inject constructor() {
     internal var now: () -> Long = { System.nanoTime() / 1_000_000L }
     internal var preview: suspend (String, JarvisChatImage) -> String? = { _, _ -> null }
+    internal var onHidden: () -> Unit = {}
     internal var onPaint: (LensFrame) -> Unit = {}
     internal var onPage: (LensFrame, String) -> Boolean = { _, _ -> false }
     internal var onInterrupt: (LensFrame) -> Boolean = { false }
@@ -47,9 +48,12 @@ class LiveLens @Inject constructor() {
     private val paintedVersion = MutableStateFlow(0)
     internal val contentVersion = paintedVersion.asStateFlow()
     private var client: Any? = null
+    private var pageId: String? = null
+    private var hiddenPage: Pair<String, Long>? = null
+    private var shutter: CameraCover? = null
+    internal class CameraCover(val turn: String, val page: String, val deadline: Long)
     private var leaseUntil = 0L
     private var drawn: LensFrame? = null
-    private var lastPaint = -1L
     private var lastInput: Long? = null
     private var imageAck: CompletableDeferred<Boolean>? = null
     private var base = LensFrame()
@@ -71,9 +75,12 @@ class LiveLens @Inject constructor() {
     @Synchronized internal fun isOwner(owner: Any) = enabled && client === owner
 
     // Ready is sent only by a visible page. Older sockets cannot renew, turn or dismiss its replacement.
-    @Synchronized internal fun attach(owner: Any) {
+    @Synchronized internal fun attach(owner: Any, page: String? = null) {
         if (!enabled) return
         client = owner
+        pageId = page
+        shutter = null
+        hiddenPage = null
         paintedVersion.value = 0
         drawn = null
         leaseUntil = now() + LEASE_MS
@@ -81,21 +88,38 @@ class LiveLens @Inject constructor() {
 
     @Synchronized internal fun detach(owner: Any, hidden: Boolean = false) {
         if (client !== owner) return
+        hiddenPage = if (hidden && active() && drawn != null) pageId?.let { it to now() } else null
+        pageId = null
         client = null
         paintedVersion.value = 0
         drawn = null
-        if (hidden) leaseUntil = 0L
+        leaseUntil = 0L
+        if (hidden) onHidden()
+        shutter = null
     }
 
-    // A tunnel can reset while the browser is still visible. Keep only the last unpainted update
-    // for the remainder of the existing lease. An explicit page hide relinquishes it immediately.
-    @Synchronized internal fun remainingLease() = if (enabled) {
-        (leaseUntil - now()).coerceIn(0L, LEASE_MS)
-    } else 0L
+    // Only the first hide immediately following our shutter can be a camera overlay.
+    @Synchronized internal fun expectCamera(turn: String) {
+        shutter = pageId?.takeIf { active() && turn.isNotBlank() }?.let { CameraCover(turn, it, now() + 3_000L) }
+    }
 
-    @Synchronized internal fun pending(revision: Long) =
-        current.value.revision == revision && (!enabled || lastPaint != revision)
+    @Synchronized internal fun cameraCover(turn: String): CameraCover? {
+        val shot = shutter ?: return null
+        if (shot.turn != turn || shot.page != hiddenPage?.first || now() > shot.deadline) return null
+        return CameraCover(turn, shot.page, now() + 12_000L)
+    }
 
+    @Synchronized internal fun canResumeCamera(cover: CameraCover, turn: String) =
+        cover.turn == turn && now() <= cover.deadline && resumed(cover.page)
+
+    // Screen state and visibility travel on different channels. A prior exit or a dead socket
+    // cannot arm a later sleep. A different document must never inherit the wake.
+    @Synchronized internal fun sleepingPage(sleptAt: Long?): String? {
+        val (page, hiddenAt) = hiddenPage ?: return null
+        return page.takeIf { enabled && sleptAt != null && hiddenAt - sleptAt in -500L..1_500L }
+    }
+
+    @Synchronized internal fun resumed(page: String) = active() && pageId == page && drawn != null
 
     @Synchronized internal fun heartbeat(owner: Any): Boolean {
         if (!enabled || client !== owner) return false
@@ -112,7 +136,6 @@ class LiveLens @Inject constructor() {
     @Synchronized internal fun acknowledge(owner: Any, revision: Long): Boolean {
         if (!heartbeat(owner) || revision != current.value.revision) return false
         drawn = current.value
-        lastPaint = revision
         onPaint(current.value)
         imageAck?.complete(true)
         return true
@@ -155,7 +178,7 @@ class LiveLens @Inject constructor() {
         return true
     }
 
-    /** True means the foreground web page owns this update. Otherwise keep using the native HUD. */
+    /** Keep one current frame for reconnect. Only a visible connected app can draw it. */
     @Synchronized internal fun present(frame: LensFrame): Boolean {
         if (!enabled) return false
         base = frame
@@ -187,6 +210,8 @@ class LiveLens @Inject constructor() {
     }
 
     @Synchronized internal fun clear() {
+        shutter = null
+        hiddenPage = null
         drawn = null
         base = LensFrame()
         imageAck?.complete(false)

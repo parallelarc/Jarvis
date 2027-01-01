@@ -6,7 +6,6 @@ import base64
 from collections.abc import Awaitable, Callable
 import contextlib
 import re
-import time
 from urllib.parse import urlsplit
 from urllib.request import getproxies
 
@@ -71,11 +70,8 @@ class PortalProbe:
 
     async def _check(self, key: str, method: asyncio.Future, kind: str) -> None:
         writer = None
-        start = time.monotonic()
         try:
-            reader, writer, status = await asyncio.wait_for(_origin(), 5)
-            ms = round((time.monotonic() - start) * 1000)
-            print(f"[lens-portal] origin={status} elapsedMs={ms}", flush=True)
+            reader, writer, _ = await asyncio.wait_for(_origin(), 5)
             if not await self.send(kind, id=key, op="ready"):
                 return
             # A TCP-only reachability check normally closes here. If the glasses

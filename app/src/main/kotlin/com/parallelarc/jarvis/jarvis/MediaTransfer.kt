@@ -21,6 +21,9 @@ import org.json.JSONObject
 
 internal const val ASSET_CHUNK_BYTES = 512 * 1024
 
+// Only send fixed codes. IOException messages can contain the endpoint or a local path.
+internal class MediaFailure(val code: String) : IOException(code)
+
 /** Acknowledgement is per block. Keep the same bytes and offset until the Mac confirms the write. */
 internal suspend fun streamAsset(
     source: InputStream,
@@ -39,7 +42,7 @@ internal suspend fun streamAsset(
         send(offset, if (n == buffer.size) buffer else buffer.copyOf(n))
         offset += n
     }
-    require(offset > 0)
+    require(offset > 0 || receipt.optLong("totalBytes", -1L) == 0L)
     return receipt.put("bytes", offset).put("sha256", digest.digest().joinToString("") { "%02x".format(it) })
 }
 
@@ -79,11 +82,22 @@ internal class MediaTransfer(
             val (code, body) = lane.withLock {
                 // Only one media block competes for uplink bandwidth. Let speech go first.
                 while (!done && voiceBusy() && allowed()) delay(100)
-                check(allowed()) { "BRIDGE_CHANGED" }
+                if (!allowed()) throw MediaFailure("BRIDGE_CHANGED")
                 val start = System.nanoTime()
                 val response = try {
-                    client.newCall(request).executeBlock(download = data == null)
-                } catch (_: IOException) {
+                    // The OS can buffer the entire POST before the peer has received it.
+                    val sender = if (!done && data != null && data.size > 128 * 1024) {
+                        client.newBuilder().readTimeout(50, TimeUnit.SECONDS).build()
+                    } else client
+                    sender.newCall(request).executeBlock(download = data == null)
+                } catch (_: javax.net.ssl.SSLPeerUnverifiedException) {
+                    throw MediaFailure("MEDIA_TLS_FAILED")
+                } catch (e: IOException) {
+                    if (attempt == 3) throw MediaFailure(when (e) {
+                        is java.io.InterruptedIOException -> "MEDIA_UPLOAD_TIMEOUT"
+                        is javax.net.ssl.SSLException -> "MEDIA_TLS_FAILED"
+                        else -> "MEDIA_NETWORK_ERROR"
+                    })
                     0 to byteArrayOf()
                 }
                 val elapsed = (System.nanoTime() - start) / 1_000_000
@@ -97,9 +111,17 @@ internal class MediaTransfer(
                 response
             }
             if (code == 200) return body
-            if (code in 400..499 && code !in listOf(408, 429)) throw IOException("MEDIA_TRANSFER_REJECTED")
+            if (code in 400..499 && code != 408 && code != 429) {
+                throw MediaFailure(when (code) {
+                    401, 403 -> "MEDIA_AUTH_FAILED"
+                    404 -> "MEDIA_SESSION_INVALID"
+                    409 -> "MEDIA_RECEIPT_REJECTED"
+                    413 -> "MEDIA_BLOCK_TOO_LARGE"
+                    else -> "MEDIA_TRANSFER_REJECTED"
+                })
+            }
         }
-        throw IOException("MEDIA_TRANSFER_UNAVAILABLE")
+        throw MediaFailure("MEDIA_TRANSFER_UNAVAILABLE")
     }
 
     suspend fun file(source: InputStream, receipt: JSONObject, index: Int = 0) {
@@ -111,7 +133,13 @@ internal class MediaTransfer(
         repeat(frames?.length() ?: 1) { index ->
             val frame = frames?.getJSONObject(index) ?: result
             val bytes = frame.remove("jpegBytes") as ByteArray
-            file(bytes.inputStream(), frame, index)
+            // A vision JPEG normally fits in one acknowledged request. Don't probe the
+            // round-trip time with many small writes for an already bounded payload.
+            if (bytes.size <= ASSET_CHUNK_BYTES) {
+                streamAsset(bytes.inputStream(), frame) { offset, data -> exchange(index.toString(), offset, data) }
+            } else {
+                file(bytes.inputStream(), frame, index)
+            }
         }
         finish(result)
     }

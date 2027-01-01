@@ -42,7 +42,7 @@ from codex_hub import (
     resolve_jarvis_version,
 )
 from voice_archive import VoiceArchive, voice_context
-from asset_transfer import AssetReceiver
+from asset_transfer import AssetReceiver, MAX_PHONE_PART, PhoneFileReceiver, expire_phone_files
 from media_upload import MAX_CHUNK, MediaUpload, carries_media
 from portal_probe import PortalProbe
 from voice_questions import QUESTION_HINT, LensChoice, PendingRecording, Prompt
@@ -740,7 +740,7 @@ class JarvisHubState:
         self.pending_rpc: dict[str, asyncio.Future] = {}
         self.asset_receivers: dict[str, AssetReceiver] = {}
         self.media_uploads: dict[str, MediaUpload] = {}
-        self.media_downloads: dict[str, tuple[str, str, bytes]] = {}
+        self.media_downloads: dict[str, tuple[object, str, bytes]] = {}
         self.archive = VoiceArchive(self.audio_cache_dir)
         self._upload_lock = asyncio.Lock()
         self._awaiting_registry: set[str] = set()
@@ -2684,6 +2684,27 @@ class JarvisHubState:
             hud = f"● 正在听 {mm:02d}:{ss:02d}\n{line1}" + (f"\n{line2}" if line2 else "")
             await self.push_hud(hud)
 
+    async def read_phone_file(self, body: dict) -> dict:
+        key = body.get("fileId")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", key):
+            return {"ok": False, "error": "INVALID_PHONE_FILE_ID"}
+        offset, count = body.get("offset", 0), body.get("count", MAX_PHONE_PART)
+        if (type(offset) is not int or type(count) is not int or not 0 <= offset < 2**63
+                or not 0 < count <= MAX_PHONE_PART):
+            return {"ok": False, "error": "INVALID_FILE_RANGE"}
+        root = self.audio_cache_dir.parent / "phone-files"
+        receiver = None
+        try:
+            receiver = PhoneFileReceiver(root, key, offset, count)
+            receipt = await self.call_bridge_rpc("camera.phone_read", timeout=435, receiver=receiver,
+                                                 captureId=key, offset=offset, count=count)
+            return await asyncio.to_thread(receiver.finish, receipt)
+        except (OSError, RuntimeError, ValueError, asyncio.TimeoutError):
+            return {"ok": False, "error": "PHONE_FILE_TRANSFER_FAILED"}
+        finally:
+            if receiver:
+                receiver.close()
+
     async def transfer_asset(self, action: str, capture_id: str = "", duration: int = 0,
                              *, voice_turn: str | None = None) -> dict:
         if not self.device.get("assetTransfer"):
@@ -2727,12 +2748,12 @@ class JarvisHubState:
         self.pending_rpc[req_id] = fut
         upload = None
         if image is not None:
-            peer = self.bridge_ws.client.host if self.bridge_ws.client else ""
+            peer = _media_peer(self.bridge_ws)
             fields["mediaTicket"] = secrets.token_urlsafe(32)
             fields["imageBytes"] = len(image)
             self.media_downloads[req_id] = (peer, fields["mediaTicket"], image)
         elif self.device.get("mediaHttp") and carries_media(msg_type, fields):
-            peer = self.bridge_ws.client.host if self.bridge_ws.client else ""
+            peer = _media_peer(self.bridge_ws)
             upload = MediaUpload(peer, receiver, fields.get("captureId", ""))
             self.media_uploads[req_id] = upload
             fields["mediaTicket"] = upload.ticket
@@ -2747,7 +2768,10 @@ class JarvisHubState:
                 return await asyncio.wait_for(fut, timeout=timeout)
             except asyncio.TimeoutError:
                 if upload:
-                    return {"ok": False, "error": "MEDIA_UPLOAD_TIMEOUT"}
+                    failure = {"ok": False, "error": "MEDIA_UPLOAD_TIMEOUT"}
+                    if upload.expected:
+                        failure["captureId"] = upload.expected
+                    return failure
                 raise
         finally:
             self.pending_rpc.pop(req_id, None)
@@ -2758,6 +2782,12 @@ class JarvisHubState:
                 # Never close the destination under a worker writing the last block.
                 async with upload.lock:
                     pass
+
+
+def _media_peer(connection: Request | WebSocket) -> object:
+    # Only the paired HTTPS/WSS listener authenticates a dedicated phone credential.
+    # A new TCP connection may choose a different IPv6 address from the control socket.
+    return connection.scope.get("jarvis_paired_phone") or (connection.client.host if connection.client else "")
 
 
 def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Starlette:
@@ -2795,7 +2825,7 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
         if not (upload or download) or not future or future.done():
             return JSONResponse({"error": "TRANSFER_NOT_ACTIVE"}, status_code=404)
         peer, expected = (upload.peer, upload.ticket) if upload else download[:2]
-        if (not request.client or peer != request.client.host or not ticket.isascii()
+        if (not request.client or peer != _media_peer(request) or not ticket.isascii()
                 or not secrets.compare_digest(ticket, expected)):
             return JSONResponse({"error": "TRANSFER_NOT_ACTIVE"}, status_code=404)
         if err := await asyncio.to_thread(require_auth, request):
@@ -3150,6 +3180,49 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
         # The wearer can speak again while camera import is still in flight.
         owner = state.turn_id if state.turn_source == "voice" and state.phase in ("thinking", "speaking") else ""
         try:
+            if action in ("phone_files", "phone_read"):
+                if not state.device.get("phoneFiles") or not state.device.get("mediaHttp"):
+                    return JSONResponse({"ok": False, "error": "PHONE_FILES_UNAVAILABLE"})
+                if action == "phone_read":
+                    return JSONResponse(await state.read_phone_file(body))
+                directory, query = body.get("directory", ""), body.get("query", "")
+                order = body.get("sort", "modified")
+                start, end = body.get("fromMs", 0), body.get("untilMs", 10**13)
+                if (not isinstance(directory, str) or not isinstance(query, str) or len(directory) > 4096
+                        or len(query) > 256 or order not in ("modified", "name", "size")
+                        or type(start) is not int or type(end) is not int or not 0 <= start < end <= 10**13):
+                    return JSONResponse({"ok": False, "error": "INVALID_FILE_FILTER"})
+                listing = await state.call_bridge_rpc(
+                    "camera.phone_files", timeout=65, directory=directory, query=query, sort=order,
+                    recursive=body.get("recursive") is True, fromMs=start, untilMs=end,
+                    offset=max(0, min(2**31 - 1, int(body.get("offset", 0)))),
+                    limit=max(1, min(20, int(body.get("limit", 10)))))
+                return JSONResponse({k: listing[k] for k in ("ok", "error", "items", "nextOffset", "listingComplete")
+                                     if k in listing})
+            if action in ("phone_list", "phone_photo"):
+                if not state.device.get("phonePhotos") or not state.device.get("mediaHttp"):
+                    return JSONResponse({"ok": False, "error": "PHONE_PHOTOS_UNAVAILABLE"})
+                if action == "phone_list":
+                    times = {k: body[k] for k in ("fromMs", "untilMs") if body.get(k) is not None}
+                    if (any(type(t) is not int or not 0 <= t < 10**13 for t in times.values())
+                            or times.get("fromMs", 0) >= times.get("untilMs", 10**13)):
+                        return JSONResponse({"ok": False, "error": "INVALID_PHOTO_FILTER"})
+                    listing = await state.call_bridge_rpc(
+                        "camera.phone_list", timeout=20, limit=max(1, min(20, int(body.get("limit", 5)))),
+                        offset=max(0, min(2**31 - 1, int(body.get("offset", 0)))),
+                        screenshotsOnly=body.get("screenshotsOnly") is True, **times)
+                    return JSONResponse({k: listing[k] for k in ("ok", "error", "photos", "nextOffset") if k in listing})
+                key = str(body.get("photoId", ""))
+                if key != "latest" and not re.fullmatch(r"phone:[a-zA-Z0-9_-]+:[0-9]+:[0-9]+", key):
+                    return JSONResponse({"ok": False, "error": "INVALID_PHONE_PHOTO_ID"})
+                # Phone images may be small screenshots. Keep them separate from the HD camera cache.
+                photo = await state.call_bridge_rpc("camera.phone_photo", timeout=IMAGE_TRANSFER_SECONDS, captureId=key)
+                if photo.get("ok") and (not photo.get("jpegBase64") or photo.get("photoId") != photo.get("captureId")
+                                        or (key != "latest" and photo.get("photoId") != key)):
+                    return JSONResponse({"ok": False, "error": "PHONE_PHOTO_MISMATCH"})
+                return await asyncio.to_thread(JSONResponse, {k: photo[k] for k in (
+                    "ok", "error", "photoId", "takenAt", "screenshot", "width", "height", "bytes", "sha256", "jpegBase64",
+                ) if k in photo})
             if action == "list":
                 filters = {key: body[key] for key in ("mediaType", "fromMs", "untilMs")
                            if body.get(key) is not None and body[key] != "all"}
@@ -3306,7 +3379,7 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
         old_ws = state.bridge_ws
         state.last_playback = None
         state.cancel_question()
-        state.device.update(contentVersion=None, lensContentVersion=0, voiceQuestions=False, assetTransfer=False, mediaHttp=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
+        state.device.update(contentVersion=None, lensContentVersion=0, voiceQuestions=False, assetTransfer=False, mediaHttp=False, phonePhotos=False, phoneFiles=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
         if old_ws is not None:
             for req_id, pending in state.pending_rpc.items():
                 if req_id not in state.media_uploads and not pending.done():
@@ -3381,6 +3454,8 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
                         "conversationEnd",
                         "assetTransfer",
                         "mediaHttp",
+                        "phonePhotos",
+                        "phoneFiles",
                         "fullDuplexBargeIn",
                         "audioInput",
                     ):
@@ -3674,7 +3749,7 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
             if state.bridge_ws is ws:
                 state.cancel_question()
                 state.bridge_ws = None
-                state.device.update(contentVersion=None, lensContentVersion=0, voiceQuestions=False, assetTransfer=False, mediaHttp=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
+                state.device.update(contentVersion=None, lensContentVersion=0, voiceQuestions=False, assetTransfer=False, mediaHttp=False, phonePhotos=False, phoneFiles=False, conversationEnd=False, ttsBackend=None, fullDuplexBargeIn=None)
                 state.device["phoneConnected"] = False
                 state.device["glassesConnected"] = False
                 # The next bridge may be an older build that still streams PCM and plays server-synthesized audio.
@@ -3708,6 +3783,8 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
         # Never run ipconfig or the Tailscale CLI on a voice, page or playback callback.
         async def refresh_endpoints() -> None:
             while True:
+                with contextlib.suppress(OSError):
+                    await asyncio.to_thread(expire_phone_files, state.audio_cache_dir.parent / "phone-files")
                 await asyncio.sleep(30)
                 state.endpoints = await asyncio.to_thread(detect_mac_endpoints, PORT)
 

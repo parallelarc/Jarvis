@@ -86,7 +86,8 @@ internal class LensServer(
                     var runId = 0
                     try {
                         if (withTimeoutOrNull(5_000) { (incoming.receiveCatching().getOrNull() as? Frame.Text)?.readText() } != "ready") return@webSocket
-                        lens.attach(owner)
+                        val pageId = call.request.queryParameters["page"]?.takeIf { it.matches(Regex("[a-f0-9]{32}")) }
+                        lens.attach(owner, pageId)
                         opens.incrementAndGet()
                         runId = measurement?.start() ?: 0
                         val refresh = MutableStateFlow(0)

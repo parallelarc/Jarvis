@@ -46,6 +46,9 @@ import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.core.settings.GlassesSettings
 import com.parallelarc.jarvis.core.settings.asBool
+import com.parallelarc.jarvis.jarvis.OwnerPolicy
+import com.parallelarc.jarvis.jarvis.OwnerProfile
+import com.parallelarc.jarvis.jarvis.OwnerVoice
 import com.parallelarc.jarvis.language.VOICE_KEY
 import com.parallelarc.jarvis.pairs.pairPrefs
 import com.parallelarc.jarvis.stage.StoryPage
@@ -70,7 +73,9 @@ import kotlinx.coroutines.withContext
 /** Where a custom wake word enrolment is. */
 sealed interface WakeStep {
     data object Phrase : WakeStep
-    data class Take(val index: Int, val recording: Boolean = false, val missed: Boolean = false) : WakeStep
+    data class Take(val index: Int, val recording: Boolean = false, val missed: Boolean = false, val owner: Boolean = false) : WakeStep
+    data object CheckingVoice : WakeStep
+    data object VoiceSaved : WakeStep
     data object Enrolling : WakeStep
     data class Enrolled(val phrase: String) : WakeStep
 
@@ -83,8 +88,8 @@ sealed interface WakeStep {
 class WakeWordModel @Inject constructor(
     private val assistant: Assistant,
     val settings: GlassesSettings,
-    connection: GlassesConnection,
-    @ApplicationContext context: Context,
+    private val connection: GlassesConnection,
+    @ApplicationContext private val context: Context,
 ) : ViewModel() {
     // Enrolled on the glasses: each pair has its own phrase.
     private val prefs = pairPrefs(context, PREFS, connection.pair.value)
@@ -105,6 +110,18 @@ class WakeWordModel @Inject constructor(
 
     val phase: StateFlow<AssistantPhase> = assistant.phase
 
+    private var ownerPair: String? = null
+    val hasOwner = MutableStateFlow(OwnerProfile.exists(context, connection.pair.value))
+
+    fun removeOwner() {
+        val pair = connection.pair.value ?: return
+        if (_starting.value || _step.value != WakeStep.Phrase) return
+        if (runCatching { OwnerProfile.delete(context, pair) }.isFailure) {
+            _step.value = WakeStep.Failed("删除失败，请重新连接眼镜后再试。", R.string.ww_failed_body)
+        }
+        hasOwner.value = OwnerProfile.exists(context, pair)
+    }
+
     private val clips = mutableListOf<ByteArray>()
     private var session: String? = null
     private val _starting = MutableStateFlow(false)
@@ -119,6 +136,12 @@ class WakeWordModel @Inject constructor(
     val confirmingDiscard = deciding.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            connection.pair.collect { pair ->
+                if (ownerPair != null && ownerPair != pair) retry()
+                hasOwner.value = OwnerProfile.exists(context, pair)
+            }
+        }
         // An answer arriving after a timeout belongs only to that submission.
         viewModelScope.launch {
             assistant.wakeWord.results.collect { result ->
@@ -164,6 +187,8 @@ class WakeWordModel @Inject constructor(
         recording = null
         active?.cancel()
         deciding.value = false
+        ownerPair = null
+        clips.forEach { it.fill(0) }
         clips.clear()
         endSession(active)
     }
@@ -196,10 +221,12 @@ class WakeWordModel @Inject constructor(
         if (!_starting.value && _step.value == WakeStep.Phrase) _phrase.value = text.trim()
     }
 
-    fun begin() {
-        val text = _phrase.value
+    fun begin(owner: Boolean = false) {
+        val text = if (owner) "Hey Meta" else _phrase.value
         if (_step.value != WakeStep.Phrase || !validPhrase(text) || _starting.value) return
-        enableHardwareWakeEngine()
+        if (owner) {
+            ownerPair = connection.pair.value?.takeIf { it.isNotBlank() } ?: return
+        } else enableHardwareWakeEngine()
         val origin = visit
         _starting.value = true
         viewModelScope.launch {
@@ -212,7 +239,7 @@ class WakeWordModel @Inject constructor(
                     return@launch
                 }
                 session = id
-                _step.value = if (id == null) WakeStep.Failed(null, R.string.ww_no_link) else WakeStep.Take(0)
+                _step.value = if (id == null) WakeStep.Failed(null, R.string.ww_no_link) else WakeStep.Take(0, owner = owner)
             } finally {
                 _starting.value = false
             }
@@ -229,7 +256,7 @@ class WakeWordModel @Inject constructor(
         val origin = visit
         _step.value = take.copy(recording = true, missed = false)
         recording = viewModelScope.launch {
-            val clip = assistant.wakeWord.record()
+            val clip = if (take.owner) assistant.wakeWord.record(5_000L) else assistant.wakeWord.record()
             // The last sample must not submit while the user is choosing whether to discard.
             deciding.first { !it }
             if (!isActive || visit != origin) return@launch
@@ -238,7 +265,35 @@ class WakeWordModel @Inject constructor(
                 return@launch
             }
             clips += clip
-            if (clips.size < TAKES) _step.value = WakeStep.Take(clips.size) else enroll()
+            if (take.owner && clips.size == OwnerPolicy.TAKES) saveOwner()
+            else if (clips.size < TAKES) _step.value = WakeStep.Take(clips.size, owner = take.owner)
+            else enroll()
+        }
+    }
+
+    private suspend fun saveOwner() {
+        val pair = ownerPair ?: return
+        _step.value = WakeStep.CheckingVoice
+        endSession()
+        val samples = clips.toList()
+        clips.clear()
+        try {
+            val vector = withContext(Dispatchers.Default) { OwnerVoice.enrollment(context, samples) }
+            deciding.first { !it }
+            if (pair != connection.pair.value || pair != ownerPair) return
+            if (vector == null) {
+                _step.value = WakeStep.Failed("语音过短或三次声音不一致。请在安静处用正常音量读完整句子。", R.string.ww_failed_body)
+                return
+            }
+            withContext(Dispatchers.IO) { OwnerProfile.save(context, pair, vector) }
+            hasOwner.value = true
+            _step.value = WakeStep.VoiceSaved
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            _step.value = WakeStep.Failed("无法在手机上建立声纹，请重试。", R.string.ww_failed_body)
+        } finally {
+            samples.forEach { it.fill(0) }
         }
     }
 
@@ -326,6 +381,7 @@ fun WakeWordScreen(model: WakeWordModel = hiltViewModel()) = SettingsHost() {
         when (val current = model.step.value) {
             is WakeStep.Take -> if (current.recording || current.index > 0) model.confirmDiscard(true) else model.retry()
             WakeStep.Enrolling -> leaving = true
+            WakeStep.CheckingVoice -> Unit
             else -> back()
         }
     }
@@ -401,27 +457,41 @@ private fun WakeStepContent(step: WakeStep, phrase: String, model: WakeWordModel
             val context = LocalContext.current
             val offerSettings = rememberPermissionSettings()
             var denied by remember { mutableStateOf(false) }
+            var ownerRequest by remember { mutableStateOf(false) }
+            var deleting by remember { mutableStateOf(false) }
+            val hasOwner by model.hasOwner.collectAsStateWithLifecycle()
             val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
                 if (result[Manifest.permission.RECORD_AUDIO] == true && Need.MIC.granted(context)) {
                     denied = false
-                    model.begin()
+                    model.begin(ownerRequest)
                 } else if (result.isNotEmpty()) {
                     denied = true
                     offerSettings(result)
                 }
             }
-            val begin = {
-                if (Need.MIC.granted(context)) model.begin() else askMic.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+            val begin: (Boolean) -> Unit = { owner ->
+                ownerRequest = owner
+                if (Need.MIC.granted(context)) model.begin(owner) else askMic.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
             }
             if (denied && !Need.MIC.granted(context)) {
                 Text(stringResource(R.string.ww_mic_required), style = Jarvis.type.label, color = Jarvis.colors.textSecondary)
             }
             Row(Modifier.padding(top = 28.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 WidePill(
-                    stringResource(R.string.ww_continue), begin, Modifier.weight(1f),
+                    "录制唤醒词", { begin(false) }, Modifier.weight(1f), quiet = true,
                     enabled = !starting && linked && WakeWordModel.validPhrase(phrase), busy = starting,
                 )
             }
+            Text(
+                if (hasOwner) "已启用本人声纹验证。重录成功后替换原声纹。" else "尚未录入声纹，眼镜不会提交语音指令。请独自在安静处读三句话。仅在本机加密保存声纹。",
+                style = Jarvis.type.label, color = Jarvis.colors.textSecondary, modifier = Modifier.padding(vertical = 12.dp),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                WidePill(if (hasOwner) "重新录入声纹" else "录入本人声纹", { begin(true) }, Modifier.weight(1f), enabled = linked && !starting)
+                if (hasOwner) ActionPill("删除声纹", { deleting = true }, quiet = true, enabled = linked && !starting)
+            }
+            if (deleting) ConfirmSheet("删除本机声纹？", "删除后，眼镜语音指令将暂停，直到重新录入。", "删除",
+                onConfirm = model::removeOwner, onDismiss = { deleting = false })
             when (phase) {
                 AssistantPhase.OFF -> R.string.ww_no_link
                 AssistantPhase.WAITING -> R.string.settings_locked
@@ -437,15 +507,21 @@ private fun WakeStepContent(step: WakeStep, phrase: String, model: WakeWordModel
                 ProgressBar(level, Modifier.padding(bottom = 12.dp))
             }
             StoryWords(
-                stringResource(R.string.ww_take_title, phrase),
+                if (live.owner) listOf("请告诉我今天下午有什么安排", "帮我找一下昨天拍的那张照片", "我想听听明天早上的天气预报")[live.index]
+                else stringResource(R.string.ww_take_title, phrase),
                 when {
                     live.recording -> stringResource(R.string.ww_listening)
                     live.missed -> stringResource(R.string.ww_missed)
+                    live.owner -> "点录音后，在五秒内自然读出上面这句话。"
                     else -> null
                 },
             ) {
                 WidePill(stringResource(R.string.ww_record), model::record, Modifier.fillMaxWidth(), enabled = !live.recording)
             }
+        }
+        WakeStep.CheckingVoice -> StoryWords("正在本机核对声音", null)
+        WakeStep.VoiceSaved -> StoryWords("本人声纹已保存", "首次提问和连续追问都将在手机本地验证。") {
+            WidePill(stringResource(R.string.done), back, Modifier.fillMaxWidth())
         }
         WakeStep.Enrolling -> StoryWords(stringResource(R.string.ww_enrolling), null)
         is WakeStep.Enrolled -> StoryWords(stringResource(R.string.ww_done_title), stringResource(R.string.ww_done_body, step.phrase)) {

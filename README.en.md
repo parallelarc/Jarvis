@@ -13,7 +13,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-29D8FF?style=flat-square&labelColor=0D121A" alt="License: GNU AGPL-3.0" /></a>
   <img src="https://img.shields.io/badge/Android-Kotlin%20%7C%20SDK%2037-29D8FF?style=flat-square&labelColor=0D121A" alt="Android Kotlin SDK 37" />
   <img src="https://img.shields.io/badge/Bridge-macOS%20%7C%20Ubuntu%2024.04-29D8FF?style=flat-square&labelColor=0D121A" alt="Bridge macOS and Ubuntu 24.04" />
-  <a href="docs/MCP.md"><img src="https://img.shields.io/badge/MCP-12%20Glasses%20Tools-29D8FF?style=flat-square&labelColor=0D121A" alt="12 Glasses MCP Tools" /></a>
+  <a href="docs/MCP.md"><img src="https://img.shields.io/badge/MCP-16%20Glasses%20Tools-29D8FF?style=flat-square&labelColor=0D121A" alt="16 Glasses MCP Tools" /></a>
   <img src="https://img.shields.io/badge/Hardware-Meta%20Ray--Ban%20Display-29D8FF?style=flat-square&labelColor=0D121A" alt="Meta Ray-Ban Display" />
 </p>
 
@@ -30,7 +30,7 @@ Semantic understanding, code inspection, tool authorization, and agent orchestra
 ## Highlights
 
 - **Continuous Main Thread From Your Pocket** — Trigger with a custom wake phrase or a long press on the right temple while your phone stays locked. Replies are streamed as text clauses and synthesized offline on-device via NeuTTS (Mei) over Bluetooth, followed by wake-word-free follow-up turns.
-- **600 × 600 Lens HUD & Full-Screen Reader** — Everyday voice turns work without opening any glasses app, and text/image briefings work without signing in to a Meta account. When you open the full-screen **Jarvis** lens page, you get synchronized rich text, structured cards, trend/comparison charts, and interactive option pickers—manual paging immediately stops speech and keeps reading in control.
+- **600 × 600 Lens HUD & Full-Screen Reader** — Leave Jarvis open and say the wake phrase after the display sleeps. Wait for the ready tone before speaking. Closing Jarvis requires reopening it manually. No Meta login is required. When you open the full-screen **Jarvis** lens page, you get synchronized rich text, structured cards, trend/comparison charts, and interactive option pickers—manual paging immediately stops speech and keeps reading in control.
 - **On-Demand Vision, Local-First Privacy** — Photos, videos, and dual-track Display Recordings captured by you stay local on your phone; gallery import never triggers cloud or host upload. Codex fetches or captures media strictly on demand via `jarvis_glasses` MCP over an isolated HTTP channel so large transfers never stall voice.
 - **Zero-Config Roaming & Multi-Host Handoff** — Runs on both macOS and Ubuntu 24.04 (`systemd`). Over a private Tailscale tailnet, the Android app auto-discovers and follows the active host; switching between your Mac mini and MacBook is a single `jarvis start`. Public IPv6 TLS 1.2+ direct connections with automatic Tailscale fallback are also built in.
 - **Multi-Device Reach (XiaoAI Smart Speaker)** — Alongside glasses, Jarvis includes an optional [XiaoAI speaker bridge](server/xiaoai/README.md) (Go device daemon + Node.js TLS gateway) that routes coding and Q&A turns into the same Codex main thread while keeping smart-home controls on XiaoAI's native path.
@@ -55,7 +55,7 @@ flowchart LR
     P["Jarvis App · Android<br/>AirShield/DataX · Offline TTS · Media & History"]
     H["Jarvis Connector · Mac / Linux<br/>Single-Port Bridge · Archive · Routing"]
     C["Codex Main Thread<br/>Reasoning · Authorization · Host Tasks"]
-    M["jarvis_glasses MCP<br/>12 Device Tools"]
+    M["jarvis_glasses MCP<br/>16 Device Tools"]
 
     G <-->|Bluetooth & On-Demand Wi-Fi| P
     P <-->|Tailscale / IPv6 TLS<br/>WebSocket + Isolated Media HTTP| H
@@ -69,13 +69,15 @@ flowchart LR
 
 ## MCP Device Tools
 
-Jarvis registers a single MCP server (`jarvis_glasses`) exposing **12 focused tools** so Codex decides when to listen longer, ask a clarifying question, inspect your surroundings, or push visuals to the lens:
+Jarvis registers a single MCP server (`jarvis_glasses`) exposing **16 focused tools** so Codex decides when to listen longer, ask a clarifying question, inspect your surroundings, or push visuals to the lens:
 
 | Group | Tools | Purpose |
 | --- | --- | --- |
 | **State & Voice** | `glasses_status`, `glasses_listen_again`, `glasses_ask`, `glasses_end_conversation` | Query device/HUD state, extend listening, ask voice/choice questions, cleanly end the current glasses session |
 | **Lens HUD** | `glasses_hud_show`, `glasses_hud_page`, `glasses_show_image` | Render paginated text, navigate/close documents, push host screenshots or charts to the lens without Meta login |
 | **Camera & Media** | `glasses_take_photo`, `glasses_get_photo`, `glasses_list_captures`, `glasses_record_video`, `glasses_get_video` | Capture photos/videos on demand, browse capture metadata, retrieve full-res originals or videos with audio tracks |
+| **Phone gallery** | `phone_list_photos`, `phone_get_photo` | Find local images and screenshots by date and request a single JPEG copy after granting photo access |
+| **Shared files** | `phone_list_files`, `phone_read_file` | Enable all-files access under Phone permissions → Shared files. Codex can search and read selected files or ranges only. |
 
 ## Quick Start
 
@@ -112,6 +114,8 @@ For offline Mei voice synthesis, prepare the NeuTTS bundle first per [docs/sdk/0
 
 ### 3. Connect & Talk
 
+Before the first voice command, open **My → Wake word → Enroll my voice** on the phone and read the three prompts. The build bundles the models. New glasses recordings are submitted only after local speech detection and speaker verification succeed.
+
 Sign both your Android phone and host into the **same personal Tailscale account**—Jarvis App discovers and follows the active host automatically (or configure direct IPv6 TLS under *Settings → Mac Connection → Advanced Network Settings*). Put on your glasses, say your wake phrase, and ask a read-only question about your workspace.
 
 ## Current Status & Honest Boundaries
@@ -119,7 +123,7 @@ Sign both your Android phone and host into the **same personal Tailscale account
 Jarvis tracks 15 end-to-end user scenarios in [docs/SPEC.md](docs/SPEC.md) and maintains an item-by-item gap matrix in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#当前实现与差距):
 
 - **Verified hardware target**: Meta Ray-Ban Display (`greatwhite`). Optional [XiaoAI speaker integration](server/xiaoai/README.md) is verified separately on speakers capable of running custom Linux binaries; non-display Meta glasses remain future scope.
-- **Full-screen lens app**: Requires a one-time same-signature registration step and a local HTTPS compatibility certificate; everyday voice turns and offline image briefings work without it.
+- **Full-screen lens app** requires one-time registration with a matching signature and a local HTTPS compatibility certificate. Closing it disables wake responses.
 - **Native write approvals**: While voice/choice questions work, destructive file edits or external sends should not yet rely solely on glasses confirmation.
 - **Speech & media**: Transcription runs on the host environment; verifying how a specific Codex model consumes full video frames and audio tracks remains model-dependent.
 

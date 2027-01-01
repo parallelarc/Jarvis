@@ -133,8 +133,8 @@ internal class AssetTransfer(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            fail("ASSET_TRANSFER_FAILED")
+        } catch (e: Exception) {
+            fail((e as? MediaFailure)?.code ?: "ASSET_TRANSFER_FAILED")
         } finally {
             lock.unlock()
             if (upload == null || !result.optBoolean("ok")) ws.send(result.toString())

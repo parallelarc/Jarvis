@@ -192,6 +192,8 @@ class VirtualBand @Inject constructor(
         put(24, 1L)
     }
     @Volatile private var bandPowerMode: Long = 2L
+    @Volatile internal var displaySleptAt: Long? = null
+        private set
     internal val displayAsleep: Boolean get() = bandPowerMode == 1L
     private val connectGate = Any()
     @Volatile private var inFlightConnect: Deferred<Result<VirtualBandState>>? = null
@@ -490,7 +492,7 @@ class VirtualBand @Inject constructor(
                 }
                 VirtualGesture.Kind.DOUBLE_PINCH -> {
                     if (gesture == VirtualGesture.WAKE && bandPowerMode == 1L) {
-                        wakeDisplayFromSleep(activeSession)
+                        wakeDisplayFromSleep()
                     } else {
                         // Two physical quick pinches + doubleTap classification (sleep when awake, or assistant)
                         emitDoublePinch(activeSession, gesture.finger)
@@ -545,7 +547,7 @@ class VirtualBand @Inject constructor(
             return Result.failure(IllegalStateException("眼镜尚未激活手环输入通道（请先将眼镜戴到头上）"))
         }
         if (bandPowerMode == 1L) {
-            wakeDisplayFromSleep(activeSession)
+            wakeDisplayFromSleep()
             delay(120L)
         }
         return Result.success(activeSession)
@@ -703,6 +705,19 @@ class VirtualBand @Inject constructor(
         Result.failure(IllegalStateException("BAND_INSTANT_CAPTURE_UNSUPPORTED"))
     }
 
+    /** Wake only. Never toggle an awake screen, change settings or open a different app. */
+    internal suspend fun wakeScreenOnly() {
+        val current = session ?: return
+        fun sleeping() = current === session && displayAsleep && state.value.ready &&
+            connection.state.value.device?.mount == "DON" && gestureStreamChannel != null
+        if (!sleeping()) return
+        emitRawGesture(current, finger = 3, action = ACTION_IA)
+        delay(20L)
+        if (sleeping()) emitRawGesture(current, finger = 4, action = ACTION_IA)
+        delay(20L)
+        if (sleeping()) emitRawGesture(current, finger = 3, action = ACTION_WAKE)
+    }
+
     /**
      * Three-stage Display wake sequence when `bandPowerMode == 1` (`SLEEP/WAKE_ONLY`):
      * 1. Native `svc52822` `GESTURE_EMG_MIDDLE_FINGER_IA` (`finger = 3, action = 13 [ia]`, mapped in firmware to `KEYCODE_WAKEUP`),
@@ -711,14 +726,10 @@ class VirtualBand @Inject constructor(
      *    (which Display's settings service explicitly hooks to wake the display without opening/closing any HUD app).
      * 3. If still asleep after 550 ms: brief `svc28` `APP_TELEPROMPTER` start/stop wake pulse.
      */
-    private suspend fun wakeDisplayFromSleep(activeSession: GlassesSession) {
+    private suspend fun wakeDisplayFromSleep() {
         val mount = connection.state.value.device?.mount
         logBoth("waking Display from sleep (mode=1, mount=$mount): stage 1 -> svc52822 ACTION_IA(13)")
-        emitRawGesture(activeSession, finger = 3, action = ACTION_IA)
-        delay(20L)
-        emitRawGesture(activeSession, finger = 4, action = ACTION_IA)
-        delay(20L)
-        emitRawGesture(activeSession, finger = 3, action = ACTION_WAKE)
+        wakeScreenOnly()
         withTimeoutOrNull(240L) {
             while (bandPowerMode == 1L) delay(20L)
         }
@@ -900,7 +911,11 @@ class VirtualBand @Inject constructor(
                     }
                 }
                 if (reqCfg.has(6)) {
-                    bandPowerMode = reqCfg.varint(6)
+                    val mode = reqCfg.varint(6)
+                    if (mode != bandPowerMode) {
+                        displaySleptAt = if (mode == 1L) System.nanoTime() / 1_000_000L else null
+                        bandPowerMode = mode
+                    }
                     logBoth("Display switched band power mode -> $bandPowerMode (${if (bandPowerMode == 1L) "SLEEP/WAKE_ONLY" else "ACTIVE"})")
                 }
             }
@@ -983,6 +998,7 @@ class VirtualBand @Inject constructor(
     private suspend fun tearDownSession() {
         bandReplyChannel = null
         gestureStreamChannel = null
+        displaySleptAt = null
         bandPowerMode = 2L
         val job = sessionJob
         sessionJob = null

@@ -14,6 +14,47 @@ class LiveLensTest {
     private val page = LensFrame("speak", "测试", 0, 3, "one")
     private val current get() = lens.frames.value
 
+    @Test fun cameraCoverRequiresTheSameTurnAndFreshPaintOnTheOriginalPage() {
+        lens.enable(true)
+        lens.attach(owner, "camera")
+        lens.present(page)
+        lens.acknowledge(owner, current.revision)
+        lens.expectCamera("one")
+        lateinit var cover: LiveLens.CameraCover
+        lens.onHidden = {
+            assertNull(lens.cameraCover("other"))
+            cover = checkNotNull(lens.cameraCover("one"))
+        }
+        lens.detach(owner, hidden = true)
+        assertNull(lens.cameraCover("one"))
+        lens.attach(owner, "camera")
+        assertFalse(lens.canResumeCamera(cover, "one"))
+        lens.acknowledge(owner, current.revision)
+        assertFalse(lens.canResumeCamera(cover, "other"))
+        assertTrue(lens.canResumeCamera(cover, "one"))
+        lens.attach(owner, "new")
+        lens.acknowledge(owner, current.revision)
+        assertFalse(lens.canResumeCamera(cover, "one"))
+        time += 12_001L
+        lens.attach(owner, "camera")
+        lens.acknowledge(owner, current.revision)
+        assertFalse(lens.canResumeCamera(cover, "one"))
+    }
+
+    @Test fun ordinaryExitAndLateHideCannotPauseForCamera() {
+        lens.enable(true)
+        var hides = 0
+        lens.onHidden = { hides++; assertNull(lens.cameraCover("one")) }
+        repeat(2) {
+            lens.attach(owner, "camera")
+            lens.acknowledge(owner, current.revision)
+            if (it == 1) lens.expectCamera("one")
+            time += 3_001L
+            lens.detach(owner, hidden = true)
+        }
+        assertEquals(2, hides)
+    }
+
     @Test fun localChoiceUsesNormalSwipesWithoutSendingAnAnswerToTheConversation() = runBlocking {
         lens.enable(true)
         lens.attach(owner)
@@ -76,7 +117,7 @@ class LiveLensTest {
         assertFalse(question.matchesVoice("reply", JarvisPhase.SPEAKING))
     }
 
-    @Test fun noBrowserKeepsNativePresentationAndAttachOnlyGetsCurrentPage() {
+    @Test fun noBrowserDoesNotRespondAndAttachOnlyGetsCurrentPage() {
         assertFalse(lens.present(page))
         assertEquals("home", current.mode)
         lens.enable(true)
@@ -93,24 +134,79 @@ class LiveLensTest {
         assertFalse(lens.heartbeat(owner))
     }
 
-    @Test fun tunnelResetDefersOnlyTheLatestUnseenPageButExplicitExitDoesNot() {
+    @Test fun noWakeOnHideOrTunnelLossAndOnlyCurrentAppCanResume() {
+        var exits = 0
+        lens.onHidden = { exits++ }
+        assertFalse(lens.active())
         lens.enable(true)
+        assertFalse(lens.active())
         lens.attach(owner)
+        assertTrue(lens.active())
         lens.detach(owner)
+        assertFalse(lens.active())
+        assertEquals(0, exits)
         assertFalse(lens.present(page))
-        val first = current.revision
-        assertEquals(3500L, lens.remainingLease())
-        time += 1000
-        lens.present(page.copy(index = 1))
-        assertEquals(2500L, lens.remainingLease())
-        time += 2500
-        assertFalse(lens.pending(first))
-        assertTrue(lens.pending(current.revision))
+        time += 30_000
+        val last = page.copy(index = 2)
+        assertFalse(lens.present(last))
+        val next = Any()
+        lens.attach(next)
+        lens.detach(owner, hidden = true)
+        assertTrue(lens.active())
+        assertEquals(last, current.copy(revision = 0))
+        lens.detach(next, hidden = true)
+        assertEquals(1, exits)
+        assertFalse(lens.active())
+        assertFalse(lens.heartbeat(next))
+        assertNull(lens.picture("image"))
+        assertFalse(lens.active())
+    }
+
+    @Test fun onlySleepCoincidentWithHideCanResumeTheSamePaintedDocument() {
+        time = 2000
+        lens.enable(true)
+        lens.attach(owner, "a")
+        assertTrue(lens.acknowledge(owner, current.revision))
+        lens.detach(owner, hidden = true)
+        assertNull(lens.sleepingPage(null))
+        assertNull(lens.sleepingPage(3000)) // exit before a later sleep
+        assertNull(lens.sleepingPage(100))
+        time += 60_000
+        assertEquals("a", lens.sleepingPage(2300))
+        assertEquals("a", lens.sleepingPage(1700))
+        assertFalse(lens.resumed("a"))
+        val next = Any()
+        lens.attach(next, "a")
+        assertNull(lens.sleepingPage(2000))
+        assertFalse(lens.resumed("a"))
+        assertFalse(lens.acknowledge(owner, current.revision))
+        assertTrue(lens.acknowledge(next, current.revision))
+        assertTrue(lens.resumed("a"))
+        assertFalse(lens.resumed("other"))
+        time += 3501
+        assertFalse(lens.resumed("a"))
+        lens.detach(next, hidden = true)
+        assertNull(lens.sleepingPage(time))
+    }
+
+    @Test fun missingPageIdentityUnpaintedPagesTunnelLossAndDisconnectCannotArmWake() {
+        lens.enable(true)
         lens.attach(owner)
         lens.acknowledge(owner, current.revision)
         lens.detach(owner, hidden = true)
-        assertFalse(lens.pending(current.revision))
-        assertEquals(0L, lens.remainingLease())
+        assertNull(lens.sleepingPage(time))
+        lens.attach(owner, "a")
+        lens.detach(owner, hidden = true)
+        assertNull(lens.sleepingPage(time))
+        lens.attach(owner, "a")
+        lens.acknowledge(owner, current.revision)
+        lens.detach(owner)
+        assertNull(lens.sleepingPage(time))
+        lens.attach(owner, "a")
+        lens.acknowledge(owner, current.revision)
+        lens.detach(owner, hidden = true)
+        lens.clear()
+        assertNull(lens.sleepingPage(time))
     }
 
     @Test fun lostBeforeFirstPaintAndRejectedGestureCanRecover() {
@@ -118,14 +214,13 @@ class LiveLensTest {
         lens.attach(owner)
         lens.present(page)
         val rev = current.revision
-        assertTrue(lens.pending(rev))
-        assertEquals(3500L, lens.remainingLease())
+        assertTrue(lens.active())
         time += 3501
-        assertEquals(0L, lens.remainingLease())
-        assertTrue(lens.pending(rev))
+        assertFalse(lens.active())
+        assertEquals(rev, current.revision)
         lens.attach(owner)
         assertTrue(lens.acknowledge(owner, rev))
-        assertFalse(lens.pending(rev))
+        assertTrue(lens.active())
         assertFalse(lens.step(owner, rev, "next"))
         lens.onPage = { _, _ -> true }
         assertTrue(lens.step(owner, rev, "next"))

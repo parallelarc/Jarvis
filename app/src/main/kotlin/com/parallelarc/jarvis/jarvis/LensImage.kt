@@ -33,14 +33,13 @@ internal const val LENS_BASE = "https://jarvis-lens.invalid/"
 internal class ImageFailure(val code: String) : Exception(code)
 
 internal fun imageBlock(
-    available: Boolean, manualReading: Boolean, phase: JarvisPhase, bandReady: Boolean,
+    available: Boolean, manualReading: Boolean, phase: JarvisPhase, appActive: Boolean,
     webSpeechGap: Boolean = false,
 ): String? = when {
-    !available -> "DISPLAY_UNAVAILABLE"
+    !available || !appActive -> "DISPLAY_UNAVAILABLE"
     manualReading -> "MANUAL_READING"
     phase != JarvisPhase.IDLE && phase != JarvisPhase.THINKING &&
         !(phase == JarvisPhase.SPEAKING && webSpeechGap) -> "VOICE_BUSY"
-    !bandReady -> "DISPLAY_CONTROL_UNAVAILABLE"
     else -> null
 }
 
@@ -71,7 +70,7 @@ internal fun imageSize(width: Int, height: Int, fullScreen: Boolean = false): Pa
 }
 
 /** Decode at lens size, including EXIF orientation. Never send the original file or its metadata to the panel. */
-internal class LensPhoto(val bytes: ByteArray, val png: Boolean) {
+internal class LensPhoto(val bytes: ByteArray, val png: Boolean, val fullScreen: Boolean = false) {
     val type = if (png) "image/png" else "image/jpeg"
     // Both the card's content hash and the fetch URL change, even for A → B → A.
     val url = LENS_BASE + UUID.randomUUID() + if (png) ".png" else ".jpg"
@@ -103,7 +102,7 @@ internal class LensPhoto(val bytes: ByteArray, val png: Boolean) {
                 val png = bitmap.hasAlpha()
                 val format = if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
                 require(bitmap.compress(format, 90, stream))
-                LensPhoto(stream.toByteArray(), png)
+                LensPhoto(stream.toByteArray(), png, fullScreen)
             } finally {
                 bitmap.recycle()
             }
@@ -127,7 +126,8 @@ class LensImage @Inject constructor() {
     @Volatile private var generation = 0L
     internal val current: LensPhoto? get() = owner?.photo
     val active: Boolean get() = owner != null
-    internal fun lookup(url: String) = current?.takeIf { it.url == url }
+    internal val panelPhoto get() = current?.takeUnless { it.fullScreen }
+    internal fun lookup(url: String) = panelPhoto?.takeIf { it.url == url }
 
     @Synchronized
     fun dismiss() {
@@ -180,7 +180,7 @@ class LensImage @Inject constructor() {
                 try {
                     val sent = withTimeoutOrNull(IMAGE_OPEN_MS) {
                         // An awake panel can refresh in place. A sleeping display can still prefetch.
-                        val refresh = replacing && !asleep()
+                        val refresh = !image.fullScreen && replacing && !asleep()
                         if (refresh) withTimeoutOrNull(6_000L) { image.submitted.await() }
                         if (!refresh || !image.submitted.isCompleted || asleep()) {
                             guardDisplay()

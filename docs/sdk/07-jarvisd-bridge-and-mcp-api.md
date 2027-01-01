@@ -129,7 +129,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 | `history.updated` | 提示刷新历史，可能来自转写完成或停止播放后的回答留档。 |
 | `mic.start`、`mic.stop`、`mic.cancel`、`earcon.play` | 收音与提示音控制。`mic.start` 可携带 `handsFree`、`autoEndpoint`、`noSpeechTimeoutSec` 和 `promptHud`。 |
 | `tts.start`、`tts.clause`、`tts.end`、`tts.interrupt` | 播报控制。手机合成使用文本分句。旧桥打断时可用 `promoteBargeTurnId` 沿用插话录音。 |
-| `hud.show`、`hud.close` | 控制提词器。分页文稿另带 `pageIndex`、`pageCount`、`turnId`，翻页指令另带 `pageAction`。 |
+| `hud.show`、`hud.close` | 控制全屏应用内文稿。分页文稿另带 `pageIndex`、`pageCount`、`turnId`，翻页指令另带 `pageAction`。 |
 | `chat.turn_started`、`chat.activity`、`chat.delta`、`chat.attachments`、`turn.summary` | 同步对话过程。`pushHud` 控制镜片输出，`listenAfter` 表示 Codex 请求续听。仅等待具体问题的原声时带 `replyTurnId`。 |
 | `conversation.end` | 按 `turnId` 结束眼镜交谈，手机用 `rpc.result` 回传 `requestId` 和 `turnId`。 |
 | `camera.*`、`glasses.control`、`band.control`、`phone.control` | 带 `requestId` 的设备请求。 |
@@ -224,8 +224,8 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 **媒体。** 手机上报 `mediaHttp` 后，控制请求携带独立的短期凭据。`camera.asset` 还要求 `assetTransfer`。[手机](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/MediaTransfer.kt)固定使用发起请求的 Mac 路由、独立 HTTP 连接池和调度器。WebSocket 只下发命令、传送状态和小型回执。识图 JPEG、抽帧、HEIC、完整 MP4 和 Mac 发往镜片的图片走 `/api/v1/media`。旧手机仍使用旧协议。先升级 Mac，再升级手机。新手机遇到缺少凭据的旧服务会返回 `MEDIA_UPGRADE_REQUIRED`，不会回退到语音连接传文件。
 
-- 接口沿用桥接身份校验，另核对请求编号、原手机来源地址和本次请求的凭据。GET 按偏移读取镜片图片，图片显示仍以镜片回执为准。POST 在请求头指定帧序号和偏移，正文直接发送二进制。手机同时最多传送一块，收音和等待录音确认期间让出后续分块。根据响应时间调节上传块大小，范围 8 至 512 KiB。
-- [接收端](../../server/jarvis/media_upload.py)按序确认。短暂中断后重试未确认块，回执丢失时相同块不重复写入。更换语音连接不取消同一请求的上传。仅在本次请求有效期间支持续传，超时或重启后须重新按资产编号读取。完成时单独提交长度与 SHA-256，校验后才向工具交付。`photos` 保存识图 JPEG 与兼容抽帧，`assets` 保存完整文件，失败清理临时文件。视频来源和音轨核对见[媒体分册](04-camera-and-media-pipeline.md#22-短视频)。
+- 接口沿用桥接身份校验，另核对请求编号、对端和本次请求的短期凭据。Linux 上使用专用手机令牌的 IPv6 入口要求控制连接和媒体连接都通过同一监听器的手机认证，允许手机更换 IPv6 临时地址。令牌错误、请求过期、跨入口使用凭据均拒绝。其余入口继续核对原来源地址。GET 按偏移读取镜片图片，图片显示仍以镜片回执为准。POST 在请求头指定帧序号和偏移，正文直接发送二进制。手机同时最多传送一块，收音和等待录音确认期间让出后续分块。根据响应时间调节上传块大小，范围 8 至 512 KiB。识图 JPEG 在 512 KiB 以内时按单块发送，保留原偏移重试和整图摘要回执。更大的 JPEG 和原件沿用自适应分块。
+- [接收端](../../server/jarvis/media_upload.py)按序确认。短暂中断后重试未确认块，回执丢失时相同块不重复写入。更换语音连接不取消同一请求的上传。仅在本次请求有效期间支持续传，超时或重启后须重新按资产编号读取。完成时单独提交长度与 SHA-256，校验后才向工具交付。`photos` 保存识图 JPEG 与兼容抽帧，`assets` 保存完整文件，失败清理临时文件。手机只回传固定的错误码。认证、连接、会话失效和回执拒绝分别报告，日志不记录令牌、路径或图片。视频来源和音轨核对见[媒体分册](04-camera-and-media-pipeline.md#22-短视频)。
 
 [历史分段](../../server/jarvis/media_history.py)以原声为界。设备工具可能在下一段录音之后才完成。优先按调用开始时的 `voiceTurn` 关联同轮原声。旧回执缺少标识时，用工具开始时间排除尚未开口的后续输入，缺少可靠时序时保持原顺序。检查多层 `content` 文本封装、结构化副本和失败结果，避免遗漏或重复。[历史解析](../../server/jarvis/codex_hub.py)读取工具结果的 `savedPath`、`savedPaths` 和已交付的 `videoPath`，向手机历史提供图片和视频元数据。[手机历史](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisMarkdown.kt)为新旧工具保留中文名称。调用记录和文件可用标记都不能证明执行成功或模型理解了文件。
 
@@ -233,7 +233,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 ## 4. 现有 MCP 注册清单
 
-[注册脚本](../../server/jarvis/register_mcp.py)从[眼镜工具包](../../server/jarvis/device_mcp/glasses/__init__.py)生成唯一的 [`jarvis_glasses` 入口](../../server/jarvis/mcp_glasses.py)及加载标识。逐项定义见 [MCP 工具契约](../MCP.md)。设备内部的手机、手环和设置接口不单独导出。
+[注册脚本](../../server/jarvis/register_mcp.py)从[眼镜工具包](../../server/jarvis/device_mcp/glasses/__init__.py)生成唯一的 [`jarvis_glasses` 入口](../../server/jarvis/mcp_glasses.py)及加载标识。逐项定义见 [MCP 工具契约](../MCP.md)。手机相册工具同属该服务，通用手机控制、手环和设置接口不单独导出。手机上报 `phonePhotos` 与 `mediaHttp` 才能使用 `camera.phone_list` 和 `camera.phone_photo`，旧端不回退到眼镜相册。共享文件另以 `phoneFiles` 和 `mediaHttp` 声明支持，`camera.phone_files` 查询列表，`camera.phone_read` 复用分块上传。能力声明与系统授权分开，手机在访问时检查权限。
 
 1. 通过 `config/read` 检查已有配置。注册使用服务当前虚拟环境的解释器。自定义端口和令牌文件位置随配置传入，不写入令牌值。配置一致时跳过重复写入和重载。只有 `jarvis_phone` 的 `args` 恰好指向本仓库旧手机脚本且仍启用时，才在 `config/batchWrite` 中把其 `enabled` 改为 `false`。同名但参数不同的配置保留。仅为 `jarvis_glasses` 配置 `tool_timeout_sec = 480`，覆盖定时录像与原件传送的等待时间。[卸载](../../server/jarvis/maintenance.py)按脚本路径与注册标记识别本机工具，核对无关配置不变后移除对应注册。核对新装、升级、实际加载范围及其他服务不受影响。
 2. [注册器](../../server/jarvis/device_mcp/registry.py)把显式的 `read` 和 `direct` 映射为 `approve`，其他工具默认为 `prompt`。检查 Codex 实际请求、应答和执行结果。设备调用配置不能代替用户授权。
@@ -268,7 +268,7 @@ WebSocket 使用 UTF-8 JSON，二进制音频帧仅供兼容路径使用。
 
 当手机上报 `conversationEnd = true` 时，当前眼镜原声附带 `voice_turn`，即使关闭连续追问也可结束。Codex 根据语境决定是否调用 `glasses_end_conversation`。Jarvis 不匹配告别词。用户刚回答过询问时，使用最新回复的标识。
 
-`POST /internal/glasses/end` 仅接受与处理或播报中的眼镜语音匹配的 `voiceTurn`。Mac 停止后续呈现，手机核对轮次后停播、取消本轮后续开麦、请求关闭提词器并回到待机。成功回执表示手机已处理指令。`VOICE_TURN_UNAVAILABLE` 表示轮次或设备条件不符，`END_UNCONFIRMED` 表示没有匹配的完成回执。过期请求不能影响下一轮。
+`POST /internal/glasses/end` 仅接受与处理或播报中的眼镜语音匹配的 `voiceTurn`。Mac 停止后续呈现，手机核对轮次后停播、取消本轮后续开麦、收起文稿并回到待机。成功回执表示手机已处理指令。`VOICE_TURN_UNAVAILABLE` 表示轮次或设备条件不符，`END_UNCONFIRMED` 表示没有匹配的完成回执。过期请求不能影响下一轮。
 
 这项操作不修改追问偏好、不删除历史、不重建主对话，也不打断电脑任务。与[手动阅读](05-display-hud-and-virtual-band.md#手动阅读)分别验收。核对结束后没有二次开麦和迟到播报，再唤醒时仍能正常追问。
 

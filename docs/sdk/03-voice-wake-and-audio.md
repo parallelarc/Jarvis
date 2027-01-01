@@ -8,6 +8,8 @@
 
 ## 1. 唤醒与录入
 
+[眼镜全屏应用](05-display-hud-and-virtual-band.md#手动打开全屏应用)处于前台并保持心跳时可直接唤醒。镜片自然熄屏后，唤醒词先触发[原页恢复](05-display-hud-and-virtual-band.md#镜片休眠恢复)，听到就绪音再提问。手机在唤醒检测、启动麦克风、首帧确认和自动追问前分别核对。退出后不响应唤醒，已交给 Codex 的任务继续执行。
+
 [JarvisBridge.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 在 `ensureGlassesWakeArmed` 中检查设备和录入状态。设备设置读写必须遵守[去重与保护条件](06-settings-and-mobileconfig.md)。
 
 | 设置键 | 接管要求 |
@@ -25,6 +27,16 @@
 
 录入协议由 [CustomWakeWord.kt](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/CustomWakeWord.kt) 管理。`EV_SESSION_BEGIN (390)` 开启会话，`EV_CAPTURE_CONTROL (394)` 采集样本，`EV_BATCH_ENROLLMENT (386)` 提交短语和样本，`EV_RESULT (368)` 返回结果。结束或取消均需关闭会话（`EV_SESSION_END (391)`）。启动或连接恢复时用 `closeStaleWakeEnrollmentSessions()` 清理残留录入会话，避免它继续占用麦克风。
 
+### 本人声纹
+
+在手机「我的 → 唤醒词 → 录入本人声纹」独自读出三句不同的提示语。每次最长 5 秒。与硬件唤醒短语分开录入，不把声纹样本交给固件做唤醒词训练。每段需至少 1.5 秒检测到的语音，三次特征两两相似度至少 0.55，归一化均值作为模板。录入原音不落盘。模板按眼镜配对分开，用 Android Keystore 中的密钥加密后写入不备份目录。删除后停止接收新的眼镜语音指令。
+
+[手机构建](../../app/build.gradle.kts)自动下载并校验 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.12.14)、[Silero VAD](https://github.com/snakers4/silero-vad) 与 [3D-Speaker CAM++](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models)，缓存在本地 `.gradle/jarvis-owner-v1`。录入和匹配无需联网。
+
+[本地验证](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/OwnerVoice.kt)在收音结束后执行。Silero 按 512 个采样点检测语音，阈值 0.60。没有有效段、任一段短于 650 毫秒、任一窗口与模板余弦相似度低于 0.55、模板不可用或模型失败都不提交。长段按 2.5 秒窗口、2 秒步长检测，末尾窗口覆盖到结尾。验证期间退出或切换轮次会放弃未通过的录音。若已检测到音量但未通过验证，镜片短暂提示无人声、片段太短、声纹不符或验证不可用。手机日志 `JarvisVoice` 只记录本地判定类别，不记录分数或录音。安静的追问超时直接恢复原回答。通过后传送原整段音频，可能含环境声。分数不是身份概率，短答、相似音色、重叠人声与录音回放可能导致误判，不能替代高风险操作确认。
+
+[助手流](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/CustomWakeWord.kt)提供 16 kHz 单声道 PCM。尚未确认有独立阵列通道、唤醒前佩戴者标志或助手收音方向控制。对话聚焦属于助听服务，视频音频降噪作用于视频。基线测试分别记录固件唤醒、开麦、是否提交和是否误答，不在日志保存原始样本、特征或设备标识。
+
 ### 眼镜系统语音提示
 
 开启 Muse 后，Display 会通过 `svc15` 发送 `TtsRequest`（NetEvent 15），包括[录屏](04-camera-and-media-pipeline.md#display-recording-双视频导入与镜片叠加)的开始和结束提示。`9001` 仅确认收到信封。[Assistant.kt](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 只记录事件类型，不记录可能含有私人通知的请求正文。实测眼镜收不到有效语音时，等待约 20 秒才切到本地语音。连续录制还可能等待前一次的结束提示。应用日志可核对请求和录屏准备之间的间隔，眼镜端用 `remote_attempt_duration` 进一步确认。
@@ -38,7 +50,7 @@
 ## 2. 从触发到可以说话
 
 1. [Assistant.kt](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 在 `svc15` 处理 `MT_START_INTERACTION (1023)` 等触发。按交互标识去重，接管时停用旧版内置回复路径，避免两个回复器争用同一轮。
-2. 检测唤醒后进入准备状态。立即请求 `dismissNativeWakeOverlayNow` 收起原生浮层，关闭事件之间不要人为插入延时。发送关闭请求与浮层实际消失是两个观察点。
+2. 前台检测唤醒后进入准备状态。休眠时先等待屏幕和原页恢复，再进入准备状态。两种路径均在检测时立即请求 `dismissNativeWakeOverlayNow` 收起原生浮层，关闭事件之间不要人为插入延时。发送关闭请求与浮层实际消失是两个观察点。
 3. `interceptWakeOnce` 记录已接管的交互。`Assistant.kt` 对相应的 `MT_STREAM_AUDIO` 有忽略分支。`JarvisBridge.handleHardwareWakeDismissedReady` 启动 `streamContinuous`，仅从眼镜收音。
 4. **收到当前轮次的首帧真实非零 PCM 后**，`notifyMicLive` 才能通知 `mic.started`、播放就绪提示并按设置显示「正在听」。手机在本地更新计时，Mac 不代推收音提示。`wake.detected`、开麦请求或上一轮的迟到回执均不算就绪。
 
@@ -62,7 +74,7 @@ sequenceDiagram
     Note over P: 首帧真实 PCM 到达后才上屏「● 正在听」
     P->>M: mic.started
     U->>P: 说话
-    Note over P: 端侧 VAD 断句 + AAC-LC 整段编码
+    Note over P: 判停后本地检测人声并核对声纹，通过后才提交
     P->>M: mic.audio（单个语音文件，Base64）
     M->>C: turn/start（text + localAudio）
     C-->>M: 回答增量
@@ -74,7 +86,7 @@ sequenceDiagram
 
 ### 输入和提交
 
-- [PhoneVoiceCapture.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/PhoneVoiceCapture.kt) 中的 `PhoneAudioTurnRecorder` 依据声音强度、尾部静音和录音时长判停。当前累计约 240 毫秒人声后，尾部静音达 1.35 秒会触发提交。整轮超过 10 秒后，静音阈值增至 1.85 秒。手动提交不走静音判停。两种方式都受 120 秒整轮上限约束。调试时核对 `PAUSE_SUBMIT_MS`、`PAUSE_SUBMIT_LONG_MS` 和 `MAX_DURATION_MS`，覆盖短问、长句、无声和用户改口。
+- [PhoneVoiceCapture.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/PhoneVoiceCapture.kt) 中的 `PhoneAudioTurnRecorder` 依据声音强度、尾部静音和录音时长判停。当前累计约 240 毫秒音量达标后，尾部静音达 1.35 秒会触发本地验证。整轮超过 10 秒后，静音阈值增至 1.85 秒。手动提交不走静音判停。两种方式都受 120 秒整轮上限约束。调试时核对 `PAUSE_SUBMIT_MS`、`PAUSE_SUBMIT_LONG_MS` 和 `MAX_DURATION_MS`，覆盖短问、长句、无声和用户改口。
 - 默认无人声等待上限为 7.5 秒。采集器只判断语音是否暂时停下。下一段是否需要继续听由 Codex 结合语音上下文决定，分段效果与多段理解分开验证。
 - 手机优先把整段语音编码为 AAC-LC（M4A），编码不可用时用 WAV。只提交一个 `mic.audio` 文件，桥接连接不可用时通过 `POST /api/v1/chat/audio` 补交。沿用原 `turnId`，处理拒绝、取消和超时时只结束对应轮次。
 - [Jarvis Connector](../../server/jarvis/jarvisd.py) 将录音作为 `localAudio` 交给 [Codex 主对话](../../server/jarvis/codex_hub.py)。[留档与异步转写](07-jarvisd-bridge-and-mcp-api.md#34-重传与留存)独立进行，历史先显示占位文字，成功后按录音名更新。

@@ -66,7 +66,7 @@ class Panels @Inject constructor(
     private suspend fun open(host: Host, reply: Int, mux: DataXConnection) {
         val id = requests.start("bloks://glanceables", RequestSource.META)
         val started = System.nanoTime()
-        val photo = lens.current
+        val photo = lens.panelPhoto
         try {
             // A Jarvis picture lives only in memory. Leave account and installed app cards untouched.
             val ours = if (photo == null) apps.all.value else listOf(photo.card) + apps.all.value
@@ -119,7 +119,7 @@ class Panels @Inject constructor(
             val ms = (System.nanoTime() - started) / 1_000_000f
             val stats = Wire.fieldVarint(1, OS_ANDROID) + Wire.fieldFloat(3, ms)
             val command = Wire.fieldVarint(1, COMMAND_CREATE) + Wire.fieldVarint(2, WIDGET_DATAPAYLOAD) + Wire.fieldBytes(3, stats) + Wire.fieldBytes(10, data)
-            if (photo !== lens.current) return requests.finish(id, "superseded", failed = false)
+            if (photo !== lens.panelPhoto) return requests.finish(id, "superseded", failed = false)
             mux.send(reply, command, messageType = MT_OPEN)
             if (photo != null) {
                 photo.cardRequests.incrementAndGet()
@@ -131,7 +131,7 @@ class Panels @Inject constructor(
             requests.finish(id, if (photo != null) "local image" else "from Meta, ${payloads.length()} cards, and ${ours.size} of apps", failed = false, bytes = gz.size.toLong())
         } catch (error: Exception) {
             requests.finish(id, "failed: ${error.message}", failed = true)
-            if (photo !== lens.current) return
+            if (photo !== lens.panelPhoto) return
             val details = Wire.fieldString(1, error.message ?: "failed")
             runCatching { mux.send(reply, Wire.fieldVarint(1, COMMAND_ERROR) + Wire.fieldBytes(11, details), messageType = MT_OPEN) }
         }

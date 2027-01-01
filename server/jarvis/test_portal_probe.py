@@ -49,8 +49,10 @@ class PortalTests(unittest.IsolatedAsyncioTestCase):
         self.dispatch("CONNECT")
         await asyncio.sleep(0)
         self.assertTrue(self.sent.empty())
-        gate.set()
-        self.assertEqual((await self.response())["op"], "ready")
+        with patch("builtins.print") as log:
+            gate.set()
+            self.assertEqual((await self.response())["op"], "ready")
+            log.assert_not_called()
         self.dispatch("get", url="https://other.invalid/")
         self.assertEqual(base64.b64decode((await self.response())["data"]), root)
         self.writer.write.assert_called_once_with(b"GET / HTTP/1.1\r\nHost: portal.fb.com\r\nConnection: close\r\n\r\n")

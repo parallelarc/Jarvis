@@ -97,6 +97,14 @@ class MediaImport(
 
     private val _captures = MutableStateFlow<List<Capture>>(emptyList())
     val captures: StateFlow<List<Capture>> = _captures.asStateFlow()
+    private val completedListings = MutableStateFlow(0L)
+
+    /** The glasses stream individual entries before MT_LIST_DONE. A fixed sleep truncates large albums. */
+    suspend fun refreshAndAwait(): Boolean {
+        val previous = completedListings.value
+        refresh()
+        return withTimeoutOrNull(5_000L) { completedListings.first { it != previous } } != null
+    }
 
     val transfers: StateFlow<List<Transfer>> get() = receiver.transfers
 
@@ -543,6 +551,7 @@ class MediaImport(
                 }
             }
             MT_LIST_DONE -> {
+                completedListings.update { it + 1 }
                 val kept = index.entries.value
                 val dismissed = index.dismissed.value
                 for (c in captures.value) if (c.handle in kept || c.handle in dismissed) deleteFromGlasses(c.handle)
