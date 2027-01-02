@@ -14,6 +14,8 @@ import time
 import tty
 import unicodedata
 
+from cli_language import tr
+
 
 def interactive() -> bool:
     return sys.stdin.isatty() and sys.stdout.isatty()
@@ -21,6 +23,10 @@ def interactive() -> bool:
 
 def width() -> int:
     return max(16, min(shutil.get_terminal_size().columns - 2, 60))
+
+
+def cells(text: str) -> int:
+    return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
 
 
 def paint(text: str, code: str, stream=None) -> str:
@@ -43,13 +49,13 @@ def _line(icon: str, text: str, color: str, stream=None) -> None:
     limit = width() - 4
     line, used = "", 0
     for c in re.findall(r"[!-~]+|.", text):
-        cells = sum(2 if unicodedata.east_asian_width(x) in "WF" else 1 for x in c)
-        if used and used + cells > limit:
+        size = cells(c)
+        if used and used + size > limit:
             print(prefix + line.rstrip(), file=stream)
             prefix, line, used = "     ", "", 0
         if used or not c.isspace():
             line += c
-            used += cells
+            used += size
     print(prefix + line.rstrip(), file=stream, flush=True)
 
 
@@ -60,9 +66,8 @@ def step(text: str) -> None:
 @contextlib.contextmanager
 def progress(text: str):
     """Show elapsed time only while a quiet operation owns the output line."""
-    cells = sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
     if (not sys.stdout.isatty() or os.getenv("TERM", "dumb") == "dumb"
-            or "NO_COLOR" in os.environ or width() < cells + 15):
+            or "NO_COLOR" in os.environ or width() < cells(text) + 15):
         step(text + "…")
         yield
         return
@@ -119,7 +124,7 @@ def menu(first: str, second: str, *, default="") -> str:
             or not interactive() or os.getenv("TERM", "dumb") == "dumb" or "NO_COLOR" in os.environ):
         for number, option in options.items():
             choice(number, option)
-        return ask("选择 1 / 2，输入 q 取消" if default else "选择 1 / 2，回车取消") or default
+        return ask(tr("选择 1 / 2，输入 q 取消") if default else tr("选择 1 / 2，回车取消")) or default
     original = termios.tcgetattr(fd)
     selected = default
     try:
@@ -129,7 +134,7 @@ def menu(first: str, second: str, *, default="") -> str:
                 active = selected == number
                 label = ("❯ " if active else "  ") + number + "  " + option
                 print("  " + paint(label, "1;36" if active else "0"))
-            hint = "↑ ↓ 或 1 / 2 选择    回车确认    q 取消"
+            hint = tr("↑ ↓ 或 1 / 2 选择    回车确认    q 取消")
             print("  " + paint(hint, "2"), end="", flush=True)
             key = os.read(fd, 1)
             if key in (b"\r", b"\n", b"q", b"Q", b"\x04", b""):
@@ -161,7 +166,7 @@ if __name__ == "__main__":
             with progress(sys.argv[2]):
                 result = subprocess.run(sys.argv[3:], stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
         except KeyboardInterrupt:
-            error("操作已中断。")
+            error(tr("操作已中断。"))
             sys.exit(130)
         if result.returncode:
             sys.stderr.buffer.write(result.stderr)

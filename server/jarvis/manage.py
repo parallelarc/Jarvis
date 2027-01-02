@@ -23,6 +23,7 @@ import ipv6_listener
 import maintenance
 import register_cli
 import terminal as ui
+from cli_language import CommandParser, tr
 from hosts import HostError
 from migration import MigrationError, backup, restore, verify
 from runtime_paths import RUNTIME, APP_SUPPORT, LEGACY_PREFS, MASTER_STATE_FILE, MODELS_HOME, REPO_ROOT, TOKEN_FILE, read_binding
@@ -54,7 +55,7 @@ def check_environment() -> None:
         raise Problem("常驻服务使用本机令牌文件，请取消 JARVIS_TOKEN 环境变量后重试。")
     for key in ("JARVIS_APP_SUPPORT", "JARVIS_SECRETS_DIR", "JARVIS_MODELS_HOME", "JARVIS_CODEX_SOCK"):
         if key in os.environ and not Path(os.environ[key]).is_absolute():
-            raise Problem(f"{key} 必须是绝对路径。")
+            raise Problem(tr("{key} 必须是绝对路径。", key=key))
     if APP_SUPPORT.resolve().is_relative_to(REPO_ROOT.resolve()) or APP_SUPPORT.is_symlink():
         raise Problem("数据目录必须在仓库外，且不能是链接。")
     if TOKEN_FILE.is_symlink() or (TOKEN_FILE.exists() and (
@@ -134,7 +135,7 @@ def installed() -> bool:
 def launchctl(*args: str) -> str:
     result = subprocess.run(["launchctl", *args], capture_output=True, timeout=15)
     if result.returncode:
-        raise Problem(f"launchctl {args[0]} 失败，请在当前用户已登录的 Mac 会话中检查后台项目权限。")
+        raise Problem(tr("launchctl {command} 失败，请在当前用户已登录的 Mac 会话中检查后台项目权限。", command=args[0]))
     return result.stdout.decode(errors="replace")
 
 
@@ -394,28 +395,28 @@ def show_phone_address(state: dict) -> None:
         return
     endpoints = state.get("endpoints") or {}
     if endpoints.get("ipv6Url"):
-        ui.note("IPv6 直连  " + endpoints["ipv6Url"])
-    for key, label in (("macTailscaleIp", "Tailscale"), ("macLanIp", "局域网")):
+        ui.note(tr("IPv6 直连  ") + endpoints["ipv6Url"])
+    for key, label in (("macTailscaleIp", "Tailscale"), ("macLanIp", tr("局域网"))):
         try:
             ip = ipaddress.IPv4Address(endpoints.get(key))
         except ValueError:
             continue
         if not ip.is_loopback and not ip.is_unspecified:
-            print("\n  " + ui.paint("手机连接", "1") + f"  ·  {label}")
+            print("\n  " + ui.paint(tr("手机连接"), "1") + f"  ·  {label}")
             print("  " + ui.paint(f"http://{ip}:{PORT}", "1;36"))
             if key == "macTailscaleIp" and PORT == 18768:
-                ui.note("手机登录同一 Tailscale 账号即可自动连接。")
+                ui.note(tr("手机登录同一 Tailscale 账号即可自动连接。"))
             else:
-                ui.note("在手机「Mac 连接 → 高级网络设置」中填写直连地址和访问令牌。")
+                ui.note(tr("在手机「Mac 连接 → 高级网络设置」中填写直连地址和访问令牌。"))
             return
     if not endpoints.get("ipv6Url"):
-        ui.note("连接 Tailscale 或局域网后，用 jarvis addresses 查看地址。")
+        ui.note(tr("连接 Tailscale 或局域网后，用 jarvis addresses 查看地址。"))
 
 
 def start(action: str) -> None:
     if not os.getenv("JARVIS_SETUP_TITLE"):
-        ui.title("启动" if action == "start" else "重启")
-    with ui.progress("检查本机环境和 Codex 连接"):
+        ui.title(tr("启动") if action == "start" else tr("重启"))
+    with ui.progress(tr("检查本机环境和 Codex 连接")):
         check_environment()
         endpoint = ipv6_listener.read()
         if endpoint:
@@ -432,17 +433,17 @@ def start(action: str) -> None:
         report = hosts.start_report()
         takeover = False
         if report.get("coordinated"):
-            with ui.progress("确认其他 Mac 已下线"):
+            with ui.progress(tr("确认其他 Mac 已下线")):
                 takeover = asyncio.run(handoff.reassert())
                 state = ready()
         if "coordinated" not in report:
-            ui.note("运行中的旧版桥接尚未启用自动接管，空闲时请用 jarvis restart。")
+            ui.note(tr("运行中的旧版桥接尚未启用自动接管，空闲时请用 jarvis restart。"))
         elif not report["coordinated"]:
-            ui.note("本机启动时未连接 Tailscale。连接后用 jarvis restart 启用自动接管。")
-        ui.done("本机已接管 Jarvis，其他主机已下线" if takeover else "本机已上线")
+            ui.note(tr("本机启动时未连接 Tailscale。连接后用 jarvis restart 启用自动接管。"))
+        ui.done(tr("本机已接管 Jarvis，其他主机已下线") if takeover else tr("本机已上线"))
         show_phone_address(state)
         return
-    ui.done("Codex 已连接")
+    ui.done(tr("Codex 已连接"))
     if not running and action == "start":
         hosts.enroll_on_start()
     hosts.request("list")
@@ -465,35 +466,35 @@ def launch(legacy: bool, *, resume: str = "", interpreter=None) -> None:
     write_agent(path, plistlib.dumps(config))
     session = hosts.prepare_start(resume=resume)
     try:
-        with ui.progress("启动桥接"):
+        with ui.progress(tr("启动桥接")):
             launchctl("bootstrap", DOMAIN, str(path))
             launchctl("kickstart", f"{DOMAIN}/{LABEL}")
     except Exception:
         session.release()
         raise
-    with ui.progress("等待桥接就绪"):
+    with ui.progress(tr("等待桥接就绪")):
         state = wait_ready()
         usb_reverse(True)
     report = hosts.start_report()
     if report["session"] != session.session:
         raise Problem("启动期间上线状态已变化，请查看 jarvis status。")
     if session.takeover or report.get("takeover"):
-        ui.done("本机已接管 Jarvis，其他主机已下线")
+        ui.done(tr("本机已接管 Jarvis，其他主机已下线"))
     else:
-        ui.done("Jarvis 已在本机上线")
+        ui.done(tr("Jarvis 已在本机上线"))
     if report.get("coordinated") is False:
-        ui.note("未连接 Tailscale，无法自动切换其他独立安装的 Mac。")
+        ui.note(tr("未连接 Tailscale，无法自动切换其他独立安装的 Mac。"))
     show_phone_address(state)
 
 
 def service_to_update(pid: str, revision: str) -> dict | None:
     if job() != pid:
-        ui.note("原服务已下线或已被替换，跳过自动重启。")
+        ui.note(tr("原服务已下线或已被替换，跳过自动重启。"))
         return None
     report = hosts.start_report()
     if report.get("revision") == revision:
         check_tools()
-        ui.done("桥接已运行最新版本，无需重启。")
+        ui.done(tr("桥接已运行最新版本，无需重启。"))
         return None
     return report
 
@@ -512,7 +513,7 @@ def apply_update(pid: str, revision: str) -> None:
                 if maintenance.revision() != revision:
                     raise Problem("等待期间代码已变化，未重启。请重新执行 jarvis update。")
                 if hosts.Session(report["session"]).call("check")["pending"]:
-                    ui.note("其他主机正在接管，跳过自动重启。")
+                    ui.note(tr("其他主机正在接管，跳过自动重启。"))
                     return
                 resume = "tailnet" if report.get("coordinated") else "local"
                 if resume == "tailnet" and not handoff.network():
@@ -539,11 +540,11 @@ def apply_update(pid: str, revision: str) -> None:
                     if hosts.start_report().get("revision") != previous:
                         raise Problem("旧版启动后未通过版本核对。") from failure
                     raise Problem("新版未通过启动验收，已恢复原版本。") from failure
-                ui.done(f"更新完成，桥接已运行新版  {revision[:7]}")
+                ui.done(tr("更新完成，桥接已运行新版  {revision}", revision=revision[:7]))
                 return
         except Busy:
             if not waiting:
-                ui.step("等待桥接和 Codex 空闲，随后自动重启。按 Ctrl+C 可取消等待。")
+                ui.step(tr("等待桥接和 Codex 空闲，随后自动重启。按 Ctrl+C 可取消等待。"))
                 waiting = True
             time.sleep(2)
 
@@ -554,7 +555,7 @@ def update_command() -> None:
         previous = maintenance.revision()
         revision = maintenance.update()
         if pid in (None, "-"):
-            ui.note("服务保持离线。下次 jarvis start 将使用新版。")
+            ui.note(tr("服务保持离线。下次 jarvis start 将使用新版。"))
             return
         if service_to_update(pid, revision) is None:
             return
@@ -600,14 +601,14 @@ async def peer_status(net: handoff.Network) -> dict[str, str]:
 
 
 def status(*, require_local=False) -> None:
-    ui.title("运行状态")
+    ui.title(tr("运行状态"))
     if installed():
-        ui.note("发现旧登录项，请用 jarvis disable 清理。")
+        ui.note(tr("发现旧登录项，请用 jarvis disable 清理。"))
     registered = (hosts.ROOT / "host.json").exists()
     try:
         net = handoff.network()
     except HostError as exc:
-        ui.note(str(exc))
+        ui.note(tr(str(exc)))
         net = None
     peers = asyncio.run(peer_status(net)) if net else {}
     running = loaded()
@@ -621,41 +622,41 @@ def status(*, require_local=False) -> None:
 
     local = local_mac_name(net)
     if running:
-        role = "在线" if state else "未就绪"
+        role = tr("在线") if state else tr("未就绪")
     else:
-        role = "备用" if registered else "未登记"
-    ui.note(f"{local or '此 Mac'}  ·  {role}（本机）")
+        role = tr("备用") if registered else tr("未登记")
+    ui.note(tr("{name}  ·  {role}（本机）", name=local or tr("此 Mac"), role=role))
     for index, (ip, result) in enumerate(peers.items(), 1):
-        name = net.names.get(ip) or f"未命名 Mac {index}"
-        ui.note(f"{name}  ·  {result}（远程）")
+        name = net.names.get(ip) or tr("未命名 Mac {index}", index=index)
+        ui.note(tr("{name}  ·  {result}（远程）", name=name, result=tr(result)))
     if not net:
-        ui.note("未能通过 Tailscale 核实其他 Mac。")
+        ui.note(tr("未能通过 Tailscale 核实其他 Mac。"))
     elif "未确认" in peers.values():
-        ui.note("部分 Mac 的桥接状态未确认，请检查网络和服务端口。")
+        ui.note(tr("部分 Mac 的桥接状态未确认，请检查网络和服务端口。"))
     count = int(state is not None) + sum(result == "在线" for result in peers.values())
     if count > 1:
-        ui.error("检测到多台 Mac 的桥接同时在线，请核对主机。")
+        ui.error(tr("检测到多台 Mac 的桥接同时在线，请核对主机。"))
     if registered:
         try:
             hosts.show(shared_only=True)
         except HostError as exc:
-            ui.note(f"登记状态未确认。{exc}")
+            ui.note(tr("登记状态未确认。{error}", error=tr(str(exc))))
             if require_local:
                 raise
     if problem:
         raise problem
     if not state:
         if count and not require_local:
-            ui.done("远程桥接在线，本机桥接未启动。")
+            ui.done(tr("远程桥接在线，本机桥接未启动。"))
             return
         raise Problem("本机桥接未启动。")
     device = state["device"]
-    ui.done("桥接在线  ·  已绑定本机主对话")
-    phase = {"idle": "空闲", "listening": "正在听", "thinking": "思考中", "speaking": "朗读中"}
-    ui.note("状态  " + phase.get(state["phase"], "处理中"))
-    phone = "已连接" if device.get("phoneConnected") else "未连接"
-    glasses = "已连接" if device.get("glassesConnected") else "未连接"
-    ui.note(f"手机 {phone}    眼镜 {glasses}")
+    ui.done(tr("桥接在线  ·  已绑定本机主对话"))
+    phase = {"idle": tr("空闲"), "listening": tr("正在听"), "thinking": tr("思考中"), "speaking": tr("朗读中")}
+    ui.note(tr("状态  ") + phase.get(state["phase"], tr("处理中")))
+    phone = tr("已连接") if device.get("phoneConnected") else tr("未连接")
+    glasses = tr("已连接") if device.get("glassesConnected") else tr("未连接")
+    ui.note(tr("手机 {phone}    眼镜 {glasses}", phone=phone, glasses=glasses))
     show_phone_address(state)
 
 
@@ -681,31 +682,31 @@ def doctor() -> bool:
     ok = True
     try:
         check_environment()
-        print("Python 依赖正常")
+        print(tr("Python 依赖正常"))
         thread = binding()
         asyncio.run(inspect_codex(thread, check_mcp=True))
-        print("Codex 可连接，眼镜 MCP 配置匹配")
+        print(tr("Codex 可连接，眼镜 MCP 配置匹配"))
         if loaded():
             check_tools()
         if thread:
-            print("本机主对话可读取")
+            print(tr("本机主对话可读取"))
         else:
             raise Problem("尚无本机主对话，请执行 jarvis start 手动上线。")
     except (Problem, HostError) as exc:
-        print(exc)
+        print(tr(str(exc)))
         ok = False
     try:
         status(require_local=True)
     except (Problem, HostError) as exc:
-        print(exc)
+        print(tr(str(exc)))
         ok = False
     try:
-        print("Tailscale", "已运行，已核实本机账号" if handoff.network() else "未检测到在线状态，可使用局域网")
+        print("Tailscale", tr("已运行，已核实本机账号") if handoff.network() else tr("未检测到在线状态，可使用局域网"))
     except HostError as exc:
-        print(exc)
+        print(tr(str(exc)))
         ok = False
     if not any(MODELS_HOME.glob("sherpa-onnx-sense-voice-*/model.int8.onnx")):
-        print("未找到可选的离线转写模型。")
+        print(tr("未找到可选的离线转写模型。"))
     return ok
 
 
@@ -720,7 +721,7 @@ def transfer(action: str, folder: Path) -> None:
         else:
             check_environment()
             count = restore(folder, APP_SUPPORT)
-    print(f"{action} 完成，已校验 {count} 个文件。")
+    print(tr("{action} 完成，已校验 {count} 个文件。", action=action, count=count))
 
 
 @contextlib.contextmanager
@@ -749,18 +750,18 @@ def stop_for_uninstall() -> None:
 
 
 def maintenance_command(action: str) -> int:
-    parser = argparse.ArgumentParser(prog=f"jarvis {action}", allow_abbrev=False)
+    parser = CommandParser(prog=f"jarvis {action}", allow_abbrev=False)
     if action == "uninstall":
         mode = parser.add_mutually_exclusive_group()
-        mode.add_argument("--keep-data", action="store_true", help="保留数据并卸载")
-        mode.add_argument("--purge", action="store_true", help="删除默认目录中的 Jarvis 数据")
-        parser.add_argument("--yes", action="store_true", help="与 --purge 一起使用，跳过删除确认")
+        mode.add_argument("--keep-data", action="store_true", help=tr("保留数据并卸载"))
+        mode.add_argument("--purge", action="store_true", help=tr("删除默认目录中的 Jarvis 数据"))
+        parser.add_argument("--yes", action="store_true", help=tr("与 --purge 一起使用，跳过删除确认"))
     args = parser.parse_args(sys.argv[2:])
     if action == "update":
         update_command()
     else:
         if args.yes and not args.purge:
-            parser.error("--yes 仅适用于 --purge")
+            parser.error(tr("--yes 仅适用于 --purge"))
         purge = maintenance.choose_uninstall(keep=args.keep_data, purge=args.purge, yes=args.yes)
         with exclusive():
             maintenance.uninstall(purge, stop_for_uninstall)
@@ -768,15 +769,15 @@ def maintenance_command(action: str) -> int:
 
 
 def ipv6_command(args: list[str]) -> None:
-    parser = argparse.ArgumentParser(prog="jarvis ipv6", description="配置独立的 IPv6 HTTPS 和 WSS 入口。")
+    parser = CommandParser(prog="jarvis ipv6", description=tr("配置独立的 IPv6 HTTPS 和 WSS 入口。"))
     sub = parser.add_subparsers(dest="operation")
-    enable = sub.add_parser("enable", help="配置加密直连，下一次启动生效")
-    enable.add_argument("--host", required=True, help="证书覆盖的域名或 IPv6 地址")
+    enable = sub.add_parser("enable", help=tr("配置加密直连，下一次启动生效"))
+    enable.add_argument("--host", required=True, help=tr("证书覆盖的域名或 IPv6 地址"))
     enable.add_argument("--port", type=int, default=ipv6_listener.DEFAULT_PORT)
-    enable.add_argument("--cert", required=True, help="PEM 格式完整证书链的路径")
-    enable.add_argument("--key", required=True, help="PEM 私钥文件的路径")
-    sub.add_parser("disable", help="下次启动时关闭独立监听")
-    sub.add_parser("status", help="查看配置和当前监听状态")
+    enable.add_argument("--cert", required=True, help=tr("PEM 格式完整证书链的路径"))
+    enable.add_argument("--key", required=True, help=tr("PEM 私钥文件的路径"))
+    sub.add_parser("disable", help=tr("下次启动时关闭独立监听"))
+    sub.add_parser("status", help=tr("查看配置和当前监听状态"))
     options = parser.parse_args(args)
     if options.operation in ("enable", "disable"):
         with exclusive():
@@ -784,19 +785,19 @@ def ipv6_command(args: list[str]) -> None:
             if options.operation == "enable":
                 endpoint = ipv6_listener.Endpoint.parse(options.host, options.port, options.cert, options.key)
             ipv6_listener.save(endpoint)
-        ui.done("已保存 IPv6 配置" if endpoint else "已清除 IPv6 配置")
-        ui.note("仅下次启动生效。正在运行时请在空闲时执行 jarvis restart。")
+        ui.done(tr("已保存 IPv6 配置") if endpoint else tr("已清除 IPv6 配置"))
+        ui.note(tr("仅下次启动生效。正在运行时请在空闲时执行 jarvis restart。"))
     else:
         endpoint = ipv6_listener.read()
         if endpoint:
             endpoint.tls()
-        ui.note("已配置 IPv6" if endpoint else "未配置 IPv6")
+        ui.note(tr("已配置 IPv6") if endpoint else tr("未配置 IPv6"))
         active = (api("status").get("endpoints") or {}).get("ipv6Url") if loaded() else None
-        ui.note("当前 IPv6 监听已开启" if active else "当前 IPv6 监听未开启")
+        ui.note(tr("当前 IPv6 监听已开启") if active else tr("当前 IPv6 监听未开启"))
         if sys.stdout.isatty() and active:
-            ui.note("当前连接地址  " + active)
+            ui.note(tr("当前连接地址  ") + active)
     if sys.stdout.isatty() and endpoint:
-        ui.note("配置地址  " + endpoint.url)
+        ui.note(tr("配置地址  ") + endpoint.url)
 
 
 def main() -> int:
@@ -817,10 +818,10 @@ def main() -> int:
         ipv6_command(sys.argv[2:])
         return 0
     if sys.argv[1:2] == ["hosts"]:
-        parser = argparse.ArgumentParser(prog="jarvis hosts", description="查看登记主机，初始化登记中心或通过 SSH 加入。")
+        parser = CommandParser(prog="jarvis hosts", description=tr("查看登记主机，初始化登记中心或通过 SSH 加入。"))
         sub = parser.add_subparsers(dest="operation")
-        sub.add_parser("init", help="在固定 Mac 上创建唯一登记中心").add_argument("name")
-        join = sub.add_parser("join", help="加入已有登记中心")
+        sub.add_parser("init", help=tr("在固定 Mac 上创建唯一登记中心")).add_argument("name")
+        join = sub.add_parser("join", help=tr("加入已有登记中心"))
         join.add_argument("ssh_alias")
         join.add_argument("name")
         options = parser.parse_args(sys.argv[2:])
@@ -832,22 +833,22 @@ def main() -> int:
         hosts.show()
         return 0
     if sys.argv[1:] in (["help"], ["--help"], ["-h"], ["help", "--all"]):
-        ui.title("命令")
-        for cmd, detail in (("start", "本机上线，其他主机下线"),
-                            ("stop", "下线，保留本机数据"),
-                            ("status", "查看在线 Mac 与本机设备状态"),
-                            ("update", "更新版本，在线时等空闲后自动重启"),
-                            ("uninstall", "卸载并选择是否保留数据")):
-            if ui.width() >= 44:
+        ui.title(tr("命令"))
+        for cmd, detail in (("start", tr("本机上线，其他主机下线")),
+                            ("stop", tr("下线，保留本机数据")),
+                            ("status", tr("查看在线 Mac 与本机设备状态")),
+                            ("update", tr("更新版本，在线时等空闲后自动重启")),
+                            ("uninstall", tr("卸载并选择是否保留数据"))):
+            if ui.width() >= 19 + ui.cells(detail):
                 print("  " + ui.paint(f"jarvis {cmd}".ljust(19), "1;36") + detail)
             else:
                 print("  " + ui.paint(f"jarvis {cmd}", "1;36"))
                 ui.note(detail)
         if "--all" not in sys.argv:
             print()
-            ui.note("更多命令  jarvis help --all")
+            ui.note(tr("更多命令  jarvis help --all"))
             return 0
-        print("""
+        print(tr("""
 维护与排查
   restart       空闲时重启        doctor        检查环境和连接
   addresses     列出连接地址      logs          查看服务日志
@@ -858,21 +859,20 @@ def main() -> int:
   restore 目录  恢复到空目录
   install       准备运行环境并注册命令，保留离线状态
   register      仅注册命令        test / tools  测试服务或检查工具
-  promote / demote  兼容旧脚本，分别等同 start / stop""")
+  promote / demote  兼容旧脚本，分别等同 start / stop"""))
         return 0
-    parser = argparse.ArgumentParser(prog="jarvis", usage="jarvis [命令]",
-                                     formatter_class=argparse.RawDescriptionHelpFormatter,
-                                     epilog="查看全部命令请用 jarvis help --all。")
-    parser.add_argument("action", nargs="?", metavar="命令", help=argparse.SUPPRESS, default="status", choices=(
+    parser = CommandParser(prog="jarvis", usage=tr("jarvis [命令]"),
+                           epilog=tr("查看全部命令请用 jarvis help --all。"))
+    parser.add_argument("action", nargs="?", metavar=tr("命令名称"), help=argparse.SUPPRESS, default="status", choices=(
         "hosts", "promote", "demote", "start", "stop", "restart", "disable", "status", "doctor",
         "addresses", "tools", "logs", "backup", "verify", "restore", "help"))
     parser.add_argument("path", nargs="?", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     op = {"promote": "start", "demote": "stop"}.get(args.action, args.action)
     if (op in {"backup", "verify", "restore"}) != (args.path is not None):
-        parser.error("backup、verify 和 restore 需要指定目录。")
+        parser.error(tr("backup、verify 和 restore 需要指定目录。"))
     if op == "help":
-        parser.error("请使用 jarvis help 或 jarvis help --all。")
+        parser.error(tr("请使用 jarvis help 或 jarvis help --all。"))
     elif op == "status":
         status()
     elif op == "doctor":
@@ -897,7 +897,7 @@ def main() -> int:
                 stop()
                 if remove:
                     AGENT.unlink()
-                ui.done("Jarvis 已下线")
+                ui.done(tr("Jarvis 已下线"))
     return 0
 
 
@@ -906,10 +906,10 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (Problem, MigrationError, HostError, ipv6_listener.IPv6Error, maintenance.MaintenanceError, register_cli.Conflict) as exc:
-        ui.error(str(exc))
+        ui.error(tr(str(exc)))
     except KeyboardInterrupt:
-        ui.error("操作已中断。")
+        ui.error(tr("操作已中断。"))
     except Exception as exc:
         # Never print API payloads, private file names or a traceback in launchd logs.
-        ui.error(f"操作未完成（{type(exc).__name__}），请检查环境和数据格式。")
+        ui.error(tr("操作未完成（{kind}），请检查环境和数据格式。", kind=type(exc).__name__))
     sys.exit(1)

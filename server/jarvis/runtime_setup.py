@@ -13,6 +13,11 @@ import sys
 import tarfile
 import tempfile
 
+# The bootstrap runs with -I, so include only the directory of this trusted installer.
+if __name__ == "__main__" and sys.flags.isolated:
+    sys.path.append(str(Path(__file__).resolve().parent))
+from cli_language import tr
+
 VERSION = "0.180.0"
 PACKAGES = {
     "aarch64-apple-darwin": "5f97f7d00c22de7823bfd2da5561a0f76c444749b7b0917fd6ffaa33831934b1",
@@ -50,7 +55,7 @@ def install_codex(root):
             return desktop
     if works(folder):
         return repair_companions(folder)
-    print("正在准备 Codex CLI 和工具执行器 " + VERSION, file=sys.stderr, flush=True)
+    print(tr("正在准备 Codex CLI 和工具执行器 ") + VERSION, file=sys.stderr, flush=True)
     arch = platform.machine().replace("arm64", "aarch64")
     target = arch + ("-apple-darwin" if sys.platform == "darwin" else "-unknown-linux-musl")
     expected = PACKAGES[target]
@@ -163,7 +168,7 @@ def prepare_python(root, source, current=None):
         return current
     if usable(env, source):
         return env
-    print("正在准备 Python 3.12 和桥接依赖…", file=sys.stderr, flush=True)
+    print(tr("正在准备 Python 3.12 和桥接依赖…"), file=sys.stderr, flush=True)
     python = subprocess.check_output(["/bin/bash", HERE / "bootstrap.sh", root], text=True, timeout=480).strip()
     uv = [root / "bootstrap/uv", "--no-config"]
     env.parent.mkdir(parents=True, exist_ok=True)
@@ -208,4 +213,7 @@ if __name__ == "__main__":
             prepare_python(root, HERE)
             print(install_codex(root))
         except (ValueError, OSError, subprocess.SubprocessError) as exc:
-            sys.exit("无法准备 Jarvis 运行环境，请检查网络、磁盘及文件权限。" + (str(exc) if isinstance(exc, ValueError) else ""))
+            message = tr("无法准备 Jarvis 运行环境，请检查网络、磁盘及文件权限。")
+            if isinstance(exc, ValueError):
+                message += " " + tr(str(exc))
+            sys.exit(message)

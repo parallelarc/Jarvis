@@ -17,6 +17,7 @@ import tempfile
 import time
 
 import terminal as ui
+from cli_language import tr
 
 ROOT = Path.home() / "Library/Application Support/JarvisServer"
 LEASE = 30
@@ -283,15 +284,15 @@ def show(*, shared_only=False) -> None:
     local = identity()
     if shared_only:
         if local["via"] or len(state["hosts"]) > 1:
-            holder = state["owner"] or "无人持有"
-            ui.note(f"共享登记中心  ·  上线许可  {holder}")
+            holder = state["owner"] or tr("无人持有")
+            ui.note(tr("共享登记中心  ·  上线许可  {holder}", holder=holder))
         return
     name = local["name"]
     for member in state["hosts"]:
-        role = "在线" if state["owner"] == member else "备用"
-        ui.note(f"{member}  ·  {role}" + ("（本机）" if member == name else ""))
+        role = tr("在线") if state["owner"] == member else tr("备用")
+        ui.note(f"{member}  ·  {role}" + (tr("（本机）") if member == name else ""))
     if not state["owner"]:
-        ui.note("此登记中心没有主机持有上线许可。")
+        ui.note(tr("此登记中心没有主机持有上线许可。"))
 
 
 def claim(*, resume: str = "") -> Session:
@@ -306,7 +307,7 @@ def claim(*, resume: str = "") -> Session:
         result = request("claim", **fields)
         takeover = result["waiting"]
         if takeover:
-            ui.step("正在切换到本机…")
+            ui.step(tr("正在切换到本机…"))
         deadline = time.monotonic() + LEASE + 12
         while result["waiting"]:
             if time.monotonic() >= deadline:

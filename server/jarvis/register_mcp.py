@@ -88,4 +88,5 @@ async def setup_codex_integration(session) -> dict:
 
 
 if __name__ == "__main__":
-    raise SystemExit("请使用 jarvis start，只有上线的主机可以注册眼镜工具。")
+    from cli_language import tr
+    raise SystemExit(tr("请使用 jarvis start，只有上线的主机可以注册眼镜工具。"))

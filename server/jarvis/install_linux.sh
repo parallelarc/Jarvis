@@ -3,22 +3,25 @@
 set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 cd "$(dirname "$0")"
+source ./cli_language.sh
 if [[ $EUID != 0 ]]; then exec sudo -- /bin/bash "$PWD/install_linux.sh" "$@"; fi
 umask 022
-[[ -d /run/systemd/system ]] || { echo "Linux 桥接要求 systemd。" >&2; exit 1; }
+[[ -d /run/systemd/system ]] || { jarvis_message "Linux 桥接要求 systemd。" "The Linux bridge requires systemd." >&2; exit 1; }
 root=/opt/jarvis
 config=/etc/jarvis
 data=/var/lib/jarvis
 units=/etc/systemd/system
 command=/usr/local/bin/jarvis
 if [[ -e "$command" ]] && ! grep -qE 'Operator command for an installed Linux bridge|^root=/opt/jarvis$' "$command"; then
-  echo '已有其他同名命令，未覆盖。' >&2; exit 1
+  jarvis_message '已有其他同名命令，未覆盖。' 'Another jarvis command exists. Nothing was overwritten.' >&2; exit 1
 fi
 if [[ ! -e "$config/jarvis.env" ]]; then
   . /etc/os-release
-  [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]] || { echo '首次自动安装支持 Ubuntu 24.04。' >&2; exit 1; }
+  [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]] || {
+    jarvis_message '首次自动安装支持 Ubuntu 24.04。' 'Automatic first installation requires Ubuntu 24.04.' >&2; exit 1
+  }
   if [[ -e "$root/current" || -e "$units/jarvis-bridge.service" || -e "$units/jarvis-codex.service" ]]; then
-    echo '原有服务配置不完整，请先恢复 jarvis.env。' >&2; exit 1
+    jarvis_message '原有服务配置不完整，请先恢复 jarvis.env。' 'Incomplete installation. Restore jarvis.env first.' >&2; exit 1
   fi
   export DEBIAN_FRONTEND=noninteractive
   apt-get update -qq
@@ -36,7 +39,9 @@ if [[ ! -e "$config/jarvis.env" ]]; then
   if ! id jarvis >/dev/null 2>&1; then
     useradd --system --user-group --home-dir "$data" --shell /usr/sbin/nologin jarvis
   fi
-  [[ "$(getent passwd jarvis | cut -d: -f6)" == "$data" ]] || { echo '已有其他 jarvis 账号。' >&2; exit 1; }
+  [[ "$(getent passwd jarvis | cut -d: -f6)" == "$data" ]] || {
+    jarvis_message '已有其他 jarvis 账号。' 'A different jarvis account already exists.' >&2; exit 1
+  }
   install -d -o jarvis -g jarvis -m700 "$data" "$data"/{tmp,Projects,secrets,data}
   install -d -m755 "$root"/{bin,releases}
   install -d -g jarvis -m750 "$config"
@@ -115,7 +120,7 @@ ENV
   systemctl daemon-reload
 fi
 install -d -m755 "$root/manager"
-for file in bootstrap.sh linux_cli.py mcp_check.py runtime_setup.py; do
+for file in cli_language.sh cli_language.py bootstrap.sh linux_cli.py mcp_check.py runtime_setup.py; do
   install -m644 "$file" "$root/manager/.$file.new"
   mv -f "$root/manager/.$file.new" "$root/manager/$file"
 done

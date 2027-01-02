@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 import terminal as ui
+from cli_language import tr
 
 
 class Conflict(Exception):
@@ -76,13 +77,13 @@ def configure_path(home: Path, entry: Path) -> None:
             if not profile.exists() or PATH_LINE.encode() not in profile.read_bytes().splitlines():
                 with profile.open("a", encoding="utf-8") as out:
                     out.write(PATH_BLOCK)
-            ui.note("新开终端后，输入 jarvis 即可查看状态。")
+            ui.note(tr("新开终端后，输入 jarvis 即可查看状态。"))
             return
         except OSError:
-            print("未能写入终端配置，请把下面一行加入 PATH 配置。")
+            print(tr("未能写入终端配置，请把下面一行加入 PATH 配置。"))
     else:
-        print("未修改终端配置，请把下面一行加入 PATH 配置。")
-    print('当前终端可直接使用 ~/.local/bin/jarvis，或执行 export PATH="$PATH:$HOME/.local/bin"')
+        print(tr("未修改终端配置，请把下面一行加入 PATH 配置。"))
+    print(tr('当前终端可直接使用 ~/.local/bin/jarvis，或执行 export PATH="$PATH:$HOME/.local/bin"'))
 
 
 def register(home: Path, script: Path) -> None:
@@ -103,7 +104,7 @@ def register(home: Path, script: Path) -> None:
             os.link(launcher, entry)
         except FileExistsError:
             check_entry(entry, script)
-    ui.done("已注册 jarvis 命令")
+    ui.done(tr("已注册 jarvis 命令"))
     configure_path(home, entry)
 
 
@@ -111,7 +112,7 @@ if __name__ == "__main__":
     try:
         register(Path.home(), Path(__file__).resolve().with_name("jarvis.sh"))
     except Conflict as exc:
-        ui.error(str(exc))
+        ui.error(tr(str(exc)))
         sys.exit(1)
     except OSError:
-        sys.exit("无法写入 Jarvis 命令，请检查 ~/.local/bin 的权限。")
+        sys.exit(tr("无法写入 Jarvis 命令，请检查 ~/.local/bin 的权限。"))

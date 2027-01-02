@@ -4,6 +4,8 @@
 
 本手册介绍如何在 Mac 上安装、启动和维护 Jarvis Connector，以及[如何维护 Linux 云端桥接](#linux-云端桥接)。Jarvis App 和设备的名称见[项目术语](../../docs/SPEC.md#项目术语)。
 
+终端界面可用 `JARVIS_LANG=zh` 或 `JARVIS_LANG=en` 指定语言。未指定时按 `LANGUAGE`、`LC_ALL`、`LC_MESSAGES`、`LANG` 依次取值。中文、C、POSIX 或未设置时显示中文，其他语言回退到英文。语言只影响 Jarvis 终端提示，协议字段、用户内容和手机语言保持原样。
+
 ## 运行条件
 
 首次安装需要联网和仓库读取权限。Mac 使用日常登录账号，Linux 首次自动配置面向 Ubuntu 24.04、systemd 和有 sudo 权限的管理员。两端都支持 x86_64、ARM64。已有仓库时执行 `./install.sh --start`。首次的 Codex、Tailscale 登录和手机绑定按终端提示完成。保留已有账号和主对话。

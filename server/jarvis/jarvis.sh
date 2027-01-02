@@ -3,6 +3,7 @@
 set -euo pipefail
 umask 077
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
+source "$HERE/cli_language.sh"
 caller_path="$PATH"
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:${ANDROID_HOME:-$HOME/Library/Android/sdk}/platform-tools:$PATH"
 export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
@@ -38,7 +39,7 @@ case "${1:-status}" in
     "$py" -B "$HERE/mcp_check.py" "$JARVIS_CODEX_BIN"
     if [[ "$1" == install ]]; then
       PATH="$caller_path" "$py" "$HERE/register_cli.py"
-      echo "Jarvis 运行环境已就绪。"
+      jarvis_message "Jarvis 运行环境已就绪。" "Jarvis is ready."
       exit 0
     fi
     if [[ "$1" == _prepare ]]; then exit 0; fi
@@ -58,7 +59,8 @@ if [[ ! -x "$py" ]]; then
   else
     case "${1:-status}" in
       status|doctor|stop|disable|logs|update|uninstall|--help|-h|help) py=python3 ;;
-      *) echo "当前依赖尚未安装，请先执行 jarvis.sh install --prepare。" >&2; exit 1 ;;
+      *) jarvis_message "当前依赖尚未安装，请先执行 jarvis.sh install --prepare。" \
+          "Dependencies missing. Run jarvis.sh install --prepare first." >&2; exit 1 ;;
     esac
   fi
 fi

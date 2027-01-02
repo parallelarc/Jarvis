@@ -21,6 +21,7 @@ class OperatorCommandTests(unittest.TestCase):
                 run.side_effect = error
                 self.assertFalse(cli.code_mode_available())
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_doctor_reports_missing_host_even_when_login_and_binding_work(self):
         state = {"ok": True, "device": {}, "phase": "idle", "masterThread": {"threadId": "bound"},
                  "endpoints": {"ipv6Url": "https://[::1]"}}

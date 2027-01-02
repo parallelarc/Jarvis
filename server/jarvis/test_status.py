@@ -89,6 +89,21 @@ class StatusTests(unittest.TestCase):
         self.enterContext(patch.object(handoff.Handoff, "claim", side_effect=AssertionError))
         self.enterContext(patch.object(manage, "start", side_effect=AssertionError))
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "en"})
+    def test_english_status_keeps_remote_identity_and_detects_multiple_owners(self):
+        self.loaded.return_value = True
+        self.ready.return_value = {"phase": "thinking", "device": {"phoneConnected": True}}
+        self.network.return_value.names["remote"] = "书房-Mac"
+        manage.status()
+        output = self.output.getvalue()
+        self.assertIn("laptop  ·  Online (local)", output)
+        self.assertIn("书房-Mac  ·  Online (remote)", output)
+        self.assertIn("Multiple Mac bridges", output)
+        self.assertIn("Status  Thinking", output)
+        self.assertIn("Phone Connected    Glasses Disconnected", output)
+        self.assertNotIn("在线", output)
+
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_independent_standby_sees_owner_without_claiming(self):
         hosts.enroll("main")
         manage.status()
@@ -102,11 +117,13 @@ class StatusTests(unittest.TestCase):
         with self.assertRaises(manage.Problem):
             manage.status(require_local=True)
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_new_install_can_query_without_registering(self):
         manage.status()
         self.assertIn("mini  ·  在线（远程）", self.output.getvalue())
         self.assertFalse(list(self.root.iterdir()))
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_simultaneous_owners_are_visible_without_takeover(self):
         self.loaded.return_value = True
         manage.status()
@@ -115,6 +132,7 @@ class StatusTests(unittest.TestCase):
         self.assertIn("mini  ·  在线（远程）", output)
         self.assertIn("同时在线", output)
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_no_false_global_offline_when_uncertain(self):
         self.query.return_value = {"remote": "未确认"}
         with self.assertRaisesRegex(manage.Problem, "本机桥接未启动"):
@@ -122,6 +140,7 @@ class StatusTests(unittest.TestCase):
         self.assertIn("mini  ·  未确认", self.output.getvalue())
         self.assertNotIn("当前没有主机在线", self.output.getvalue())
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_unavailable_tailscale_does_not_hide_local_state(self):
         self.network.side_effect = hosts.HostError("读取超时")
         self.loaded.return_value = True
@@ -130,6 +149,7 @@ class StatusTests(unittest.TestCase):
         self.assertIn("读取超时", self.output.getvalue())
         self.assertIn("桥接在线", self.output.getvalue())
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_local_failure_does_not_hide_remote(self):
         self.loaded.return_value = True
         self.ready.side_effect = manage.Problem("桥接尚未就绪")

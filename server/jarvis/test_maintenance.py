@@ -281,6 +281,7 @@ class OnlineUpdateTests(unittest.TestCase):
             hosts.report_start(self.replacement, coordinated=True, revision="new")
             manage.job.return_value = "456"
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_waits_for_bridge_upload_confirmation_codex_and_last_moment_work(self):
         def sleep(seconds):
             with manage.exclusive():  # Manual stop is still available while waiting.
