@@ -1,5 +1,8 @@
 package com.parallelarc.jarvis.band
 
+import androidx.annotation.StringRes
+import com.parallelarc.jarvis.appString
+import com.parallelarc.jarvis.R
 import android.content.Context
 import android.util.Base64
 import android.util.Log
@@ -94,22 +97,23 @@ import org.json.JSONObject
 /** Gestures the Virtual Neural Band can inject into Meta Ray-Ban Display over `svc52822`. */
 enum class VirtualGesture(
     val wireName: String,
-    val labelZh: String,
+    val labelZh: String, // Existing bridge response label. The phone displays labelId.
+    @StringRes val labelId: Int,
     val finger: Int,
     val action: Int,
     val derived: Int,
     val holdMs: Long = 0L,
     val kind: Kind = Kind.SWIPE,
 ) {
-    WAKE("wake", "唤醒/休眠屏幕", finger = 3, action = 4, derived = 2, kind = Kind.DOUBLE_PINCH),
-    APPS("apps", "打开应用抽屉", finger = 3, action = 1, derived = 3, holdMs = 140L, kind = Kind.HOLD_PINCH),
-    SELECT("select", "确认 (单击)", finger = 2, action = 3, derived = 1, kind = Kind.SINGLE_PINCH),
-    BACK("back", "返回", finger = 3, action = 3, derived = 1, kind = Kind.SINGLE_PINCH),
-    SCROLL_UP("scroll_up", "上滑", finger = 1, action = 6, derived = 5, kind = Kind.SWIPE),
-    SCROLL_DOWN("scroll_down", "下滑", finger = 1, action = 7, derived = 6, kind = Kind.SWIPE),
-    SCROLL_LEFT("scroll_left", "左滑", finger = 1, action = 8, derived = 7, kind = Kind.SWIPE),
-    SCROLL_RIGHT("scroll_right", "右滑", finger = 1, action = 9, derived = 8, kind = Kind.SWIPE),
-    ASSISTANT("assistant", "唤醒机内助手", finger = 1, action = 4, derived = 2, kind = Kind.DOUBLE_PINCH),
+    WAKE("wake", "唤醒/休眠屏幕", R.string.band_g_wake, finger = 3, action = 4, derived = 2, kind = Kind.DOUBLE_PINCH),
+    APPS("apps", "打开应用抽屉", R.string.band_g_apps, finger = 3, action = 1, derived = 3, holdMs = 140L, kind = Kind.HOLD_PINCH),
+    SELECT("select", "确认 (单击)", R.string.band_g_select, finger = 2, action = 3, derived = 1, kind = Kind.SINGLE_PINCH),
+    BACK("back", "返回", R.string.band_g_back, finger = 3, action = 3, derived = 1, kind = Kind.SINGLE_PINCH),
+    SCROLL_UP("scroll_up", "上滑", R.string.band_g_up, finger = 1, action = 6, derived = 5, kind = Kind.SWIPE),
+    SCROLL_DOWN("scroll_down", "下滑", R.string.band_g_down, finger = 1, action = 7, derived = 6, kind = Kind.SWIPE),
+    SCROLL_LEFT("scroll_left", "左滑", R.string.band_g_left, finger = 1, action = 8, derived = 7, kind = Kind.SWIPE),
+    SCROLL_RIGHT("scroll_right", "右滑", R.string.band_g_right, finger = 1, action = 9, derived = 8, kind = Kind.SWIPE),
+    ASSISTANT("assistant", "唤醒机内助手", R.string.band_g_assistant, finger = 1, action = 4, derived = 2, kind = Kind.DOUBLE_PINCH),
     ;
 
     enum class Kind { SWIPE, SINGLE_PINCH, DOUBLE_PINCH, HOLD_PINCH }
@@ -131,6 +135,19 @@ enum class VirtualGesture(
     }
 }
 
+data class BandNotice(
+    @StringRes val message: Int,
+    val gesture: VirtualGesture? = null,
+    val times: Int = 1,
+    val detail: String? = null,
+) {
+    fun text(): String = when {
+        gesture != null -> appString(message, appString(gesture.labelId)) + if (times > 1) " ×$times" else ""
+        detail != null -> appString(message, detail)
+        else -> appString(message)
+    }
+}
+
 data class VirtualBandState(
     val enabled: Boolean = false,
     val manifestInstalled: Boolean = false,
@@ -139,8 +156,9 @@ data class VirtualBandState(
     val sentCount: Int = 0,
     val ackCount: Int = 0,
     val lastGesture: String = "",
-    val lastNote: String = "",
+    val notice: BandNotice? = null,
 ) {
+    val lastNote: String get() = notice?.text().orEmpty()
     val ready: Boolean get() = linkState == LinkState.READY
 }
 
@@ -221,7 +239,7 @@ class VirtualBand @Inject constructor(
                         it.copy(
                             linkState = LinkState.DISCONNECTED,
                             gesturesSubscribed = false,
-                            lastNote = if (it.enabled) "等待眼镜蓝牙重连…" else "",
+                            notice = if (it.enabled) BandNotice(R.string.band_await) else null,
                         )
                     }
                 } else if (_state.value.enabled) {
@@ -287,32 +305,32 @@ class VirtualBand @Inject constructor(
     private suspend fun doConnectLocked(): Result<VirtualBandState> {
         val gs = connection.state.value
         if (gs.link != LinkState.READY) {
-            note("请先展开并戴上眼镜，等待蓝牙连接就绪")
-            return Result.failure(IllegalStateException("眼镜蓝牙未连接"))
+            note(BandNotice(R.string.band_wear))
+            return Result.failure(IllegalStateException(appString(R.string.band_no_bluetooth)))
         }
         val build = gs.info?.build.orEmpty()
         if (!isDisplayBuild(build)) {
-            return Result.failure(IllegalStateException("当前眼镜不是 Meta Ray-Ban Display"))
+            return Result.failure(IllegalStateException(appString(R.string.band_wrong_model)))
         }
         if (session != null && _state.value.ready) {
             return Result.success(_state.value)
         }
 
         val serial = gs.info?.serial ?: connection.pair.value
-            ?: return Result.failure(IllegalStateException("未读取到眼镜序列号"))
+            ?: return Result.failure(IllegalStateException(appString(R.string.band_no_serial)))
         val address = (gs.target?.link as? GlassesLink.Bluetooth)?.address
-            ?: return Result.failure(IllegalStateException("未读取到眼镜蓝牙地址"))
+            ?: return Result.failure(IllegalStateException(appString(R.string.band_no_address)))
 
         prefs.edit().putBoolean("enabled", true).apply()
-        _state.update { it.copy(enabled = true, linkState = LinkState.CONNECTING, lastNote = "正在同步虚拟手环信任清单…") }
+        _state.update { it.copy(enabled = true, linkState = LinkState.CONNECTING, notice = BandNotice(R.string.band_trust)) }
         val pair = ensureInManifest(serial, address, build).getOrElse { err ->
             lastFailedConnectAtMs = SystemClock.elapsedRealtime()
-            note("清单签名失败: ${err.message}")
+            note(BandNotice(R.string.band_sign_failed, detail = err.message.orEmpty()))
             _state.update { it.copy(linkState = LinkState.DISCONNECTED) }
             return Result.failure(err)
         }
         activePair = pair
-        _state.update { it.copy(manifestInstalled = true, lastNote = "正在建立虚拟手环子流…") }
+        _state.update { it.copy(manifestInstalled = true, notice = BandNotice(R.string.band_start)) }
 
         val (_, vPub) = keyPair
         val hint = keyHint(vPub)
@@ -335,12 +353,12 @@ class VirtualBand @Inject constructor(
         val ok = openSingleAttempt(pair)
         return if (ok) {
             lastFailedConnectAtMs = 0L
-            note("虚拟手环已连接就绪")
+            note(BandNotice(R.string.band_ready))
             Result.success(_state.value)
         } else {
             lastFailedConnectAtMs = SystemClock.elapsedRealtime()
             val mount = connection.state.value.device?.mount
-            val tip = if (mount != "DON") "请将眼镜戴到头上（佩戴传感器激活后眼镜才会连接手环），再点连接" else "眼镜暂未完成子流握手（点击连接手环可重试）"
+            val tip = if (mount != "DON") BandNotice(R.string.band_wear_retry) else BandNotice(R.string.band_retry)
             note(tip)
             Result.success(_state.value)
         }
@@ -378,7 +396,7 @@ class VirtualBand @Inject constructor(
                         logBoth("state -> ${ev.state} ${ev.reason.orEmpty()}")
                         when (ev.state) {
                             LinkState.READY -> {
-                                _state.update { it.copy(linkState = LinkState.READY, lastNote = "虚拟手环已连接") }
+                                _state.update { it.copy(linkState = LinkState.READY, notice = BandNotice(R.string.band_connected)) }
                                 outcome.complete(true)
                             }
                             LinkState.LOST, LinkState.DISCONNECTED -> {
@@ -393,7 +411,7 @@ class VirtualBand @Inject constructor(
                                 // CRITICAL: stop GlassesSession immediately so supervise() NEVER loops on outerLink!
                                 launch {
                                     tearDownSession()
-                                    if (wasReady) note("虚拟手环连接已断开，点击可重新连接")
+                                    if (wasReady) note(BandNotice(R.string.band_lost))
                                 }
                             }
                             else -> _state.update { it.copy(linkState = ev.state) }
@@ -425,7 +443,7 @@ class VirtualBand @Inject constructor(
                 enabled = false,
                 linkState = LinkState.DISCONNECTED,
                 gesturesSubscribed = false,
-                lastNote = "虚拟手环已关闭",
+                notice = BandNotice(R.string.band_disabled),
             )
         }
     }
@@ -442,12 +460,12 @@ class VirtualBand @Inject constructor(
                 val conn = connect()
                 if (conn.isFailure) return Result.failure(conn.exceptionOrNull() ?: IllegalStateException("VIRTUAL_BAND_CONNECT_FAILED"))
             } else {
-                return Result.failure(IllegalStateException(_state.value.lastNote.ifBlank { "虚拟手环未连接，请戴好眼镜后点击「连接手环」" }))
+                return Result.failure(IllegalStateException(_state.value.lastNote.ifBlank { appString(R.string.band_connect_first) }))
             }
         }
         val activeSession = session
         if (activeSession == null || !_state.value.ready) {
-            return Result.failure(IllegalStateException(_state.value.lastNote.ifBlank { "虚拟手环未就绪，请佩戴眼镜后点击重连" }))
+            return Result.failure(IllegalStateException(_state.value.lastNote.ifBlank { appString(R.string.band_reconnect_first) }))
         }
         if (!readyOnly && gestureStreamChannel == null && bandReplyChannel == null) {
             withTimeoutOrNull(1_500L) {
@@ -457,7 +475,7 @@ class VirtualBand @Inject constructor(
             }
         }
         if (gestureStreamChannel == null && bandReplyChannel == null) {
-            return Result.failure(IllegalStateException("眼镜尚未打开手环输入通道（请将眼镜戴到头上激活屏幕后再点）"))
+            return Result.failure(IllegalStateException(appString(R.string.band_input_off)))
         }
         val times = repeatCount.coerceIn(1, 10)
         repeat(times) { idx ->
@@ -506,10 +524,10 @@ class VirtualBand @Inject constructor(
             it.copy(
                 sentCount = it.sentCount + times,
                 lastGesture = gesture.wireName,
-                lastNote = if (wakeOffHead) {
-                    "请先戴上眼镜（脱下状态眼镜硬件禁止点亮屏幕）"
+                notice = if (wakeOffHead) {
+                    BandNotice(R.string.band_wear_wake)
                 } else {
-                    "已发送：${gesture.labelZh}" + if (times > 1) " ×$times" else ""
+                    BandNotice(R.string.band_sent, gesture, times)
                 },
             )
         }
@@ -534,7 +552,7 @@ class VirtualBand @Inject constructor(
         }
         val activeSession = session
         if (activeSession == null || !_state.value.ready) {
-            return Result.failure(IllegalStateException(_state.value.lastNote.ifBlank { "虚拟手环未就绪，请先佩戴眼镜" }))
+            return Result.failure(IllegalStateException(_state.value.lastNote.ifBlank { appString(R.string.band_not_ready) }))
         }
         if (gestureStreamChannel == null && bandReplyChannel == null) {
             withTimeoutOrNull(1_500L) {
@@ -544,7 +562,7 @@ class VirtualBand @Inject constructor(
             }
         }
         if (gestureStreamChannel == null && bandReplyChannel == null) {
-            return Result.failure(IllegalStateException("眼镜尚未激活手环输入通道（请先将眼镜戴到头上）"))
+            return Result.failure(IllegalStateException(appString(R.string.band_input_wait)))
         }
         if (bandPowerMode == 1L) {
             wakeDisplayFromSleep()
@@ -632,7 +650,7 @@ class VirtualBand @Inject constructor(
             it.copy(
                 sentCount = it.sentCount + 1,
                 lastGesture = "open_camera",
-                lastNote = if (opened) "已打开镜片相机取景器（点「确认」拍照，「返回」退出）" else "已发送打开相机取景器指令",
+                notice = if (opened) BandNotice(R.string.band_camera_live) else BandNotice(R.string.band_camera_pending),
             )
         }
         Result.success(
@@ -669,7 +687,7 @@ class VirtualBand @Inject constructor(
             val hit = awaitPhotoState(1_200L) { emitSinglePinch(activeSession, finger = 2) }
             if (hit) {
                 _state.update {
-                    it.copy(sentCount = it.sentCount + 1, lastGesture = "async_photo", lastNote = "已通过手环静默触发快门")
+                    it.copy(sentCount = it.sentCount + 1, lastGesture = "async_photo", notice = BandNotice(R.string.band_shutter))
                 }
                 return@withLock Result.success("band_viewfinder_select")
             }
@@ -692,7 +710,7 @@ class VirtualBand @Inject constructor(
             }
             if (hit) {
                 _state.update {
-                    it.copy(sentCount = it.sentCount + 1, lastGesture = "async_photo", lastNote = "已通过手环瞬时动作异步拍照")
+                    it.copy(sentCount = it.sentCount + 1, lastGesture = "async_photo", notice = BandNotice(R.string.band_photo))
                 }
                 logBoth("async instant capture fired via emg_instant_action=4 + thumb IA")
                 return@withLock Result.success("band_instant_action_capture")
@@ -834,8 +852,8 @@ class VirtualBand @Inject constructor(
         }
 
         manifests.receiptKey(address, serial)
-        val glassesPub = identities.load(serial)?.devicePublicKey ?: error("未能读取眼镜设备公钥")
-        val product = productId(build) ?: error("未知的 Display 型号 ($build)")
+        val glassesPub = identities.load(serial)?.devicePublicKey ?: error(appString(R.string.band_key_error))
+        val product = productId(build) ?: error(appString(R.string.band_unknown, build))
         val glassesDevice = ConstellationManifest.Device(glassesPub, ConstellationManifest.vendorData(product), address, address)
         val virtualBandDevice = ConstellationManifest.Device(vBandPub, ConstellationManifest.vendorData(BAND_PRODUCT), "", VIRTUAL_BLE_ADDR)
         val devices = listOf(glassesDevice, virtualBandDevice)
@@ -849,9 +867,9 @@ class VirtualBand @Inject constructor(
 
         val manifestBytes = ConstellationManifest.build(authority.first, authority.second, devices, listOf(app), nextVer, group)
         val installed = manifestSync.install(authority.second, manifestBytes)
-            ?: error("眼镜未确认 ConstellationManifest 安装")
+            ?: error(appString(R.string.band_unconfirmed))
         if (installed.version != nextVer) {
-            error("Manifest 版本不匹配（期望 $nextVer，眼镜持有 ${installed.version}）")
+            error(appString(R.string.band_version, nextVer, installed.version))
         }
         val saved = ToolkitPair(
             authority = authority.first.encoded,
@@ -899,7 +917,7 @@ class VirtualBand @Inject constructor(
             val reqControl = f.bytes(4)
             if (reqControl.isNotEmpty()) lastStreamControl = reqControl
             extra += Wire.fieldBytes(5, lastStreamControl)
-            _state.update { it.copy(gesturesSubscribed = true, lastNote = "虚拟手环就绪 · 已激活 HUD 手势") }
+            _state.update { it.copy(gesturesSubscribed = true, notice = BandNotice(R.string.band_active)) }
             logBoth("Display subscribed to gesture streams on ch=0x${replyCh.toString(16)} ctrl=${reqControl.toHexString()}")
         }
         if (f.has(5)) {
@@ -1013,9 +1031,9 @@ class VirtualBand @Inject constructor(
         log.add("VirtualBand: $text")
     }
 
-    private fun note(text: String) {
-        logBoth(text)
-        _state.update { it.copy(lastNote = text) }
+    private fun note(message: BandNotice) {
+        logBoth(message.text())
+        _state.update { it.copy(notice = message) }
     }
 
     companion object {

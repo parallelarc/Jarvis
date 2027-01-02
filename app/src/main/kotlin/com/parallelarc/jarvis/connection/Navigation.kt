@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.connection
 
+import com.parallelarc.jarvis.appString
 import android.content.Context
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.core.connection.GlassesConnection
@@ -88,11 +89,11 @@ class Navigation @Inject constructor(
         val logId = requests.start("route://$title", RequestSource.MAPS, "walking")
         if (s.guiding.get()) return answerRoute(s, requestId, null, "Error: Navigation in progress.", logId)
         val from = position.current()
-        if (to == null || from == null) return answerRoute(s, requestId, null, context.getString(R.string.nav_err_no_position), logId)
+        if (to == null || from == null) return answerRoute(s, requestId, null, appString(R.string.nav_err_no_position), logId)
         val route = try {
             router.route(from, to)
         } catch (e: Exception) {
-            return answerRoute(s, requestId, null, context.getString(R.string.nav_err_no_route), logId, e.message)
+            return answerRoute(s, requestId, null, appString(R.string.nav_err_no_route), logId, e.message)
         }
         s.route = route
         s.destination = to

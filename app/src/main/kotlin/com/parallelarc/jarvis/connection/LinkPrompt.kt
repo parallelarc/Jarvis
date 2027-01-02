@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.connection
 
+import com.parallelarc.jarvis.appString
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -55,7 +56,7 @@ class LinkPrompt @Inject constructor(
         val manager = context.getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return false
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, context.getString(R.string.link_channel), NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(CHANNEL, appString(R.string.link_channel), NotificationManager.IMPORTANCE_DEFAULT),
         )
         if (manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
         val open = PendingIntent.getActivity(
@@ -65,7 +66,7 @@ class LinkPrompt @Inject constructor(
         )
         val notification = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_jarvis)
-            .setContentTitle(context.getString(if (reconnect) R.string.link_reconnect_title else R.string.link_title, name))
+            .setContentTitle(appString(if (reconnect) R.string.link_reconnect_title else R.string.link_title, name))
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()

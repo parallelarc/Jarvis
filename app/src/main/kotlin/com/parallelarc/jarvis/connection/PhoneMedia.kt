@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.connection
 
+import com.parallelarc.jarvis.appString
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -261,7 +262,7 @@ class PhoneMedia @Inject constructor(@ApplicationContext private val context: Co
     private fun askAccess(settings: Intent): Boolean {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return false
         if (!manager.areNotificationsEnabled()) return false
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.access_listener_channel), NotificationManager.IMPORTANCE_DEFAULT))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, appString(R.string.access_listener_channel), NotificationManager.IMPORTANCE_DEFAULT))
         val open = PendingIntent.getActivity(
             context, ACCESS_ID,
             settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -269,7 +270,7 @@ class PhoneMedia @Inject constructor(@ApplicationContext private val context: Co
         )
         val notification = Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_stat_jarvis)
-            .setContentTitle(context.getString(R.string.access_listener_prompt))
+            .setContentTitle(appString(R.string.access_listener_prompt))
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()

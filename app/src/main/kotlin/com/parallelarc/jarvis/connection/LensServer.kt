@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.connection
 
+import com.parallelarc.jarvis.AppLanguage
 import com.parallelarc.jarvis.jarvis.LensFrame
 import com.parallelarc.jarvis.jarvis.LiveLens
 import io.ktor.http.ContentType
@@ -29,12 +30,14 @@ import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -48,6 +51,7 @@ internal class LensServer(
     private val page: String,
     private val lens: LiveLens,
     private val measurement: LensCheck? = null,
+    private val language: StateFlow<String> = AppLanguage.display,
 ) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val slots = Semaphore(6)
@@ -78,7 +82,10 @@ internal class LensServer(
                     call.response.header("Cache-Control", "no-store")
                     call.response.header("Referrer-Policy", "no-referrer")
                     call.response.header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src wss://$HOST; frame-ancestors 'none'")
-                    call.respondText(page, ContentType.Text.Html)
+                    val html = if (language.value == "en") {
+                        page.replaceFirst("<html lang=\"zh-CN\">", "<html lang=\"en\">")
+                    } else page
+                    call.respondText(html, ContentType.Text.Html)
                 }
                 webSocket("view") {
                     if (call.request.headers[HttpHeaders.Origin] != ORIGIN) return@webSocket
@@ -94,6 +101,24 @@ internal class LensServer(
                         runId = measurement?.start() ?: 0
                         val refresh = MutableStateFlow(0)
                         var missing: Long? = null
+                        // Legacy pages accept only a complete content frame or pong. A locale
+                        // change must not cancel an image download, advance a revision or replay a cue.
+                        val labels = if (call.request.queryParameters["locale"] == "1") {
+                            launch(start = CoroutineStart.UNDISPATCHED) {
+                                language.collect { code ->
+                                    if (lens.isOwner(owner)) outgoing.send(Frame.Text(lens.frames.value.localeJson(code)))
+                                }
+                            }
+                        } else null
+                        val link = if (call.request.queryParameters["link"] == "1") {
+                            launch(start = CoroutineStart.UNDISPATCHED) {
+                                lens.hostNotice.collect { notice ->
+                                    if (lens.isOwner(owner)) {
+                                        outgoing.send(Frame.Text(JSONObject().put("bridge", notice.wire).toString()))
+                                    }
+                                }
+                            }
+                        } else null
                         val writer = launch {
                             lens.frames.combine(refresh) { frame, _ -> frame }.collectLatest { f ->
                                 if (!lens.isOwner(owner)) return@collectLatest
@@ -161,6 +186,8 @@ internal class LensServer(
                                 }
                             }
                         } finally {
+                            labels?.cancel()
+                            link?.cancel()
                             writer.cancel()
                         }
                     } finally {
@@ -265,10 +292,18 @@ internal class LensServer(
     }
 }
 
+// Send only the phone's own translated prompts, never a duplicate transcript or a picture.
+internal fun LensFrame.localeJson(code: String) = JSONObject().put("locale", code).apply {
+    if (hasLocalizedLabels) {
+        put("revision", revision).put("text", displayText)
+        if (mode == "choice") put("options", org.json.JSONArray(displayOptions))
+    }
+}.toString()
+
 internal fun LensFrame.json(preview: String? = null, loading: Boolean = false, wake: Boolean = false) = JSONObject()
     .apply { if (wake) put("wake", true) }
-    .put("revision", revision).put("mode", mode).put("text", text)
+    .put("revision", revision).put("mode", mode).put("text", displayText)
     .put("visual", visual?.json(preview)?.apply { if (loading) put("loading", true) })
-    .apply { if (mode == "choice") put("options", org.json.JSONArray(options)) }
+    .apply { if (mode == "choice") put("options", org.json.JSONArray(displayOptions)) }
     .apply { if (localSelection != null) put("gestureOnly", true) }
     .put("index", index).put("count", count).put("picture", picture).toString()

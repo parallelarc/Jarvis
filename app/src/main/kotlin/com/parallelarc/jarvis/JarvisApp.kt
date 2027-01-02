@@ -1,6 +1,7 @@
 package com.parallelarc.jarvis
 
 import android.app.Application
+import android.content.res.Configuration
 import com.parallelarc.jarvis.core.session.DataXConnection
 import com.parallelarc.jarvis.core.transport.FileTrace
 import com.parallelarc.jarvis.jarvis.JarvisBridge
@@ -27,7 +28,13 @@ class JarvisApp : Application() {
     @Inject
     lateinit var jarvis: JarvisBridge
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        AppLanguage.refresh(this)
+    }
+
     override fun onCreate() {
+        AppLanguage.start(this)
         super.onCreate()
         // Debug builds keep every DataX message in files/datax.log.
         if (BuildConfig.DEBUG) DataXConnection.trace = FileTrace(File(filesDir, "datax.log"))

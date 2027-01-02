@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.connection
 
+import com.parallelarc.jarvis.appString
 import android.content.Context
 import android.location.Location
 import com.github.luben.zstd.EndDirective
@@ -245,7 +246,7 @@ class MapsConstellation @Inject constructor(
                 log.add("Maps: route, ${h.route.steps.size} maneuvers, ${h.route.km} km")
             }
             send(Constellation.TYPE_ROUTE_RESULT) { clock, stamp ->
-                Constellation.routeResult(clock, stamp, request, h?.record, if (h == null) context.getString(R.string.nav_err_no_route) else null)
+                Constellation.routeResult(clock, stamp, request, h?.record, if (h == null) appString(R.string.nav_err_no_route) else null)
             }
         }
 

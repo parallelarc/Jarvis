@@ -1,0 +1,28 @@
+<resources>
+    <string name="link_waiting">Waiting for device addresses from Tailscale</string>
+    <string name="link_too_many">Discovery paused. More than %1$d devices on Tailscale.</string>
+    <string name="link_multiple">Multiple hosts online. Run jarvis start on the intended host.</string>
+    <string name="link_connecting">Connecting to the active host</string>
+    <string name="link_previous">The last host is not responding. Retrying. Check the network and Tailscale on both devices.</string>
+    <string name="link_lost">No devices responded. Check the network and Tailscale on your phone. Jarvis will reconnect automatically.</string>
+    <string name="link_inactive">No active host. Check Tailscale and make sure you ran jarvis start.</string>
+    <string name="link_wait_phone">Waiting for your phone to connect to Tailscale</string>
+
+    <string name="link_ipv6_connecting">Connecting to the host over IPv6</string>
+    <string name="link_ipv6_address">Enter the direct IPv6 address in advanced network settings.</string>
+    <string name="link_token">Check the access token in advanced network settings.</string>
+    <string name="link_ipv6_retry">Direct IPv6 unavailable. Retrying…</string>
+    <string name="link_tls_unavailable">The IPv6 certificate is unavailable. Check the direct connection settings.</string>
+    <string name="link_direct_failed">IPv6 failed. %1$s</string>
+    <string name="link_retry">Retrying…</string>
+
+    <string name="link_ipv6_reconnect">Retrying direct IPv6…</string>
+    <string name="link_discover_again">Looking for a host again…</string>
+    <string name="link_token_denied">IPv6 authentication failed. Check your access token.</string>
+    <string name="link_certificate">Could not establish a secure IPv6 connection. Check the certificate.</string>
+    <string name="link_ipv6_unreachable">No IPv6 on this network. Retrying…</string>
+    <string name="link_timeout">IPv6 connection timed out. Retrying…</string>
+    <string name="link_identity">The host could not verify the phone’s Tailscale identity.</string>
+    <string name="link_handshake">Host handshake timed out. Reconnecting…</string>
+    <string name="link_found">Host found. Waiting for the connection to be ready…</string>
+</resources>

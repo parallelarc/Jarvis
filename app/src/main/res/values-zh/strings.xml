@@ -1248,6 +1248,7 @@
     <string name="toolkit_point_once">每副眼镜只需一次</string>
     <string name="toolkit_background">你可以关闭此页面。设置会继续进行，通知会显示进度。</string>
     <string name="toolkit_ready_sub">现在应用可以使用眼镜的屏幕和动作了。</string>
-    <string name="app_language">应用语言</string>
-    <string name="app_language_system">手机语言</string>
+    <string name="app_language">语言</string>
+    <string name="app_language_system">跟随系统</string>
+    <string name="app_language_lens">眼镜里的 Jarvis 同步切换语言。你的原话和回答保持原文。</string>
 </resources>

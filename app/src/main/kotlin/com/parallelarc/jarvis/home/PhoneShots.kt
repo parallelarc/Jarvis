@@ -1,11 +1,16 @@
 package com.parallelarc.jarvis.home
 
+import com.parallelarc.jarvis.AppLanguage
+import com.parallelarc.jarvis.gallery.dayTitle
+import java.time.format.DateTimeFormatter
+import java.time.ZoneId
+import java.time.Instant
 import android.content.ContentUris
 import android.content.Context
 import android.content.res.Resources
 import android.net.Uri
 import android.provider.MediaStore
-import android.text.format.DateUtils
+import android.text.format.DateFormat
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.core.media.Albums
 import kotlinx.coroutines.Dispatchers
@@ -36,9 +41,15 @@ fun moments(shots: List<PhoneShot>, max: Int = 5): List<List<PhoneShot>> {
 }
 
 /** When a moment was: "Yesterday, 18:42". */
-fun momentDay(context: Context, at: Long, now: Long = System.currentTimeMillis()): String =
-    (DateUtils.getRelativeTimeSpanString(at, now, DateUtils.DAY_IN_MILLIS).toString() +
-        ", " + DateUtils.formatDateTime(context, at, DateUtils.FORMAT_SHOW_TIME)).replaceFirstChar { it.titlecase() }
+fun momentDay(context: Context, at: Long, now: Long = System.currentTimeMillis()): String {
+    val zone = ZoneId.systemDefault()
+    val date = Instant.ofEpochMilli(at).atZone(zone)
+    val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+    val resources = AppLanguage.resources
+    val locale = resources.configuration.locales[0]
+    val pattern = DateFormat.getBestDateTimePattern(locale, if (DateFormat.is24HourFormat(context)) "Hm" else "hm")
+    return dayTitle(date.toLocalDate(), today, resources) + " · " + date.format(DateTimeFormatter.ofPattern(pattern, locale))
+}
 
 /** "3 photos", "2 videos": the counts that are not zero. */
 fun countWords(resources: Resources, photos: Int, videos: Int): List<String> = listOfNotNull(

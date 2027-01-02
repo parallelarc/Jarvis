@@ -1,5 +1,7 @@
 package com.parallelarc.jarvis.outside
 
+import com.parallelarc.jarvis.AppLanguage
+import com.parallelarc.jarvis.appString
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -78,12 +80,12 @@ private fun views(context: Context, g: Glimpse, cover: Cover?): RemoteViews {
     val v = RemoteViews(context.packageName, if (wide) R.layout.widget_glasses_wide else R.layout.widget_glasses)
     v.setImageViewBitmap(R.id.glow, glow(g.mood, wide))
     v.setViewVisibility(R.id.dot, if (g.mood == Mood.RECORDING) View.VISIBLE else View.GONE)
-    v.setTextViewText(R.id.mood, context.getString(moodWords(g.mood)))
+    v.setTextViewText(R.id.mood, appString(moodWords(g.mood)))
     val battery = g.glasses
     if (battery != null) {
         v.setViewVisibility(R.id.battery_row, View.VISIBLE)
         v.setTextViewText(R.id.battery, "$battery%")
-        v.setContentDescription(R.id.battery, if (g.charging) context.getString(R.string.glasses_battery_charging, battery) else "$battery%")
+        v.setContentDescription(R.id.battery, if (g.charging) appString(R.string.glasses_battery_charging, battery) else "$battery%")
         // A number from before, asleep or docked, is shown but dimmed, as on the home.
         v.setTextColor(R.id.battery, context.getColor(if (g.here) R.color.text_primary else R.color.text_dim))
         v.setViewVisibility(R.id.bolt, if (g.charging) View.VISIBLE else View.GONE)
@@ -98,7 +100,7 @@ private fun views(context: Context, g: Glimpse, cover: Cover?): RemoteViews {
     }
     val case = g.case
     v.setViewVisibility(R.id.detail, if (case != null && battery != null) View.VISIBLE else View.GONE)
-    if (case != null) v.setTextViewText(R.id.detail, context.getString(R.string.widget_case, case))
+    if (case != null) v.setTextViewText(R.id.detail, appString(R.string.widget_case, case))
     v.setOnClickPendingIntent(R.id.status, open(context, null))
     cover?.let { moment(context, v, g.moment, it) }
     return v
@@ -108,7 +110,7 @@ private fun moment(context: Context, v: RemoteViews, moment: List<PhoneShot>, co
     val shot = cover.shot
     if (shot == null || cover.bitmap == null) {
         v.setViewVisibility(R.id.scrim, View.GONE)
-        v.setTextViewText(R.id.moment_day, context.getString(R.string.widget_no_moment))
+        v.setTextViewText(R.id.moment_day, appString(R.string.widget_no_moment))
         v.setTextColor(R.id.moment_day, context.getColor(R.color.text_secondary))
         v.setViewVisibility(R.id.moment_counts, View.GONE)
         v.setOnClickPendingIntent(R.id.moment, open(context, null))
@@ -119,7 +121,7 @@ private fun moment(context: Context, v: RemoteViews, moment: List<PhoneShot>, co
     v.setTextViewText(R.id.moment_day, momentDay(context, shot.takenAt))
     v.setTextColor(R.id.moment_day, context.getColor(R.color.text_primary))
     val photos = moment.count { !it.video }
-    v.setTextViewText(R.id.moment_counts, countWords(context.resources, photos, moment.size - photos).joinToString(" · "))
+    v.setTextViewText(R.id.moment_counts, countWords(AppLanguage.resources, photos, moment.size - photos).joinToString(" · "))
     v.setViewVisibility(R.id.moment_counts, View.VISIBLE)
     v.setOnClickPendingIntent(R.id.moment, open(context, MainActivity.OPEN_GALLERY))
 }

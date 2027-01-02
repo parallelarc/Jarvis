@@ -1,5 +1,10 @@
 package com.parallelarc.jarvis.jarvis
 
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import com.parallelarc.jarvis.appString
+import com.parallelarc.jarvis.R
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -173,6 +178,7 @@ internal fun JarvisChatScreen(
     val limit by bridge.historyLimit.collectAsStateWithLifecycle()
     val failed by bridge.historyRefreshFailed.collectAsStateWithLifecycle()
     val state by bridge.state.collectAsStateWithLifecycle()
+    val link by bridge.linkNotice.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val colors = Jarvis.colors
     val context = LocalContext.current
@@ -187,7 +193,8 @@ internal fun JarvisChatScreen(
     var replay by remember { mutableStateOf<String?>(null) }
     var resetTarget by remember { mutableStateOf<String?>(null) }
     var resetting by remember { mutableStateOf(false) }
-    val results = remember(turns, search, kind) { filterHistory(turns, search, kind).asReversed() }
+    val locale = LocalConfiguration.current.locales[0]
+    val results = remember(turns, search, kind, locale) { filterHistory(turns, search, kind).asReversed() }
     val terms = remember(search) { historyTerms(search) }
     val selectedIndex = results.indexOfFirst { it.turnId == selected }
     val readingMatch = selectedIndex >= 0
@@ -205,15 +212,15 @@ internal fun JarvisChatScreen(
     HistorySearchBack(history)
     resetTarget?.let { expected ->
         ConfirmSheet(
-            "清空 Codex 上下文？",
-            "下一问将从新对话开始，不再沿用前文。原来的对话记录、照片和录音仍可查看。",
-            "确认清空",
+            stringResource(R.string.chat_reset_title),
+            stringResource(R.string.chat_reset_detail),
+            stringResource(R.string.chat_reset_confirm),
             onConfirm = {
                 resetting = true
                 scope.launch {
                     try {
                         val result = bridge.resetContext(expected)
-                        android.widget.Toast.makeText(context, result.notice, android.widget.Toast.LENGTH_LONG).show()
+                        android.widget.Toast.makeText(context, appString(result.notice), android.widget.Toast.LENGTH_LONG).show()
                     } finally {
                         resetting = false
                     }
@@ -242,17 +249,17 @@ internal fun JarvisChatScreen(
                 Modifier.fillMaxWidth().padding(horizontal = 8.dp).heightIn(min = 60.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                QuietIconAction(JarvisIcons.ChevronLeft, "搜索结果", tint = colors.accent) { selected = null }
+                QuietIconAction(JarvisIcons.ChevronLeft, stringResource(R.string.chat_results), tint = colors.accent) { selected = null }
                 Text(
                     "${selectedIndex + 1} / ${results.size}", Modifier.weight(1f), textAlign = TextAlign.Center,
                     style = Jarvis.type.label, color = colors.textSecondary,
                 )
                 IconButton(enabled = selectedIndex > 0, onClick = { open(results[selectedIndex - 1]) }) {
-                    Icon(JarvisIcons.ChevronDown, "上一条结果", Modifier.size(20.dp).rotate(180f),
+                    Icon(JarvisIcons.ChevronDown, stringResource(R.string.chat_previous), Modifier.size(20.dp).rotate(180f),
                         tint = if (selectedIndex > 0) colors.accent else colors.textTertiary)
                 }
                 IconButton(enabled = selectedIndex < results.lastIndex, onClick = { open(results[selectedIndex + 1]) }) {
-                    Icon(JarvisIcons.ChevronDown, "下一条结果", Modifier.size(20.dp),
+                    Icon(JarvisIcons.ChevronDown, stringResource(R.string.chat_next), Modifier.size(20.dp),
                         tint = if (selectedIndex < results.lastIndex) colors.accent else colors.textTertiary)
                 }
             }
@@ -264,22 +271,23 @@ internal fun JarvisChatScreen(
                     }
                 }
                 Row(Modifier.padding(start = 16.dp, end = 6.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    SearchField(search, { search = it }, "搜索提问、回答和操作", Modifier.weight(1f).focusRequester(requester))
-                    Text("取消", Modifier.clickable(role = Role.Button) { focus.clearFocus(); history.leaveSearch() }
+                    SearchField(search, { search = it }, stringResource(R.string.chat_search_hint), Modifier.weight(1f).focusRequester(requester))
+                    Text(stringResource(R.string.cancel), Modifier.clickable(role = Role.Button) { focus.clearFocus(); history.leaveSearch() }
                         .padding(12.dp), style = Jarvis.type.body, color = colors.accent)
                 }
                 HistoryFilters(kind) { kind = it; focus.clearFocus() }
                 Row(Modifier.padding(start = 20.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     val status = when {
-                        !state.connected -> " · 离线"
-                        loading -> " · 同步中"
-                        failed -> " · 同步失败"
+                        !state.connected -> stringResource(R.string.chat_offline)
+                        loading -> stringResource(R.string.chat_syncing)
+                        failed -> stringResource(R.string.chat_failed)
                         else -> ""
                     }
-                    Text("${results.size} 条结果 · 已载入 ${turns.size} 条$status", Modifier.weight(1f).padding(vertical = 4.dp),
+                    val counts = pluralStringResource(R.plurals.chat_result_count, results.size, results.size, turns.size)
+                    Text(if (status.isEmpty()) counts else "$counts · $status", Modifier.weight(1f).padding(vertical = 4.dp),
                         style = Jarvis.type.label, color = colors.textSecondary)
                     if (total > limit && limit < 200 && state.connected) {
-                        Text(if (failed) "重试" else "载入更早记录", style = Jarvis.type.label, color = colors.accent,
+                        Text(if (failed) stringResource(R.string.try_again) else stringResource(R.string.chat_older), style = Jarvis.type.label, color = colors.accent,
                             modifier = Modifier.clickable(enabled = !loading, role = Role.Button) {
                                 focus.clearFocus()
                                 bridge.refreshHistory(includeEarlier = true)
@@ -293,6 +301,10 @@ internal fun JarvisChatScreen(
                     history.finding.value = true
                     focusSearch = true
                 }
+                if (link == LinkNotice.STALLED) {
+                    Text(stringResource(R.string.link_chat_help), Modifier.padding(horizontal = 18.dp, vertical = 6.dp),
+                        style = Jarvis.type.label, color = colors.textSecondary)
+                }
             }
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -301,16 +313,16 @@ internal fun JarvisChatScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Icon(if (inResults) JarvisIcons.Search else JarvisIcons.Chat, null, Modifier.size(30.dp), colors.textSecondary)
                     Text(when {
-                        loading -> "正在读取记录…"
-                        inResults && turns.isNotEmpty() -> "没有匹配的对话，试试其他关键词"
-                        !state.connected -> "暂无本地记录，连接 Mac 后会自动同步"
-                        failed -> "暂时无法同步对话"
-                        else -> "通过眼镜与 Jarvis 对话后，可在这里查看记录"
+                        loading -> stringResource(R.string.chat_loading)
+                        inResults && turns.isNotEmpty() -> stringResource(R.string.chat_no_match)
+                        !state.connected -> stringResource(R.string.chat_no_cache)
+                        failed -> stringResource(R.string.chat_no_sync)
+                        else -> stringResource(R.string.chat_empty)
                     }, color = colors.textSecondary, style = Jarvis.type.body, textAlign = TextAlign.Center)
                     if (inResults && results.isEmpty() && turns.isNotEmpty()) {
-                        ActionPill("清除筛选", { search = ""; kind = HistoryKind.ALL }, quiet = true)
+                        ActionPill(stringResource(R.string.chat_clear_filters), { search = ""; kind = HistoryKind.ALL }, quiet = true)
                     } else if (!loading && (!state.connected || failed)) {
-                        ActionPill(if (state.connected) "重新同步" else "连接设置",
+                        ActionPill(if (state.connected) stringResource(R.string.chat_resync) else stringResource(R.string.chat_connection),
                             { if (state.connected) bridge.refreshHistory() else onSettings() }, quiet = true)
                     }
                 }
@@ -346,7 +358,7 @@ internal fun JarvisChatScreen(
                                 onReplay = { replay = if (replay == turn.audioName) null else turn.audioName },
                                 onOpenPhoto = { preview = it },
                                 onCopy = { part ->
-                                    copy(context, if (part == CopyPart.QUESTION) turn.question else readableAnswer(turn.answer), "Jarvis")
+                                    copy(context, if (part == CopyPart.QUESTION) turn.displayQuestion else readableAnswer(turn.answer), "Jarvis")
                                     copied = turn.turnId to part
                                 },
                             )
@@ -358,7 +370,7 @@ internal fun JarvisChatScreen(
                         .background(colors.control).border(1.dp, colors.hairline, CircleShape)
                         .clickable(role = Role.Button) { scope.launch { list.animateScrollToItem(0) } },
                         contentAlignment = Alignment.Center) {
-                        Icon(JarvisIcons.ArrowDown, "回到最新", Modifier.size(20.dp), tint = colors.accent)
+                        Icon(JarvisIcons.ArrowDown, stringResource(R.string.chat_latest), Modifier.size(20.dp), tint = colors.accent)
                     }
                 }
             }
@@ -378,37 +390,37 @@ private fun HistoryHeader(
 ) {
     val colors = Jarvis.colors
     val status = when {
-        !state.connected -> "离线 · 本地记录"
-        loading -> "正在同步"
-        failed -> "同步失败 · 本地记录"
-        else -> state.connectedMacName.ifBlank { "Mac 已连接" }
+        !state.connected -> stringResource(R.string.chat_saved)
+        loading -> stringResource(R.string.chat_syncing)
+        failed -> stringResource(R.string.chat_sync_failed)
+        else -> state.connectedMacName.ifBlank { stringResource(R.string.chat_connected) }
     }
     Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("对话记录", style = Jarvis.type.heading, color = colors.textPrimary)
+            Text(stringResource(R.string.home_place_history), style = Jarvis.type.heading, color = colors.textPrimary)
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(Modifier.size(6.dp).clip(CircleShape).background(
                     if (!state.connected) colors.textTertiary else if (failed && !loading) colors.signal else colors.accent))
                 Text(status, Modifier.weight(1f, fill = false), style = Jarvis.type.label,
                     color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("·  近期 $count 条", style = Jarvis.type.label, color = colors.textSecondary)
+                Text("· " + stringResource(R.string.chat_recent, count), style = Jarvis.type.label, color = colors.textSecondary)
             }
         }
         val canReset = state.connected && state.masterThreadId.isNotBlank() && !resetting
-        Text(if (resetting) "清空中…" else "清空上下文",
+        Text(if (resetting) stringResource(R.string.chat_resetting) else stringResource(R.string.chat_reset),
             modifier = Modifier.clickable(enabled = canReset, role = Role.Button, onClick = onReset)
                 .padding(horizontal = 6.dp, vertical = 15.dp),
             style = Jarvis.type.label, color = if (canReset) colors.accent else colors.textTertiary)
         IconButton(onClick = onSearch) {
-            Icon(JarvisIcons.Search, "搜索对话记录", Modifier.size(23.dp), tint = colors.textPrimary)
+            Icon(JarvisIcons.Search, stringResource(R.string.chat_search), Modifier.size(23.dp), tint = colors.textPrimary)
         }
         when {
-            !state.connected -> QuietIconAction(JarvisIcons.Globe, "连接设置", colors.accent, onClick = onSettings)
+            !state.connected -> QuietIconAction(JarvisIcons.Globe, stringResource(R.string.chat_connection), colors.accent, onClick = onSettings)
             loading -> Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) { PulsingDot(colors.accent) }
-            failed -> QuietIconAction(JarvisIcons.Refresh, "重试", colors.accent, onClick = onRefresh)
+            failed -> QuietIconAction(JarvisIcons.Refresh, stringResource(R.string.try_again), colors.accent, onClick = onRefresh)
             else -> IconButton(onClick = onRefresh) {
-                Icon(JarvisIcons.Refresh, "刷新对话记录", Modifier.size(22.dp), tint = colors.textSecondary)
+                Icon(JarvisIcons.Refresh, stringResource(R.string.chat_refresh), Modifier.size(22.dp), tint = colors.textSecondary)
             }
         }
     }
@@ -423,7 +435,7 @@ private fun HistoryFilters(kind: HistoryKind, select: (HistoryKind) -> Unit) {
             val chosen = kind == item
             Box(Modifier.selectable(chosen, role = Role.Tab, onClick = { select(item) })
                 .padding(horizontal = 2.dp, vertical = 7.dp)) {
-                Text(item.title, style = Jarvis.type.label, color = if (chosen) colors.accent else colors.textSecondary,
+                Text(stringResource(item.title), style = Jarvis.type.label, color = if (chosen) colors.accent else colors.textSecondary,
                     modifier = Modifier.clip(CircleShape).background(if (chosen) colors.accentDim else colors.raised)
                         .padding(horizontal = 15.dp, vertical = 8.dp))
             }
@@ -434,16 +446,16 @@ private fun HistoryFilters(kind: HistoryKind, select: (HistoryKind) -> Unit) {
 @Composable
 private fun HistoryResult(turn: JarvisChatTurn, terms: List<String>, time: String, onClick: () -> Unit) {
     val colors = Jarvis.colors
-    val details = remember(turn) { (turn.videoLabels + turn.tools.map(::humanizeToolName)).distinct().joinToString(" · ") }
+    val details = remember(turn, LocalConfiguration.current.locales[0]) { (turn.videoLabels + turn.tools.map(::humanizeToolName)).distinct().joinToString(" · ") }
     val summary = if (terms.any { details.contains(it, ignoreCase = true) }) details else readableAnswer(turn.answer).ifBlank { details }
-    Column(Modifier.fillMaxWidth().clickable(onClickLabel = "查看前后对话", onClick = onClick)
+    Column(Modifier.fillMaxWidth().clickable(onClickLabel = stringResource(R.string.chat_context), onClick = onClick)
         .padding(horizontal = 20.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            val title = turn.question.ifBlank { if (turn.images.isNotEmpty()) "附图提问" else "Jarvis 回答" }
+            val title = turn.displayQuestion.ifBlank { if (turn.images.isNotEmpty()) stringResource(R.string.chat_photo_question) else stringResource(R.string.chat_jarvis_answer) }
             Text(AnnotatedString(historyExcerpt(title, terms)).markTerms(terms, colors.accent), Modifier.weight(1f),
                 maxLines = 2, overflow = TextOverflow.Ellipsis, style = Jarvis.type.body, color = colors.textPrimary)
-            if (turn.audioName.isNotBlank()) Icon(JarvisIcons.Mic, "有原声", Modifier.size(15.dp), tint = colors.textSecondary)
-            if (turn.images.isNotEmpty()) Icon(JarvisIcons.Gallery, "有图片", Modifier.size(15.dp), tint = colors.textSecondary)
+            if (turn.audioName.isNotBlank()) Icon(JarvisIcons.Mic, stringResource(R.string.chat_contains_audio), Modifier.size(15.dp), tint = colors.textSecondary)
+            if (turn.images.isNotEmpty()) Icon(JarvisIcons.Gallery, stringResource(R.string.chat_contains_image), Modifier.size(15.dp), tint = colors.textSecondary)
             Icon(JarvisIcons.Chevron, null, Modifier.size(16.dp), tint = colors.textTertiary)
         }
         if (summary.isNotBlank()) {
@@ -481,10 +493,10 @@ private fun ChatTurnRow(
 
     Column(Modifier.fillMaxWidth()) {
         if (selected) {
-            Text("当前结果", style = Jarvis.type.label, color = colors.accent,
+            Text(stringResource(R.string.chat_focus), style = Jarvis.type.label, color = colors.accent,
                 modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp))
         }
-        if (turn.question.isNotBlank() || turn.images.isNotEmpty() || turn.hasVisualContext || turn.audioName.isNotBlank()) {
+        if (turn.displayQuestion.isNotBlank() || turn.images.isNotEmpty() || turn.hasVisualContext || turn.audioName.isNotBlank()) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
                 turn.videoLabels.forEach { label ->
                     Text(label, modifier = Modifier.padding(bottom = 6.dp),
@@ -503,7 +515,7 @@ private fun ChatTurnRow(
                             }
                         }
                     }
-                } else if (turn.hasVisualContext && turn.images.isEmpty() && turn.videoLabels.isEmpty()) {
+                } else if (turn.hasVisualContext && turn.images.isEmpty() && turn.videos.isEmpty()) {
                     Row(
                         Modifier
                             .padding(bottom = 6.dp)
@@ -515,11 +527,11 @@ private fun ChatTurnRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Icon(JarvisIcons.Camera, null, Modifier.size(12.dp), tint = colors.accent)
-                        Text("第一视角画面", style = Jarvis.type.label.copy(fontSize = 12.sp), color = colors.textSecondary)
+                        Text(stringResource(R.string.chat_visual), style = Jarvis.type.label.copy(fontSize = 12.sp), color = colors.textSecondary)
                     }
                 }
 
-                if (turn.question.isNotBlank()) {
+                if (turn.displayQuestion.isNotBlank()) {
                     val bubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 20.dp, bottomEnd = 5.dp)
                     Box(
                         Modifier
@@ -530,7 +542,7 @@ private fun ChatTurnRow(
                             .padding(horizontal = 15.dp, vertical = 10.5.dp),
                     ) {
                         Text(
-                            text = AnnotatedString(turn.question).markTerms(terms, colors.accent),
+                            text = AnnotatedString(turn.displayQuestion).markTerms(terms, colors.accent),
                             style = Jarvis.type.body.copy(fontSize = 15.5.sp, lineHeight = 22.5.sp),
                             color = colors.textPrimary,
                         )
@@ -542,13 +554,13 @@ private fun ChatTurnRow(
                     if (turn.audioName.isNotBlank()) {
                         QuietIconAction(
                             icon = if (playing) JarvisIcons.Stop else JarvisIcons.Play,
-                            label = if (playing) "关闭回听" else "回听原声",
+                            label = if (playing) stringResource(R.string.chat_stop_replay) else stringResource(R.string.chat_replay),
                             tint = if (playing) colors.accent else colors.textSecondary,
                             onClick = onReplay,
                         )
                     }
-                    if (turn.question.isNotBlank()) {
-                        CopyAction("复制提问", copied == CopyPart.QUESTION) { onCopy(CopyPart.QUESTION) }
+                    if (turn.displayQuestion.isNotBlank()) {
+                        CopyAction(stringResource(R.string.chat_copy_question), copied == CopyPart.QUESTION) { onCopy(CopyPart.QUESTION) }
                     }
                 }
             }
@@ -575,7 +587,7 @@ private fun ChatTurnRow(
                     )
 
                     if (turn.tools.isNotEmpty()) {
-                        val summary = remember(turn.tools) { summarizeToolsLabel(turn.tools) }
+                        val summary = remember(turn.tools, LocalConfiguration.current.locales[0]) { summarizeToolsLabel(turn.tools) }
                         val chevronRot by animateFloatAsState(if (toolsExpanded) 90f else 0f, tween(160), label = "tool_rot")
                         Row(
                             Modifier.weight(1f).heightIn(min = 44.dp).clickable(role = Role.Button) { toolsExpanded = !toolsExpanded },
@@ -592,7 +604,7 @@ private fun ChatTurnRow(
                             )
                             Icon(
                                 imageVector = JarvisIcons.Chevron,
-                                contentDescription = if (toolsExpanded) "收起工具详情" else "展开工具详情",
+                                contentDescription = if (toolsExpanded) stringResource(R.string.chat_collapse) else stringResource(R.string.chat_expand),
                                 modifier = Modifier.size(11.dp).rotate(chevronRot),
                                 tint = colors.textTertiary,
                             )
@@ -601,7 +613,7 @@ private fun ChatTurnRow(
                         Box(Modifier.weight(1f))
                     }
                     if (!turn.streaming && turn.answer.isNotBlank()) {
-                        CopyAction("复制回答", copied == CopyPart.ANSWER) { onCopy(CopyPart.ANSWER) }
+                        CopyAction(stringResource(R.string.chat_copy_answer), copied == CopyPart.ANSWER) { onCopy(CopyPart.ANSWER) }
                     }
                 }
 
@@ -643,7 +655,7 @@ private fun ChatTurnRow(
                     ) {
                         PulsingDot(colors.accent)
                         Text(
-                            text = turn.activity.ifBlank { "正在思考…" },
+                            text = activityLabel(turn.activity)?.let { stringResource(it) } ?: turn.activity,
                             style = Jarvis.type.body.copy(fontSize = 14.5.sp),
                             color = colors.textSecondary,
                         )
@@ -681,7 +693,7 @@ internal fun AgentAnswer(
                             if (image != null) {
                                 ChatPhotoThumb(image, true, loadPhoto, inline = true) { onOpenPhoto(image.filename) }
                             } else {
-                                Text(if (streaming) "正在同步图片…" else "未收到这张图片",
+                                Text(if (streaming) stringResource(R.string.chat_image_sync) else stringResource(R.string.chat_image_missing),
                                     style = Jarvis.type.label, color = colors.textTertiary)
                             }
                             Text(AnnotatedString(block.caption).markTerms(terms, colors.accent),
@@ -697,7 +709,7 @@ internal fun AgentAnswer(
 @Composable
 private fun CopyAction(label: String, copied: Boolean, onClick: () -> Unit) {
     IconButton(onClick = onClick) {
-        Icon(if (copied) JarvisIcons.Check else JarvisIcons.Copy, if (copied) "已复制" else label,
+        Icon(if (copied) JarvisIcons.Check else JarvisIcons.Copy, if (copied) stringResource(R.string.mcp_copied) else label,
             Modifier.size(17.dp), tint = if (copied) Jarvis.colors.accent else Jarvis.colors.textSecondary)
     }
 }
@@ -823,16 +835,16 @@ private fun ChatPhotoThumb(
         if (bmp != null) {
             Image(
                 bitmap = bmp,
-                contentDescription = "对话附图",
+                contentDescription = stringResource(R.string.chat_image),
                 modifier = if (inline) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
                 contentScale = if (inline) ContentScale.Fit else ContentScale.Crop,
             )
         } else if (!image.exists) {
-            Text("图片已失效", style = Jarvis.type.label, color = colors.textSecondary)
+            Text(stringResource(R.string.chat_image_gone), style = Jarvis.type.label, color = colors.textSecondary)
         } else if (loading) {
             PulsingDot(colors.accent)
         } else {
-            Text("点按重试", style = Jarvis.type.label, color = colors.accent)
+            Text(stringResource(R.string.chat_tap_retry), style = Jarvis.type.label, color = colors.accent)
         }
     }
 }
@@ -867,17 +879,17 @@ private fun FullPhotoDialog(
             if (photo != null) {
                 Image(
                     bitmap = photo,
-                    contentDescription = "高清预览",
+                    contentDescription = stringResource(R.string.chat_preview),
                     modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)),
                     contentScale = ContentScale.Fit,
                 )
             } else if (failed) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text("图片加载失败，请检查 Mac 连接", style = Jarvis.type.body, color = Jarvis.colors.textSecondary)
-                    ActionPill("重试", { attempt++ })
+                    Text(stringResource(R.string.chat_preview_error), style = Jarvis.type.body, color = Jarvis.colors.textSecondary)
+                    ActionPill(stringResource(R.string.try_again), { attempt++ })
                 }
             } else {
-                Text("正在加载高清图像…", style = Jarvis.type.body, color = Jarvis.colors.textSecondary)
+                Text(stringResource(R.string.chat_preview_loading), style = Jarvis.type.body, color = Jarvis.colors.textSecondary)
             }
             Box(
                 Modifier
@@ -890,7 +902,7 @@ private fun FullPhotoDialog(
                     .clickable(onClick = onDismiss),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(JarvisIcons.Close, "关闭", Modifier.size(20.dp), tint = Jarvis.colors.textPrimary)
+                Icon(JarvisIcons.Close, stringResource(R.string.close), Modifier.size(20.dp), tint = Jarvis.colors.textPrimary)
             }
         }
     }

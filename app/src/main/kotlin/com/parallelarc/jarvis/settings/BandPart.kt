@@ -1,5 +1,10 @@
 package com.parallelarc.jarvis.settings
 
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.stringResource
+import com.parallelarc.jarvis.appString
+import com.parallelarc.jarvis.R
+import com.parallelarc.jarvis.band.BandNotice
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,30 +57,30 @@ private fun VirtualBandSection(bridge: JarvisBridge, glassesReady: Boolean) {
 
     var connecting by remember { mutableStateOf(false) }
     var actionBusy by remember { mutableStateOf(false) }
-    var actionFeedback by remember { mutableStateOf<String?>(null) }
-    var actionProblem by remember { mutableStateOf<String?>(null) }
+    var actionFeedback by remember { mutableStateOf<BandNotice?>(null) }
+    var actionProblem by remember(LocalConfiguration.current.locales) { mutableStateOf<String?>(null) }
 
     val linkBusy = connecting || vb.linkState == LinkState.CONNECTING
     val statusText = when {
-        !vb.enabled -> "已关闭"
-        !glassesReady -> "等待眼镜蓝牙连接"
-        vb.ready && vb.gesturesSubscribed -> "在线 · 手势已激活"
-        vb.ready -> "子流已连接"
-        linkBusy -> "正在连接…"
-        else -> "待机未连接"
+        !vb.enabled -> stringResource(R.string.band_off)
+        !glassesReady -> stringResource(R.string.band_waiting)
+        vb.ready && vb.gesturesSubscribed -> stringResource(R.string.band_online)
+        vb.ready -> stringResource(R.string.band_linked)
+        linkBusy -> stringResource(R.string.band_linking)
+        else -> stringResource(R.string.band_standby)
     }
     val subText = when {
-        !vb.enabled -> "在手机内存中模拟硬件肌电手环（AirShield 子流 1），无需佩戴物理手环即可操控镜片 HUD"
+        !vb.enabled -> stringResource(R.string.band_summary)
         vb.lastNote.isNotBlank() -> vb.lastNote
-        vb.ready -> "已发送 ${vb.sentCount} 次 · 眼镜确认 ${vb.ackCount} 次"
-        else -> "佩戴眼镜点亮镜片后点击「连接手环」即可建立子流"
+        vb.ready -> stringResource(R.string.band_counts, vb.sentCount, vb.ackCount)
+        else -> stringResource(R.string.band_instructions)
     }
 
-    SectionLabel("软件虚拟手环")
+    SectionLabel(stringResource(R.string.band_title))
     Rows(
         {
             ToggleRow(
-                title = "启用软件虚拟手环",
+                title = stringResource(R.string.band_enable),
                 on = vb.enabled,
                 onChange = { turnOn ->
                     actionProblem = null
@@ -100,11 +105,18 @@ private fun VirtualBandSection(bridge: JarvisBridge, glassesReady: Boolean) {
         },
         if (vb.enabled) row {
             RowFrame(
-                title = "虚拟手环链路",
+                title = stringResource(R.string.band_status),
                 onClick = null,
                 sub = if (vb.ready) {
-                    "$statusText · 发送 ${vb.sentCount} / 确认 ${vb.ackCount}" +
-                        if (vb.lastGesture.isNotBlank()) " · 最近：${vb.lastGesture}" else ""
+                    stringResource(R.string.band_connection_stats, statusText, vb.sentCount, vb.ackCount) +
+                        if (vb.lastGesture.isNotBlank()) {
+                            val last = when (vb.lastGesture) {
+                                "open_camera" -> stringResource(R.string.band_remote_camera)
+                                "async_photo" -> stringResource(R.string.band_take_photo)
+                                else -> VirtualGesture.of(vb.lastGesture)?.let { stringResource(it.labelId) } ?: vb.lastGesture
+                            }
+                            " · " + stringResource(R.string.band_recent, last)
+                        } else ""
                 } else {
                     statusText
                 },
@@ -112,7 +124,7 @@ private fun VirtualBandSection(bridge: JarvisBridge, glassesReady: Boolean) {
                 problem = actionProblem,
             ) {
                 ActionPill(
-                    text = if (vb.ready) "重新连接" else "连接手环",
+                    text = if (vb.ready) stringResource(R.string.band_reconnect) else stringResource(R.string.band_connect),
                     onClick = {
                         if (glassesReady && !linkBusy) {
                             host.haptics.tick(0.5f, touch = true)
@@ -122,9 +134,9 @@ private fun VirtualBandSection(bridge: JarvisBridge, glassesReady: Boolean) {
                                 try {
                                     val res = bridge.connectVirtualBand()
                                     if (res.isSuccess) {
-                                        actionFeedback = "虚拟手环子流已就绪"
+                                        actionFeedback = BandNotice(R.string.band_now_ready)
                                     } else {
-                                        actionProblem = res.exceptionOrNull()?.message ?: "虚拟手环连接失败"
+                                        actionProblem = res.exceptionOrNull()?.message ?: appString(R.string.band_connect_failed)
                                     }
                                 } finally {
                                     connecting = false
@@ -150,9 +162,9 @@ private fun VirtualBandSection(bridge: JarvisBridge, glassesReady: Boolean) {
                 try {
                     val res = bridge.triggerVirtualGesture(gesture)
                     if (res.isSuccess) {
-                        actionFeedback = "已注入手势：${gesture.labelZh}"
+                        actionFeedback = BandNotice(R.string.band_injected, gesture)
                     } else {
-                        actionProblem = res.exceptionOrNull()?.message ?: "手势发送失败"
+                        actionProblem = res.exceptionOrNull()?.message ?: appString(R.string.band_send_failed)
                     }
                 } finally {
                     actionBusy = false
@@ -169,9 +181,9 @@ private fun VirtualBandSection(bridge: JarvisBridge, glassesReady: Boolean) {
                 try {
                     val res = bridge.openCameraViaVirtualBand()
                     if (res.isSuccess) {
-                        actionFeedback = "已唤起镜片原生相机取景器"
+                        actionFeedback = BandNotice(R.string.band_viewfinder)
                     } else {
-                        actionProblem = res.exceptionOrNull()?.message ?: "唤起镜片相机失败"
+                        actionProblem = res.exceptionOrNull()?.message ?: appString(R.string.band_viewfinder_failed)
                     }
                 } finally {
                     actionBusy = false
@@ -216,36 +228,36 @@ private fun VirtualBandSection(bridge: JarvisBridge, glassesReady: Boolean) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "镜片手势遥控面板",
+                text = stringResource(R.string.band_remote),
                 style = Jarvis.type.label,
                 color = colors.textSecondary,
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RemotePadKey("唤醒 / 休眠", padEnabled, primary = false, Modifier.weight(1f)) { fireGesture(VirtualGesture.WAKE) }
-                RemotePadKey("▲ 上滑", padEnabled, primary = false, Modifier.weight(1f)) { fireGesture(VirtualGesture.SCROLL_UP) }
-                RemotePadKey("应用抽屉", padEnabled, primary = false, Modifier.weight(1f)) { fireGesture(VirtualGesture.APPS) }
+                RemotePadKey(stringResource(R.string.band_remote_power), padEnabled, primary = false, Modifier.weight(1f)) { fireGesture(VirtualGesture.WAKE) }
+                RemotePadKey(stringResource(R.string.band_remote_up), padEnabled, primary = false, Modifier.weight(1f)) { fireGesture(VirtualGesture.SCROLL_UP) }
+                RemotePadKey(stringResource(R.string.band_remote_apps), padEnabled, primary = false, Modifier.weight(1f)) { fireGesture(VirtualGesture.APPS) }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RemotePadKey("◀ 左滑", padEnabled, primary = false, Modifier.weight(1f)) { fireGesture(VirtualGesture.SCROLL_LEFT) }
-                RemotePadKey("● 确认", padEnabled, primary = true, Modifier.weight(1f)) { fireGesture(VirtualGesture.SELECT) }
-                RemotePadKey("右滑 ▶", padEnabled, primary = false, Modifier.weight(1f)) { fireGesture(VirtualGesture.SCROLL_RIGHT) }
+                RemotePadKey(stringResource(R.string.band_remote_left), padEnabled, primary = false, Modifier.weight(1f)) { fireGesture(VirtualGesture.SCROLL_LEFT) }
+                RemotePadKey(stringResource(R.string.band_remote_select), padEnabled, primary = true, Modifier.weight(1f)) { fireGesture(VirtualGesture.SELECT) }
+                RemotePadKey(stringResource(R.string.band_remote_right), padEnabled, primary = false, Modifier.weight(1f)) { fireGesture(VirtualGesture.SCROLL_RIGHT) }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RemotePadKey("↩ 返回", padEnabled, primary = false, Modifier.weight(1f)) { fireGesture(VirtualGesture.BACK) }
-                RemotePadKey("▼ 下滑", padEnabled, primary = false, Modifier.weight(1f)) { fireGesture(VirtualGesture.SCROLL_DOWN) }
-                RemotePadKey("镜片相机", padEnabled, primary = false, Modifier.weight(1f)) { fireOpenCamera() }
+                RemotePadKey(stringResource(R.string.band_remote_back), padEnabled, primary = false, Modifier.weight(1f)) { fireGesture(VirtualGesture.BACK) }
+                RemotePadKey(stringResource(R.string.band_remote_down), padEnabled, primary = false, Modifier.weight(1f)) { fireGesture(VirtualGesture.SCROLL_DOWN) }
+                RemotePadKey(stringResource(R.string.band_remote_camera), padEnabled, primary = false, Modifier.weight(1f)) { fireOpenCamera() }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RemotePadKey("双击唤起机内助手", padEnabled, primary = false, Modifier.fillMaxWidth()) { fireGesture(VirtualGesture.ASSISTANT) }
+                RemotePadKey(stringResource(R.string.band_remote_assistant), padEnabled, primary = false, Modifier.fillMaxWidth()) { fireGesture(VirtualGesture.ASSISTANT) }
             }
         }
 
         val footerNote = when {
             actionProblem != null -> actionProblem!!
-            actionFeedback != null -> actionFeedback!!
-            !glassesReady -> "等待眼镜蓝牙就绪后即可注入虚拟手环手势"
-            vb.ready -> "可在这里调试虚拟手环手势和镜片翻页"
-            else -> "首次操控时将自动尝试连接虚拟手环子流（请确保眼镜已展开佩戴）"
+            actionFeedback != null -> actionFeedback!!.text()
+            !glassesReady -> stringResource(R.string.band_wait_hint)
+            vb.ready -> stringResource(R.string.band_debug_hint)
+            else -> stringResource(R.string.band_first_hint)
         }
         Footnote(footerNote, color = if (actionProblem != null) colors.signal else colors.textSecondary)
     }

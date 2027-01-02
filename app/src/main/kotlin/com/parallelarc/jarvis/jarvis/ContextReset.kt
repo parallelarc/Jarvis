@@ -1,5 +1,7 @@
 package com.parallelarc.jarvis.jarvis
 
+import androidx.annotation.StringRes
+import com.parallelarc.jarvis.R
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import okhttp3.MediaType.Companion.toMediaType
@@ -7,14 +9,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONException
 import org.json.JSONObject
 
-internal enum class ContextReset(val notice: String) {
-    DONE("已清空上下文，下一问将从新对话开始"),
-    BUSY("Jarvis 正在处理任务，请空闲后再试"),
-    CHANGED("当前对话已变化，请重新确认"),
-    OFFLINE("请先连接 Jarvis 主机"),
-    UNSUPPORTED("请先更新 Jarvis 主机"),
-    FAILED("清空失败，已保留当前对话"),
-    UNKNOWN("未收到清空结果，请检查连接"),
+internal enum class ContextReset(@StringRes val notice: Int) {
+    DONE(R.string.chat_reset_done),
+    BUSY(R.string.chat_reset_busy),
+    CHANGED(R.string.chat_reset_changed),
+    OFFLINE(R.string.chat_reset_offline),
+    UNSUPPORTED(R.string.chat_reset_unsupported),
+    FAILED(R.string.chat_reset_failed),
+    UNKNOWN(R.string.chat_reset_unknown),
 }
 
 /** A confirmation belongs to one host and one thread. Never retry on another route. */

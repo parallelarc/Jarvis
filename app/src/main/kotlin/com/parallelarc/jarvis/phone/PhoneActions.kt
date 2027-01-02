@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.phone
 
+import com.parallelarc.jarvis.appString
 import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -71,7 +72,7 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
         val intent = if (maps.isEmpty() || handler(route) in maps) route else Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=" + Uri.encode(destination)))
         val app = handler(intent)?.let(::label).orEmpty()
         note("Directions to \"$destination\"${if (mode.isNotEmpty()) " by $mode" else ""} in ${app.ifEmpty { "the app the phone picks" }}")
-        return open(intent, DIRECTIONS_ID, context.getString(R.string.phone_directions, destination), app)
+        return open(intent, DIRECTIONS_ID, appString(R.string.phone_directions, destination), app)
     }
 
     override suspend fun play(query: String, app: String): PhoneDone {
@@ -82,7 +83,7 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
         note("Playing \"$query\" in $label")
         // Spotify takes no search from another app, but opens a track by its uri.
         if (pkg == SPOTIFY && query.isNotEmpty() && spotify.ready) spotify.trackFor(query, ::note)?.let { track ->
-            val done = open(Intent(Intent.ACTION_VIEW, Uri.parse(track.uri)).setPackage(pkg), PLAY_ID, context.getString(R.string.phone_play, query), label)
+            val done = open(Intent(Intent.ACTION_VIEW, Uri.parse(track.uri)).setPackage(pkg), PLAY_ID, appString(R.string.phone_play, query), label)
             if (!done.opened) return done
             prefs.edit().putString(LAST, pkg).apply()
             note("Playing ${track.name} in $label")
@@ -116,7 +117,7 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
         if (query.isNotEmpty()) search.putExtra(MediaStore.EXTRA_MEDIA_TITLE, query)
         if (pm.resolveActivity(search, 0) == null) return PhoneDone(label, "$label does not take searches from other apps", gaveUp = gaveUp)
         prefs.edit().putString(LAST, pkg).apply()
-        return open(search, PLAY_ID, context.getString(R.string.phone_play, query.ifEmpty { label }), label).copy(gaveUp = gaveUp)
+        return open(search, PLAY_ID, appString(R.string.phone_play, query.ifEmpty { label }), label).copy(gaveUp = gaveUp)
     }
 
     override suspend fun control(control: MediaControl): PhoneDone {
@@ -282,7 +283,7 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
         if (started && !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) return PhoneDone(app, opened = true)
         val manager = context.getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return PhoneDone(app, "Jarvis may not post notifications, and it cannot open $app from the background")
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.meta_ai_title), NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(NotificationChannel(CHANNEL, appString(R.string.meta_ai_title), NotificationManager.IMPORTANCE_HIGH))
         val tap = PendingIntent.getActivity(context, id, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         manager.notify(
             id,

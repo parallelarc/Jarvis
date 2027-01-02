@@ -2,6 +2,8 @@
 
 package com.parallelarc.jarvis.phone
 
+import com.parallelarc.jarvis.AppLanguage
+import com.parallelarc.jarvis.appString
 import android.content.Context
 import android.text.format.DateFormat
 import androidx.core.text.util.LocalePreferences
@@ -22,7 +24,6 @@ import com.parallelarc.jarvis.log.EventLog
 import com.parallelarc.jarvis.settings.CardsOnDisplay
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.time.format.DateTimeFormatter
-import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -124,14 +125,14 @@ class DisplayCards @Inject constructor(
                 grow = 1.0
                 gap = 4
                 val today = f.days.firstOrNull()
-                if (today != null) stat(degrees(f.celsius), context.getString(R.string.weather_high_low, degrees(today.high), degrees(today.low)))
+                if (today != null) stat(degrees(f.celsius), appString(R.string.weather_high_low, degrees(today.high), degrees(today.low)))
                 else stat(degrees(f.celsius))
-                text(context.getString(f.sky.label)) { maxLines = 1 }
+                text(appString(f.sky.label)) { maxLines = 1 }
             }
             icon(f.sky.icon(f.day)) { size = 112 }
         }
         if (f.days.size > 1) {
-            val day = DateTimeFormatter.ofPattern("EEE", Locale.getDefault())
+            val day = DateTimeFormatter.ofPattern("EEE", AppLanguage.locale.value)
             f.days.drop(1).take(DAYS_SHOWN).forEach { d ->
                 row {
                     gap = 16
@@ -142,7 +143,7 @@ class DisplayCards @Inject constructor(
                 }
             }
         } else if (f.hours.isNotEmpty()) {
-            val hour = DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(context)) "H:mm" else "h a", Locale.getDefault())
+            val hour = DateTimeFormatter.ofPattern(if (DateFormat.is24HourFormat(context)) "H:mm" else "h a", AppLanguage.locale.value)
             row {
                 align = LayoutAlign.SPACE_BETWEEN
                 f.hours.forEach { h ->
@@ -162,7 +163,7 @@ class DisplayCards @Inject constructor(
         padding = 40
         gap = 16
         header(LayoutIconName.CALENDAR, title)
-        if (events.isEmpty()) text(context.getString(R.string.card_calendar_empty)) { style = LayoutStyle.META }
+        if (events.isEmpty()) text(appString(R.string.card_calendar_empty)) { style = LayoutStyle.META }
         events.take(EVENTS_SHOWN).forEach { e ->
             column {
                 gap = 2
@@ -171,13 +172,13 @@ class DisplayCards @Inject constructor(
             }
         }
         val more = events.size - EVENTS_SHOWN
-        if (more > 0) text(context.resources.getQuantityString(R.plurals.card_calendar_more, more, more)) { style = LayoutStyle.META }
+        if (more > 0) text(AppLanguage.resources.getQuantityString(R.plurals.card_calendar_more, more, more)) { style = LayoutStyle.META }
         close()
     }
 
     private fun LayoutBox.close() = buttons {
         align = LayoutAlign.CENTER
-        button(CLOSE, context.getString(R.string.card_close)) { style = LayoutStyle.SECONDARY }
+        button(CLOSE, appString(R.string.card_close)) { style = LayoutStyle.SECONDARY }
     }
 
     /** [celsius] as a card shows it, "18°", in the phone's unit. */

@@ -1,5 +1,8 @@
 package com.parallelarc.jarvis.jarvis
 
+import androidx.annotation.StringRes
+import com.parallelarc.jarvis.appString
+import com.parallelarc.jarvis.R
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -75,9 +78,17 @@ internal fun discoveryHealth(body: String): Boolean = runCatching {
         (!reply.has("phoneDiscovery") || reply.get("phoneDiscovery") == true)
 }.getOrDefault(false)
 
+/** Keep the reason, not a translation that can go stale while the host is offline. */
+data class ConnectionHint(@StringRes val id: Int, val count: Int? = null, val directFailed: Boolean = false) {
+    internal fun text(): String {
+        val reason = if (count == null) appString(id) else appString(id, count)
+        return if (directFailed) appString(R.string.link_direct_failed, reason) else reason
+    }
+}
+
 internal data class DiscoveryResult(
     val route: BridgeRoute? = null,
-    val hint: String = "",
+    val hint: ConnectionHint? = null,
     val ambiguous: Boolean = false,
     val checkedPeers: Set<String> = emptySet(),
     val lastHostUnreachable: Boolean = false,
@@ -106,8 +117,8 @@ internal suspend fun discoverBridge(
         probeBridge(it, timeout)
     },
 ): DiscoveryResult {
-    if (peers.isEmpty()) return DiscoveryResult(hint = "等待 Tailscale 提供设备地址")
-    if (peers.size > MAX_PEERS) return DiscoveryResult(hint = "Tailscale 设备超过 $MAX_PEERS 台，已暂停自动查找", ambiguous = true)
+    if (peers.isEmpty()) return DiscoveryResult(hint = ConnectionHint(R.string.link_waiting))
+    if (peers.size > MAX_PEERS) return DiscoveryResult(hint = ConnectionHint(R.string.link_too_many, MAX_PEERS), ambiguous = true)
     val matches = mutableListOf<BridgeRoute>()
     var unreachable = 0
     var lastHostUnreachable = false
@@ -141,15 +152,15 @@ internal suspend fun discoverBridge(
                 BridgeHealthResult.UNAVAILABLE -> Unit
             }
         }
-        if (matches.size > 1) return DiscoveryResult(hint = "多台 Jarvis 在线，请在目标 Mac 执行 jarvis start", ambiguous = true)
+        if (matches.size > 1) return DiscoveryResult(hint = ConnectionHint(R.string.link_multiple), ambiguous = true)
     }
-    matches.singleOrNull()?.let { return DiscoveryResult(it, "正在连接在线 Mac") }
+    matches.singleOrNull()?.let { return DiscoveryResult(it, ConnectionHint(R.string.link_connecting)) }
     val hint = if (lastHostUnreachable) {
-        "上次连接的 Mac 暂无响应，正在自动重连。请检查两端网络和 Tailscale"
+        ConnectionHint(R.string.link_previous)
     } else if (unreachable == peers.size) {
-        "设备均未响应，请检查手机网络和 Tailscale。恢复后会自动重连"
+        ConnectionHint(R.string.link_lost)
     } else {
-        "未找到在线 Mac，请检查 Tailscale 并确认已运行 jarvis start"
+        ConnectionHint(R.string.link_inactive)
     }
     return DiscoveryResult(hint = hint, checkedPeers = peers.toSet(), lastHostUnreachable = lastHostUnreachable)
 }
@@ -190,7 +201,7 @@ internal suspend fun discoverTailnet(
     recovering: Boolean,
 ): DiscoveryResult {
     val manager = context.getSystemService(ConnectivityManager::class.java)
-    val waiting = DiscoveryResult(hint = "等待手机连接 Tailscale")
+    val waiting = DiscoveryResult(hint = ConnectionHint(R.string.link_wait_phone))
     val network = manager.activeNetwork ?: return waiting
     if (manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) return waiting
     val props = manager.getLinkProperties(network) ?: return waiting

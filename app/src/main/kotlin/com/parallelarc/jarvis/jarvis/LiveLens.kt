@@ -1,5 +1,8 @@
 package com.parallelarc.jarvis.jarvis
 
+import androidx.annotation.StringRes
+import com.parallelarc.jarvis.appString
+import com.parallelarc.jarvis.R
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CompletableDeferred
@@ -26,7 +29,18 @@ internal data class LensFrame(
     val options: List<String> = emptyList(),
     // A local choice never sends a question.select event to the host.
     val localSelection: CompletableDeferred<Int?>? = null,
+    // Only phone-generated notices can be localized. Text from the user or host remains verbatim.
+    @StringRes val messageId: Int? = null,
 ) {
+    val hasLocalizedLabels: Boolean get() = messageId != null || localSelection != null
+    val displayText: String get() = when {
+        messageId != null -> appString(messageId)
+        localSelection != null -> appString(R.string.lens_verify)
+        else -> text
+    }
+    val displayOptions: List<String> get() =
+        if (localSelection != null) listOf(appString(R.string.lens_send)) else options
+
     val pageable get() = count > 1 && mode in setOf("read", "speak", "follow", "stream")
     val voiceTurn get() = when (mode) {
         "follow" -> followUpTurn
@@ -34,6 +48,9 @@ internal data class LensFrame(
         else -> ""
     }
 }
+
+internal fun systemFrame(mode: String, @StringRes message: Int, turn: String = "") =
+    LensFrame(mode, text = appString(message), turn = turn, messageId = message)
 
 @Singleton
 class LiveLens @Inject constructor() {
@@ -49,6 +66,9 @@ class LiveLens @Inject constructor() {
     internal var onChoice: (LensFrame) -> Boolean = { false }
     private val current = MutableStateFlow(LensFrame())
     internal val frames = current.asStateFlow()
+    // Independent of the content stream. A connection hint must never redraw the page.
+    internal val hostNotice = MutableStateFlow(LinkNotice.CLEAR)
+    internal val pageInterrupted = MutableStateFlow(false)
     private val paintedVersion = MutableStateFlow(0)
     internal val contentVersion = paintedVersion.asStateFlow()
     private var client: Any? = null
@@ -69,6 +89,7 @@ class LiveLens @Inject constructor() {
     @Synchronized internal fun enable(value: Boolean) {
         enabled = value
         if (!value) {
+            pageInterrupted.value = false
             client = null
             paintedVersion.value = 0
             lease.value = 0L
@@ -85,6 +106,8 @@ class LiveLens @Inject constructor() {
         cancelVoicePrompt()
         wakeRevision = null
         client = owner
+        // A reconnect can drop again before the first paint. Keep its original outage timer.
+        if (page == null) pageInterrupted.value = false
         pageId = page
         shutter = null
         hiddenPage = null
@@ -95,6 +118,7 @@ class LiveLens @Inject constructor() {
 
     @Synchronized internal fun detach(owner: Any, hidden: Boolean = false) {
         if (client !== owner) return
+        pageInterrupted.value = !hidden && pageId != null && shutter == null && (drawn != null || pageInterrupted.value)
         hiddenPage = if (hidden && active() && drawn != null) pageId?.let { it to now() } else null
         cancelVoicePrompt()
         pageId = null
@@ -144,6 +168,7 @@ class LiveLens @Inject constructor() {
     @Synchronized internal fun acknowledge(owner: Any, revision: Long): Boolean {
         if (!heartbeat(owner) || revision != current.value.revision) return false
         drawn = current.value
+        pageInterrupted.value = false
         onPaint(current.value)
         imageAck?.complete(true)
         return true
@@ -191,7 +216,7 @@ class LiveLens @Inject constructor() {
         val choice = CompletableDeferred<Int?>()
         val page = synchronized(this) {
             if (turn.isBlank() || !active() || imageAck != null || !eligible()) return false
-            val prompt = LensQuestion("声纹不确定，是你刚才说的吗？", listOf("发送这句话（返回取消）"))
+            val prompt = LensQuestion(appString(R.string.lens_verify), listOf(appString(R.string.lens_send)))
             present(prompt.frame(turn).copy(localSelection = choice))
             client
         }

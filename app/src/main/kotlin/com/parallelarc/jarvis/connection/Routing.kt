@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.connection
 
+import com.parallelarc.jarvis.appString
 import android.content.Context
 import com.parallelarc.jarvis.R
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -205,22 +206,22 @@ class OsrmRouter @Inject constructor(@ApplicationContext private val context: Co
     private fun words(dir: Int, street: String): String {
         val (bare, named) = when (dir) {
             Dir.DEPART -> R.string.nav_start to R.string.nav_start_on
-            Dir.ARRIVE -> return context.getString(R.string.nav_arrived)
-            Dir.ARRIVE_LEFT -> return context.getString(R.string.nav_arrived_left)
-            Dir.ARRIVE_RIGHT -> return context.getString(R.string.nav_arrived_right)
+            Dir.ARRIVE -> return appString(R.string.nav_arrived)
+            Dir.ARRIVE_LEFT -> return appString(R.string.nav_arrived_left)
+            Dir.ARRIVE_RIGHT -> return appString(R.string.nav_arrived_right)
             Dir.SHARP_LEFT -> R.string.nav_sharp_left to R.string.nav_sharp_left_onto
             Dir.LEFT -> R.string.nav_left to R.string.nav_left_onto
             Dir.SLIGHT_LEFT -> R.string.nav_slight_left to R.string.nav_slight_left_onto
             Dir.SLIGHT_RIGHT -> R.string.nav_slight_right to R.string.nav_slight_right_onto
             Dir.RIGHT -> R.string.nav_right to R.string.nav_right_onto
             Dir.SHARP_RIGHT -> R.string.nav_sharp_right to R.string.nav_sharp_right_onto
-            Dir.U_TURN -> return context.getString(R.string.nav_u_turn)
+            Dir.U_TURN -> return appString(R.string.nav_u_turn)
             Dir.LEFT_FORK -> R.string.nav_keep_left to R.string.nav_keep_left_onto
             Dir.RIGHT_FORK -> R.string.nav_keep_right to R.string.nav_keep_right_onto
             Dir.MIDDLE_FORK -> R.string.nav_junction to R.string.nav_junction_onto
             else -> R.string.nav_continue to R.string.nav_continue_on
         }
-        return if (street.isBlank()) context.getString(bare) else context.getString(named, street)
+        return if (street.isBlank()) appString(bare) else appString(named, street)
     }
 
     private companion object {

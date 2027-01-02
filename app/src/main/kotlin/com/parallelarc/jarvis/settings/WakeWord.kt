@@ -119,7 +119,7 @@ class WakeWordModel @Inject constructor(
         if (pair != connection.pair.value) return
         if (_starting.value || _step.value != WakeStep.Phrase) return
         if (runCatching { OwnerProfile.useSpeechOnly(context, pair) }.isFailure) {
-            _step.value = WakeStep.Failed("更改失败，请重新连接眼镜后再试。", R.string.ww_failed_body)
+            _step.value = WakeStep.Failed(null, R.string.ww_change_failed)
         }
         voiceMode.value = OwnerProfile.mode(context, pair)
     }
@@ -286,7 +286,7 @@ class WakeWordModel @Inject constructor(
             deciding.first { !it }
             if (pair != connection.pair.value || pair != ownerPair) return
             if (vector == null) {
-                _step.value = WakeStep.Failed("录入或独立试读未通过，原设置已保留。请在安静处自然读完整句子。", R.string.ww_failed_body)
+                _step.value = WakeStep.Failed(null, R.string.ww_owner_failed)
                 return
             }
             withContext(Dispatchers.IO) { OwnerProfile.save(context, pair, vector) }
@@ -295,7 +295,7 @@ class WakeWordModel @Inject constructor(
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Throwable) {
-            _step.value = WakeStep.Failed("无法在手机上建立声纹，请重试。", R.string.ww_failed_body)
+            _step.value = WakeStep.Failed(null, R.string.ww_owner_unavailable)
         } finally {
             samples.forEach { it.fill(0) }
         }
@@ -451,7 +451,7 @@ private fun WakeStepContent(step: WakeStep, phrase: String, model: WakeWordModel
                 }
             }
             Text(
-                text = "录制 3 遍唤醒语后，眼镜即可离线唤醒 Jarvis（回答仍使用中文语音播报）。",
+                text = stringResource(R.string.ww_setup_tip),
                 style = Jarvis.type.label,
                 color = Jarvis.colors.textSecondary,
                 modifier = Modifier.padding(top = 10.dp),
@@ -483,30 +483,30 @@ private fun WakeStepContent(step: WakeStep, phrase: String, model: WakeWordModel
             }
             Row(Modifier.padding(top = 28.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 WidePill(
-                    "录制唤醒词", { begin(false) }, Modifier.weight(1f), quiet = true,
+                    stringResource(R.string.ww_record_wake), { begin(false) }, Modifier.weight(1f), quiet = true,
                     enabled = !starting && linked && WakeWordModel.validPhrase(phrase), busy = starting,
                 )
             }
             Text(
                 when (mode) {
-                    VoiceMode.OWNER -> "已启用本人声纹验证。长句存疑时可单击镜片提示发送，返回取消。重录通过后替换原声纹。"
-                    VoiceMode.SPEECH_ONLY -> "仅检测人声，未保存声纹。收音时，旁人的话也可能作为指令提交。"
-                    VoiceMode.UNCONFIGURED -> "请选择录入本人声纹或仅检测人声。选择前，眼镜不会提交语音指令。"
+                    VoiceMode.OWNER -> stringResource(R.string.ww_owner_on)
+                    VoiceMode.SPEECH_ONLY -> stringResource(R.string.ww_owner_off)
+                    VoiceMode.UNCONFIGURED -> stringResource(R.string.ww_owner_setup)
                 },
                 style = Jarvis.type.label, color = Jarvis.colors.textSecondary, modifier = Modifier.padding(vertical = 12.dp),
             )
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                WidePill(if (hasOwner) "重新录入声纹" else "录入本人声纹", { begin(true) }, Modifier.weight(1f), enabled = linked && !starting)
+                WidePill(if (hasOwner) stringResource(R.string.ww_owner_reset) else stringResource(R.string.ww_owner_add), { begin(true) }, Modifier.weight(1f), enabled = linked && !starting)
                 if (mode != VoiceMode.SPEECH_ONLY) ActionPill(
-                    if (hasOwner) "删除声纹" else "仅检测人声",
+                    if (hasOwner) stringResource(R.string.ww_owner_remove) else stringResource(R.string.ww_speech_only),
                     { deleting = true }, quiet = true, enabled = linked && !starting && pair != null,
                 )
             }
             val target = pair
             if (deleting && target != null) ConfirmSheet(
-                if (hasOwner) "删除声纹并仅检测人声？" else "仅检测人声？",
-                "这副眼镜收音时将不再验证说话人，旁人的话也可能作为指令提交。可重新录入声纹恢复验证。",
-                if (hasOwner) "删除并继续" else "仅检测人声",
+                if (hasOwner) stringResource(R.string.ww_owner_confirm_delete) else stringResource(R.string.ww_speech_confirm),
+                stringResource(R.string.ww_owner_warning),
+                if (hasOwner) stringResource(R.string.ww_owner_delete) else stringResource(R.string.ww_speech_only),
                 onConfirm = { model.useSpeechOnly(target) }, onDismiss = { deleting = false },
             )
             when (phase) {
@@ -526,22 +526,22 @@ private fun WakeStepContent(step: WakeStep, phrase: String, model: WakeWordModel
                 ProgressBar(level, Modifier.padding(bottom = 12.dp))
             }
             StoryWords(
-                if (testing) "帮我看看明天的安排，下午呢"
-                else if (live.owner) listOf("请告诉我今天下午有什么安排", "帮我找一下昨天拍的那张照片", "我想听听明天早上的天气预报")[live.index]
+                if (testing) stringResource(R.string.ww_sample_test)
+                else if (live.owner) stringResource(listOf(R.string.ww_sample_1, R.string.ww_sample_2, R.string.ww_sample_3)[live.index])
                 else stringResource(R.string.ww_take_title, phrase),
                 when {
                     live.recording -> stringResource(R.string.ww_listening)
                     live.missed -> stringResource(R.string.ww_missed)
-                    testing -> "最后试读，逗号处稍停。此句只做本机测试，通过才启用。"
-                    live.owner -> "共三句录入和一句试读。点录音后，在五秒内自然读完。"
+                    testing -> stringResource(R.string.ww_try_sample)
+                    live.owner -> stringResource(R.string.ww_record_tip)
                     else -> null
                 },
             ) {
                 WidePill(stringResource(R.string.ww_record), model::record, Modifier.fillMaxWidth(), enabled = !live.recording)
             }
         }
-        WakeStep.CheckingVoice -> StoryWords("正在本机核对声音", null)
-        WakeStep.VoiceSaved -> StoryWords("本人声纹已保存", "试读通过。首问和追问均在本机验证。长句存疑时可单击确认，返回或等待八秒取消。") {
+        WakeStep.CheckingVoice -> StoryWords(stringResource(R.string.ww_owner_checking), null)
+        WakeStep.VoiceSaved -> StoryWords(stringResource(R.string.ww_owner_saved), stringResource(R.string.ww_owner_saved_tip)) {
             WidePill(stringResource(R.string.done), back, Modifier.fillMaxWidth())
         }
         WakeStep.Enrolling -> StoryWords(stringResource(R.string.ww_enrolling), null)

@@ -1,5 +1,7 @@
 package com.parallelarc.jarvis.phone
 
+import com.parallelarc.jarvis.AppLanguage
+import com.parallelarc.jarvis.appString
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.NotificationManager
@@ -18,7 +20,6 @@ import android.provider.CalendarContract.Events
 import android.provider.CalendarContract.Instances
 import android.provider.CallLog
 import android.text.format.DateFormat
-import android.text.format.DateUtils
 import android.telecom.TelecomManager
 import androidx.core.text.util.LocalePreferences
 import androidx.core.text.util.LocalePreferences.TemperatureUnit
@@ -37,7 +38,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
-import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -72,8 +72,8 @@ class PhoneLine @Inject constructor(
             is Pick.Not -> return@withContext HandsetDone(pick.text, failed = !pick.ask, asked = pick.ask)
             is Pick.One -> pick.number
         }
-        confirm.ask(context.getString(R.string.confirm_call_title, number.name.ifEmpty { number.number }), number.number,
-            context.getString(R.string.confirm_call), number.name)?.let { return@withContext it }
+        confirm.ask(appString(R.string.confirm_call_title, number.name.ifEmpty { number.number }), number.number,
+            appString(R.string.confirm_call), number.name)?.let { return@withContext it }
         val why = if (whatsApp) calls.whatsAppCall(number.number) else calls.call(number.number)
         log.add("Phone: ${if (why == null) "calling" else "could not call"} ${number.label}${if (whatsApp) " on WhatsApp" else ""}${why?.let { ": $it" }.orEmpty()}")
         if (why != null) HandsetDone("The call to ${number.label} did not start: $why.", failed = true, subject = number.name)
@@ -90,8 +90,8 @@ class PhoneLine @Inject constructor(
             is Pick.Not -> return@withContext HandsetDone(pick.text, failed = !pick.ask, asked = pick.ask)
             is Pick.One -> pick.number
         }
-        confirm.ask(context.getString(R.string.confirm_text_title, number.name.ifEmpty { number.number }), message,
-            context.getString(R.string.confirm_send), number.name)?.let { return@withContext it }
+        confirm.ask(appString(R.string.confirm_text_title, number.name.ifEmpty { number.number }), message,
+            appString(R.string.confirm_send), number.name)?.let { return@withContext it }
         val why = messages.text(number.number, message)
         log.add("Phone: ${if (why == null) "texted" else "could not text"} ${number.label}${why?.let { ": $it" }.orEmpty()}")
         if (why != null) HandsetDone("The text to ${number.label} did not go: $why.", failed = true, subject = number.name)
@@ -161,7 +161,7 @@ class PhoneLine @Inject constructor(
             val found = geocoded(fix)
             // About a kilometre, as the Display itself asks for its weather: the service gets no more than that.
             OpenMeteo.Place(
-                found?.locality ?: found?.subAdminArea ?: found?.adminArea ?: context.getString(R.string.weather_here),
+                found?.locality ?: found?.subAdminArea ?: found?.adminArea ?: appString(R.string.weather_here),
                 Math.round(fix.latitude * 100) / 100.0, Math.round(fix.longitude * 100) / 100.0,
             )
         }
@@ -234,7 +234,11 @@ class PhoneLine @Inject constructor(
         val start = first.atStartOfDay(zone).toInstant().toEpochMilli()
         val end = first.plusDays(days.toLong()).atStartOfDay(zone).toInstant().toEpochMilli()
         val uri = Instances.CONTENT_URI.buildUpon().also { ContentUris.appendId(it, start); ContentUris.appendId(it, end) }.build()
-        val clock = DateFormat.getTimeFormat(context)
+        val locale = AppLanguage.locale.value
+        val clock = DateTimeFormatter.ofPattern(
+            DateFormat.getBestDateTimePattern(locale, if (DateFormat.is24HourFormat(context)) "Hm" else "hm"), locale,
+        )
+        val cardDate = DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, "EEEdMMM"), locale)
         val shown = mutableListOf<CardEvent>()
         val events = runCatching {
             context.contentResolver.query(
@@ -256,10 +260,9 @@ class PhoneLine @Inject constructor(
                         val where = c.getString(4)?.takeIf { it.isNotBlank() }
                         add("$day, $time: $title${where?.let { " at $it" }.orEmpty()}")
                         // The card's line, in the wearer's language: the day only when it covers several.
-                        val dayMs = at.toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
-                        val hours = if (allDay) context.getString(R.string.card_all_day) else clock.format(Date(c.getLong(1))) + " - " + clock.format(Date(c.getLong(2)))
-                        val cardDay = if (days > 1) DateUtils.formatDateTime(context, dayMs, CARD_DAY) + ", " else ""
-                        shown += CardEvent(title, cardDay + hours, where)
+                        val hours = if (allDay) appString(R.string.card_all_day) else clock.format(at) + " – " + clock.format(until)
+                        val cardDay = if (days > 1) cardDate.format(at) + " · " else ""
+                        shown += CardEvent(c.getString(0)?.takeIf { it.isNotBlank() } ?: appString(R.string.card_untitled), cardDay + hours, where)
                     }
                 }
             }.orEmpty()
@@ -271,9 +274,9 @@ class PhoneLine @Inject constructor(
         }
         cards.calendar(
             when (span) {
-                "today" -> context.getString(R.string.card_today)
-                "tomorrow" -> context.getString(R.string.card_tomorrow)
-                else -> DateUtils.formatDateRange(context, start, end, CARD_DAY)
+                "today" -> appString(R.string.card_today)
+                "tomorrow" -> appString(R.string.card_tomorrow)
+                else -> cardDate.format(first) + " – " + cardDate.format(first.plusDays(days.toLong() - 1))
             },
             shown,
         )
@@ -313,8 +316,6 @@ class PhoneLine @Inject constructor(
         const val RECENT_MS = 30 * 60_000L
         const val GEOCODE_MS = 5_000L
         const val MAX_EVENTS = 25
-        const val CARD_DAY = DateUtils.FORMAT_SHOW_WEEKDAY or DateUtils.FORMAT_ABBREV_WEEKDAY or DateUtils.FORMAT_SHOW_DATE or
-            DateUtils.FORMAT_ABBREV_MONTH or DateUtils.FORMAT_NO_YEAR
         val HOUR: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH)
 
         /** "today 14:02", "yesterday 9:30" or "Mon 9 Nov 14:02", as the model reads a time. */

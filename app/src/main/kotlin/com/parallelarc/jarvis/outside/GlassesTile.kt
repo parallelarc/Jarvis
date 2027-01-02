@@ -1,5 +1,8 @@
 package com.parallelarc.jarvis.outside
 
+import com.parallelarc.jarvis.AppLanguage
+import com.parallelarc.jarvis.appString
+import kotlinx.coroutines.flow.combine
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.PendingIntent
@@ -33,7 +36,7 @@ class GlassesTile : TileService() {
 
     override fun onStartListening() {
         watching?.cancel()
-        watching = outside.scope.launch(Dispatchers.Main) { outside.glimpse.collect(::show) }
+        watching = outside.scope.launch(Dispatchers.Main) { combine(outside.glimpse, AppLanguage.locale) { glimpse, _ -> glimpse }.collect(::show) }
     }
 
     override fun onStopListening() {
@@ -73,10 +76,10 @@ class GlassesTile : TileService() {
 
     private fun show(glimpse: Glimpse) {
         val tile = qsTile ?: return
-        val words = getString(moodWords(glimpse.mood))
+        val words = appString(moodWords(glimpse.mood))
         tile.state = if (glimpse.here || glimpse.mood == Mood.RECORDING || glimpse.mood == Mood.IMPORTING) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-        tile.label = getString(R.string.app_name)
-        tile.subtitle = glimpse.glasses?.let { getString(R.string.tile_subtitle, words, it) } ?: words
+        tile.label = appString(R.string.app_name)
+        tile.subtitle = glimpse.glasses?.let { appString(R.string.tile_subtitle, words, it) } ?: words
         tile.icon = Icon.createWithResource(this, R.drawable.ic_stat_jarvis)
         tile.updateTile()
     }

@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis
 
+import androidx.compose.ui.res.stringResource
 import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -435,7 +436,7 @@ private fun JarvisBottomBar(
         ) {
             BottomTabItem(
                 icon = JarvisIcons.Glasses,
-                label = "主界面",
+                label = stringResource(R.string.nav_home),
                 selected = current == HomeKey,
                 badgeDot = false,
                 onClick = { onSelect(HomeKey) },
@@ -443,7 +444,7 @@ private fun JarvisBottomBar(
             )
             BottomTabItem(
                 icon = JarvisIcons.Chat,
-                label = "对话",
+                label = stringResource(R.string.nav_chat),
                 selected = current == JarvisChatKey,
                 badgeDot = chatActive,
                 onClick = { onSelect(JarvisChatKey) },
@@ -451,7 +452,7 @@ private fun JarvisBottomBar(
             )
             BottomTabItem(
                 icon = JarvisIcons.People,
-                label = "我的",
+                label = stringResource(R.string.nav_profile),
                 selected = current == SettingsKey,
                 badgeDot = false,
                 onClick = { onSelect(SettingsKey) },

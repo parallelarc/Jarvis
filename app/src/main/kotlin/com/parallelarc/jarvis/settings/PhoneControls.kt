@@ -39,7 +39,7 @@ internal fun phoneOptions(c: Control): List<Control.Option> {
     val context = LocalContext.current
     val res = LocalResources.current
     val role = (c as? Control.App)?.role
-    val found by produceState(emptyList<Control.Option>(), role) {
+    val found by produceState(emptyList<Control.Option>(), role, res) {
         value = withContext(Dispatchers.IO) { if (role == null) localeOptions(res) else installedApps(context, res, role) }
     }
     return (c as? Control.App)?.extra.orEmpty() + found
@@ -48,14 +48,15 @@ internal fun phoneOptions(c: Control): List<Control.Option> {
 /** The locales the phone knows, its own first. */
 private fun localeOptions(res: Resources): List<Control.Option> {
     val phone = Locale.getDefault()
+    val display = res.configuration.locales[0]
     val own = localeValue(phone)
-    return listOf(Control.Option(own, res.getString(R.string.adv_this_phone, phone.displayName))) +
+    return listOf(Control.Option(own, res.getString(R.string.adv_this_phone, phone.getDisplayName(display)))) +
         Locale.getAvailableLocales()
             .filter { it.language.isNotEmpty() && it.country.isNotEmpty() && it.variant.isEmpty() && it.script.isEmpty() }
             .distinctBy { localeValue(it) }
             .filter { localeValue(it) != own }
-            .sortedBy { it.displayName }
-            .map { Control.Option(localeValue(it), it.displayName) }
+            .sortedBy { it.getDisplayName(display) }
+            .map { Control.Option(localeValue(it), it.getDisplayName(display)) }
 }
 
 /** Apps on this phone that can fill [role], the default SMS app first. */

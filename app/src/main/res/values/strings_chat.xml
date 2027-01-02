@@ -1,0 +1,112 @@
+<resources>
+    <string name="chat_reset_title">Clear Codex context?</string>
+    <string name="chat_reset_detail">Your next question starts a new conversation. Your chat history, photos and recordings will still be available.</string>
+    <string name="chat_reset_confirm">Clear context</string>
+    <string name="chat_results">Search results</string>
+    <string name="chat_previous">Previous result</string>
+    <string name="chat_next">Next result</string>
+    <string name="chat_search_hint">Search questions, answers and actions</string>
+    <string name="chat_offline">Offline</string>
+    <string name="chat_syncing">Syncing</string>
+    <string name="chat_failed">Sync failed</string>
+    <plurals name="chat_result_count">
+        <item quantity="one">%1$d result · %2$d loaded</item>
+        <item quantity="other">%1$d results · %2$d loaded</item>
+    </plurals>
+    <string name="chat_older">Load earlier chats</string>
+    <string name="chat_loading">Loading chats…</string>
+    <string name="chat_no_match">No matches. Try different keywords.</string>
+    <string name="chat_no_cache">No saved chats. Connect to your host to sync.</string>
+    <string name="chat_no_sync">Unable to sync your chats right now.</string>
+    <string name="chat_empty">Your conversations with Jarvis on the glasses will appear here.</string>
+    <string name="chat_clear_filters">Clear filters</string>
+    <string name="chat_resync">Sync again</string>
+    <string name="chat_connection">Connection settings</string>
+    <string name="chat_latest">Jump to latest</string>
+    <string name="chat_saved">Offline · Saved chats</string>
+    <string name="chat_sync_failed">Sync failed · Saved chats</string>
+    <string name="chat_connected">Host connected</string>
+    <string name="chat_recent">Recent %1$d</string>
+    <string name="chat_resetting">Clearing…</string>
+    <string name="chat_reset">Clear context</string>
+    <string name="chat_search">Search chats</string>
+    <string name="chat_refresh">Refresh chats</string>
+    <string name="chat_context">Read surrounding messages</string>
+    <string name="chat_photo_question">Question with photo</string>
+    <string name="chat_jarvis_answer">Jarvis reply</string>
+    <string name="chat_contains_audio">Includes voice recording</string>
+    <string name="chat_contains_image">Includes images</string>
+    <string name="chat_focus">Current result</string>
+    <string name="chat_visual">View from the glasses</string>
+    <string name="chat_stop_replay">Close playback</string>
+    <string name="chat_replay">Play recording</string>
+    <string name="chat_copy_question">Copy question</string>
+    <string name="chat_collapse">Hide tool details</string>
+    <string name="chat_expand">Show tool details</string>
+    <string name="chat_copy_answer">Copy answer</string>
+    <string name="chat_thinking">Thinking…</string>
+    <string name="chat_image_sync">Syncing image…</string>
+    <string name="chat_image_missing">Image not received</string>
+    <string name="chat_image">Chat image</string>
+    <string name="chat_image_gone">Image no longer available</string>
+    <string name="chat_tap_retry">Tap to retry</string>
+    <string name="chat_preview">Full-resolution preview</string>
+    <string name="chat_preview_error">Image unavailable. Check your host connection.</string>
+    <string name="chat_preview_loading">Loading full-resolution image…</string>
+
+    <string name="chat_retry_replay">Retry playback</string>
+    <string name="chat_pause_replay">Pause playback</string>
+    <string name="chat_resume_replay">Resume playback</string>
+    <string name="chat_audio_error">Recording unavailable. Tap the button on the left to retry.</string>
+    <string name="chat_audio_loading">Loading recording…</string>
+    <string name="chat_recording">Original recording</string>
+    <string name="chat_speed">Change playback speed</string>
+    <string name="chat_progress">Playback position</string>
+
+    <string name="chat_all">All</string>
+    <string name="chat_voice">Voice</string>
+    <string name="chat_images">Images</string>
+    <string name="chat_videos">Videos</string>
+    <string name="chat_actions">Actions</string>
+    <string name="chat_month_day">MMM d</string>
+    <string name="chat_year_date">MMM d, yyyy</string>
+
+    <string name="chat_reset_done">Context cleared. Your next question starts a new chat.</string>
+    <string name="chat_reset_busy">Jarvis is busy. Try again when the task finishes.</string>
+    <string name="chat_reset_changed">The conversation changed. Please confirm again.</string>
+    <string name="chat_reset_offline">Connect to the Jarvis host first.</string>
+    <string name="chat_reset_unsupported">Update the Jarvis host first.</string>
+    <string name="chat_reset_failed">Could not clear context. Your conversation is unchanged.</string>
+    <string name="chat_reset_unknown">No confirmation received. Check the connection.</string>
+
+    <string name="chat_video">Glasses video</string>
+    <string name="chat_duration">%1$d s</string>
+    <string name="chat_video_missing">File unavailable</string>
+    <string name="chat_recorded_question">Voice message</string>
+    <string name="chat_recorded_seconds">Voice message (%1$s s)</string>
+    <string name="chat_running">Running a command</string>
+    <string name="chat_modifying">Editing files</string>
+    <string name="chat_searching">Searching the web</string>
+    <string name="chat_calling">Using a tool</string>
+    <string name="chat_retrying">Jarvis is retrying</string>
+    <string name="chat_tool_web">Search the web</string>
+    <string name="chat_panel_weather">Weather</string>
+    <string name="chat_panel_schedule">Schedule</string>
+    <string name="chat_panel_price">Price</string>
+    <string name="chat_panel_metrics">Metrics</string>
+    <string name="chat_panel_trend">Trend</string>
+    <string name="chat_panel_comparison">Comparison</string>
+
+    <string name="chat_chart_previous">Previous data point</string>
+    <string name="chat_chart_next">Next data point</string>
+    <string name="chat_chart_item">%1$s, %2$s, item %3$d of %4$d</string>
+    <string name="chat_chart_hide">Hide data</string>
+    <string name="chat_chart_show">Show all %1$d data points</string>
+
+    <string name="chat_figure_caption">Image · %1$s</string>
+
+    <string name="chat_figure">Image</string>
+    <string name="chat_unavailable">Image unavailable</string>
+    <string name="chat_excerpt">%1$s (excerpt)</string>
+    <string name="chat_code_see_host">[View code on your host]</string>
+</resources>

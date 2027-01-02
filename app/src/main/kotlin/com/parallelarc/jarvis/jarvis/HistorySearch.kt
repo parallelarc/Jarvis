@@ -1,5 +1,9 @@
 package com.parallelarc.jarvis.jarvis
 
+import androidx.annotation.StringRes
+import com.parallelarc.jarvis.AppLanguage
+import com.parallelarc.jarvis.appString
+import com.parallelarc.jarvis.R
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -8,14 +12,14 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-internal enum class HistoryKind(val title: String) {
-    ALL("全部"), VOICE("原声"), IMAGE("图片"), VIDEO("视频"), ACTION("操作");
+internal enum class HistoryKind(@StringRes val title: Int) {
+    ALL(R.string.chat_all), VOICE(R.string.chat_voice), IMAGE(R.string.chat_images), VIDEO(R.string.chat_videos), ACTION(R.string.chat_actions);
 
     fun accepts(turn: JarvisChatTurn): Boolean = when (this) {
         ALL -> true
         VOICE -> turn.audioName.isNotBlank()
         IMAGE -> turn.images.isNotEmpty()
-        VIDEO -> turn.videoLabels.isNotEmpty()
+        VIDEO -> turn.videos.isNotEmpty()
         ACTION -> turn.tools.isNotEmpty()
     }
 }
@@ -33,7 +37,7 @@ internal fun filterHistory(
     if (terms.isEmpty() && kind == HistoryKind.ALL) return turns
     return turns.filter { turn ->
         kind.accepts(turn) && terms.all { term ->
-            turn.question.contains(term, ignoreCase = true) || turn.answer.contains(term, ignoreCase = true) ||
+            turn.displayQuestion.contains(term, ignoreCase = true) || turn.answer.contains(term, ignoreCase = true) ||
                 turn.videoLabels.any { it.contains(term, ignoreCase = true) } ||
                 turn.tools.any { humanizeToolName(it).contains(term, ignoreCase = true) }
         }
@@ -65,16 +69,17 @@ internal fun AnnotatedString.markTerms(terms: List<String>, accent: Color): Anno
     return out.toAnnotatedString()
 }
 
-private val clock = DateTimeFormatter.ofPattern("HH:mm")
 internal fun historyTime(ms: Long?, today: LocalDate, zone: ZoneId): String {
     if (ms == null || ms <= 0) return ""
     val time = Instant.ofEpochMilli(ms).atZone(zone)
     val date = time.toLocalDate()
+    val locale = AppLanguage.locale.value
+    val clock = DateTimeFormatter.ofPattern("HH:mm", locale)
     val prefix = when {
         date == today -> ""
-        date == today.minusDays(1) -> "昨天 "
-        date.year == today.year -> "${date.monthValue}月${date.dayOfMonth}日 "
-        else -> "${date.year}年${date.monthValue}月${date.dayOfMonth}日 "
+        date == today.minusDays(1) -> appString(R.string.gallery_yesterday) + " "
+        date.year == today.year -> date.format(DateTimeFormatter.ofPattern(appString(R.string.chat_month_day), locale)) + " "
+        else -> date.format(DateTimeFormatter.ofPattern(appString(R.string.chat_year_date), locale)) + " "
     }
     return prefix + time.format(clock)
 }

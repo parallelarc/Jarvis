@@ -156,7 +156,7 @@ fun GesturesScreen(open: (NavKey) -> Unit, model: GesturesModel = hiltViewModel(
                 Rows({
                     ValueRow(
                         title = stringResource(R.string.topic_band),
-                        value = "虚拟手环 / 配对",
+                        value = stringResource(R.string.band_pairing),
                         onClick = { open(TopicKey(Topic.BAND.name)) },
                     )
                 })

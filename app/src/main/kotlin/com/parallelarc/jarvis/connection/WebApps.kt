@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.connection
 
+import com.parallelarc.jarvis.appString
 import android.content.Context
 import android.net.Uri
 import android.util.Base64
@@ -137,18 +138,18 @@ class WebApps @Inject constructor(
         return when (f.varint(2)) {
             ACTION_CREATE -> when (add(name, f.bytes(4).decodeToString())) {
                 AddResult.ADDED, AddResult.EXISTS -> answer()
-                AddResult.NOT_HTTPS -> answer(context.getString(R.string.webapps_not_https))
-                AddResult.FULL -> answer(context.getString(R.string.webapps_full))
-                AddResult.NOT_CONNECTED, AddResult.UNREADABLE -> answer(context.getString(R.string.webapps_unreadable))
+                AddResult.NOT_HTTPS -> answer(appString(R.string.webapps_not_https))
+                AddResult.FULL -> answer(appString(R.string.webapps_full))
+                AddResult.NOT_CONNECTED, AddResult.UNREADABLE -> answer(appString(R.string.webapps_unreadable))
             }
-            ACTION_DELETE -> if (remove(key)) answer() else answer(context.getString(R.string.webapps_err_missing))
+            ACTION_DELETE -> if (remove(key)) answer() else answer(appString(R.string.webapps_err_missing))
             ACTION_LIST -> answer(apps = apps.value)
-            ACTION_UPDATE -> if (rename(key, name)) answer() else answer(context.getString(R.string.webapps_err_missing))
+            ACTION_UPDATE -> if (rename(key, name)) answer() else answer(appString(R.string.webapps_err_missing))
             // OPEN goes from the phone to the glasses only.
-            ACTION_OPEN -> answer(context.getString(R.string.webapps_err_open))
+            ACTION_OPEN -> answer(appString(R.string.webapps_err_open))
             // Developer mode goes on with the first web app Jarvis adds.
             ACTION_DEV_MODE_STATUS -> answer()
-            else -> answer(context.getString(R.string.webapps_err_unknown))
+            else -> answer(appString(R.string.webapps_err_unknown))
         }
     }
 

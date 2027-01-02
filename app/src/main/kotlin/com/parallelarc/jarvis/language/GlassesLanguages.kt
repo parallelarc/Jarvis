@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.language
 
+import com.parallelarc.jarvis.AppLanguage
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
@@ -42,7 +43,10 @@ data class GlassesLanguage(val locale: String, val pack: String?, val voices: Li
     fun nativeName(): String = javaLocale.ownName()
 
     /** Its name in the phone's language. */
-    fun localName(): String = javaLocale.getDisplayName(Locale.getDefault()).replaceFirstChar { it.titlecase() }
+    fun localName(): String {
+        val display = AppLanguage.locale.value
+        return javaLocale.getDisplayName(display).replaceFirstChar { it.titlecase(display) }
+    }
 }
 
 private fun v(id: String, @StringRes tone: Int) = GlassesVoice(id, tone)

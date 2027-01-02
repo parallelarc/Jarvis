@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.gallery
 
+import androidx.compose.ui.platform.LocalConfiguration
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -717,7 +718,8 @@ private fun DayHeader(day: Day, first: Boolean, modifier: Modifier) {
         day.items.mapNotNull { i -> i.kept?.lat?.let { lat -> i.kept.lon?.let { lon -> lat to lon } } }
             .groupBy { (lat, lon) -> (lat * 100).toLong() to (lon * 100).toLong() }.maxByOrNull { it.value.size }?.value?.first()
     }
-    val place by produceState(spot?.let { PlaceNames.cached(it.first, it.second) }, spot) {
+    val place by produceState(spot?.let { PlaceNames.cached(it.first, it.second) }, spot, LocalConfiguration.current.locales[0]) {
+        value = spot?.let { PlaceNames.cached(it.first, it.second) }
         if (spot != null && value == null) value = PlaceNames.of(context, spot.first, spot.second)
     }
     // The first day opens the sheet; the others follow the tiles above them closely.

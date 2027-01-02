@@ -13,7 +13,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.core.design.Jarvis
-import com.parallelarc.jarvis.core.design.JarvisTheme
+import com.parallelarc.jarvis.LocalizedJarvisTheme
 import com.macedonga.visor.kit.protocol.KitProtocol
 import com.macedonga.visor.kit.protocol.Scope
 import com.parallelarc.jarvis.settings.SIDE
@@ -51,7 +51,7 @@ class KitConsentActivity : ComponentActivity() {
         enableEdgeToEdge()
         val label = grants.labelOf(app)
         setContent {
-            JarvisTheme {
+            LocalizedJarvisTheme {
                 JarvisSheet(onDismiss = ::finish) {
                     SheetTitle(stringResource(R.string.kit_consent_title, label))
                     SheetBody {

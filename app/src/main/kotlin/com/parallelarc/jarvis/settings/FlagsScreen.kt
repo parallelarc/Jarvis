@@ -1,7 +1,7 @@
 package com.parallelarc.jarvis.settings
 
 import android.content.Context
-import android.text.format.DateUtils
+import com.parallelarc.jarvis.gallery.clockTime
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,7 +13,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -70,7 +69,6 @@ fun FlagsScreen(model: FlagsViewModel = hiltViewModel()) {
     val state by model.config.state.collectAsStateWithLifecycle()
     val notes by model.notes.collectAsStateWithLifecycle()
     val glasses by model.connection.state.collectAsStateWithLifecycle()
-    val context = LocalContext.current
     val ready = glasses.link == LinkState.READY
     val idle = ready && state.busy == null
     var pending by remember { mutableStateOf(mapOf<String, Any>()) }
@@ -101,7 +99,7 @@ fun FlagsScreen(model: FlagsViewModel = hiltViewModel()) {
         item(key = "state") {
             Column {
                 state.readAt?.let { at ->
-                    val time = DateUtils.formatDateTime(context, at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH)
+                    val time = dateWords(at) + " · " + clockTime(at)
                     Rows({ ValueRow(stringResource(R.string.flags_last_read), time, onClick = null, dense = true) })
                 }
                 state.busy?.let { Footnote(busyText(it)) }

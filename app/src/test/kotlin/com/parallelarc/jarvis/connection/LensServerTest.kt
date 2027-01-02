@@ -1,6 +1,7 @@
 package com.parallelarc.jarvis.connection
 
 import com.parallelarc.jarvis.jarvis.LensFrame
+import com.parallelarc.jarvis.jarvis.LinkNotice
 import com.parallelarc.jarvis.jarvis.LiveLens
 import java.io.DataInputStream
 import java.io.File
@@ -9,6 +10,7 @@ import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -23,7 +25,13 @@ class LensServerTest {
         assertFalse(LensServer.matches(byteArrayOf(127, 0, 0, 1), LensServer.PORT))
     }
 
-    @Test fun pairedSocketServesPageAndUpgradesAtSameOrigin() {
+    @Test fun pairedSocketServesPageAndUpgradesAtSameOrigin() = exerciseSocket(localeUpdates = false)
+
+    @Test fun localeUpdatesAreOptInAndDoNotReplaceCurrentContent() = exerciseSocket(localeUpdates = true)
+
+    @Test fun bridgeHealthIsOptInAndDoesNotAdvanceThePage() = exerciseSocket(localeUpdates = true, linkUpdates = true)
+
+    private fun exerciseSocket(localeUpdates: Boolean, linkUpdates: Boolean = false) {
         val store = System.getenv("JARVIS_LENS_TEST_STORE")
         assumeTrue(!store.isNullOrBlank())
         val ks = KeyStore.getInstance("PKCS12")
@@ -35,7 +43,8 @@ class LensServerTest {
         val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(ks) }
         val clientTls = SSLContext.getInstance("TLS").apply { init(null, trust.trustManagers, null) }
         val lens = LiveLens().apply { enable(true); present(LensFrame("read", "synthetic")) }
-        val server = LensServer(tls, "/test/", "fixture", lens)
+        val language = MutableStateFlow(if (localeUpdates) "en" else "zh")
+        val server = LensServer(tls, "/test/", "<html lang=\"zh-CN\">fixture</html>", lens, language = language)
         fun open(path: String, headers: String = ""): SSLSocket {
             val client = clientTls.socketFactory.createSocket(
                 server.connect(), LensServer.HOST.substringBefore(':'), LensServer.PORT, true,
@@ -50,6 +59,7 @@ class LensServerTest {
                 val html = it.inputStream.bufferedReader().readText()
                 assertTrue(html.startsWith("HTTP/1.1 200"))
                 assertTrue(html.contains("fixture"))
+                assertTrue(html.contains(if (localeUpdates) "lang=\"en\"" else "lang=\"zh-CN\""))
                 assertFalse(html.contains("synthetic"))
             }
             open("", "Connection: close\r\nOrigin: https://unrelated.invalid\r\n").use {
@@ -57,7 +67,8 @@ class LensServerTest {
             }
             val audio = java.util.concurrent.CopyOnWriteArrayList<String>()
             lens.onWakeAudio = { audio.add(it) }
-            open("view?wakeAudio=web", "Upgrade: websocket\r\nConnection: Upgrade\r\nOrigin: ${LensServer.ORIGIN}\r\n" +
+            val path = "view?wakeAudio=web" + (if (localeUpdates) "&locale=1" else "") + (if (linkUpdates) "&link=1" else "")
+            open(path, "Upgrade: websocket\r\nConnection: Upgrade\r\nOrigin: ${LensServer.ORIGIN}\r\n" +
                 "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n").use {
                 val input = DataInputStream(it.inputStream.buffered())
                 fun header(): String = buildString {
@@ -86,7 +97,18 @@ class LensServerTest {
                     assertTrue(count in 1..200_000)
                     return ByteArray(count).also(input::readFully).decodeToString()
                 }
+                if (localeUpdates) assertEquals("""{"locale":"en"}""", nextFrame())
+                if (linkUpdates) assertEquals("""{"bridge":"clear"}""", nextFrame())
                 assertTrue(nextFrame().contains("synthetic"))
+                val initialRevision = lens.frames.value.revision
+                for (notice in listOf(LinkNotice.RETRYING, LinkNotice.STALLED, LinkNotice.CLEAR)) {
+                    lens.hostNotice.value = notice
+                    if (linkUpdates) assertEquals("""{"bridge":"${notice.wire}"}""", nextFrame())
+                    assertEquals(initialRevision, lens.frames.value.revision)
+                }
+                language.value = if (localeUpdates) "zh" else "en"
+                if (localeUpdates) assertEquals("""{"locale":"zh"}""", nextFrame())
+                assertEquals(initialRevision, lens.frames.value.revision)
                 send("ping:0:-1")
                 assertEquals("pong", nextFrame())
                 send("ping:0:-1")
@@ -151,6 +173,12 @@ class LensServerTest {
                 val placeholder = org.json.JSONObject(nextFrame())
                 assertTrue(placeholder.getJSONObject("visual").getBoolean("loading"))
                 assertFalse(placeholder.toString().contains("unshared"))
+                if (localeUpdates) {
+                    language.value = "en"
+                    assertEquals("""{"locale":"en"}""", nextFrame())
+                    assertEquals(placeholder.getLong("revision"), lens.frames.value.revision)
+                    assertFalse(pending.isCompleted)
+                }
                 lens.present(LensFrame("read", "另一页"))
                 assertTrue(nextFrame().contains("另一页"))
                 pending.complete("stale")

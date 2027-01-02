@@ -2,6 +2,7 @@
 
 package com.parallelarc.jarvis.dat
 
+import com.parallelarc.jarvis.appString
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -237,7 +238,7 @@ class Toolkit @Inject constructor(
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (running == null) return manager.cancel(NOTIFICATION_ID)
         if (manager.getNotificationChannel(CHANNEL) == null) {
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.toolkit_channel), NotificationManager.IMPORTANCE_LOW))
+            manager.createNotificationChannel(NotificationChannel(CHANNEL, appString(R.string.toolkit_channel), NotificationManager.IMPORTANCE_LOW))
         }
         val open = PendingIntent.getActivity(
             context, 0, Intent(context, ToolkitActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE,
@@ -247,8 +248,8 @@ class Toolkit @Inject constructor(
             NOTIFICATION_ID,
             Notification.Builder(context, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_jarvis)
-                .setContentTitle(context.getString(R.string.toolkit_notification))
-                .setContentText(context.getString(stepText(running.step)))
+                .setContentTitle(appString(R.string.toolkit_notification))
+                .setContentText(appString(stepText(running.step)))
                 .setProgress(100, percent ?: 0, percent == null)
                 .setOngoing(true)
                 .setContentIntent(open)

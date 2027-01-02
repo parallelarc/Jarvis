@@ -333,6 +333,175 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
   }
 });
 
+test('separate host and page outages escalate only while visible and never replay an answer', async () => {
+  const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core');
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+  try {
+    const page = await browser.newPage({viewport:{width:600,height:600},reducedMotion:'reduce'});
+    const errors = [];
+    page.on('pageerror',e=>errors.push(e.message));
+    await page.clock.install({time:new Date('2026-01-01T00:00:00Z')});
+    await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+    await page.route('**/*',route=>route.fulfill({contentType:'text/html',body:html}));
+    await page.addInitScript(()=>{
+      window.sent = [];
+      window.clients = [];
+      window.WebSocket = class {
+        static OPEN = 1;
+        readyState = 1;
+        constructor(url) {
+          this.handlesLink = new URL(url).searchParams.get('link') === '1';
+          clients.push(this);
+          queueMicrotask(()=>this.onopen());
+        }
+        close() { if (this.readyState !== 3) { this.readyState=3;this.onclose(); } }
+        send(s) { if (s !== 'ready' && s !== 'hide' && !s.startsWith('ping:')) sent.push(s); }
+        receive(m) { this.onmessage({data:JSON.stringify(m)}); }
+      };
+    });
+    await page.goto('https://lens.invalid/test/');
+    const send = data=>page.evaluate(msg=>clients.at(-1).receive(msg),data);
+    const drop = ()=>page.evaluate(()=>clients.at(-1).close());
+    const banner = page.locator('#signal');
+    const answer = {mode:'follow',text:'保留原话',index:1,count:4,revision:42};
+    assert.equal(await page.evaluate(()=>clients[0].handlesLink),true);
+    await send(answer);
+    await page.clock.runFor(64);
+    await send({bridge:'retry'});
+    assert.equal(await banner.innerText(),'正在重新连接');
+    await send({bridge:'stalled'});
+    assert.equal(await banner.innerText(),'仍未连接 · 查看手机');
+    await send({locale:'en'});
+    assert.equal(await banner.innerText(),'Still offline · Check phone');
+    assert.equal(await page.locator('#body').innerText(),'保留原话');
+    assert.equal(await page.locator('#detail').textContent(),'2 / 4');
+    await send({bridge:'clear'});
+    assert.equal(await banner.isVisible(),false);
+    assert.deepEqual(await page.evaluate(()=>sent),['draw:42']);
+    await drop();
+    await page.clock.fastForward(1799);
+    assert.equal(await banner.isVisible(),false);
+    await page.clock.fastForward(1);
+    assert.equal(await banner.innerText(),'Reconnecting');
+    await send({bridge:'clear'});
+    await send({locale:'zh'});
+    await page.clock.fastForward(10199);
+    assert.equal(await banner.innerText(),'正在重新连接');
+    await page.clock.fastForward(1);
+    assert.equal(await banner.innerText(),'仍未连接 · 查看手机');
+    await page.clock.fastForward(500);
+    await send({locale:'en'});
+    assert.equal(await banner.innerText(),'Still offline · Check phone');
+    // Updating a replacement socket with a fresh content snapshot clears only the local outage.
+    await send({bridge:'retry'});
+    await send(answer);
+    assert.equal(await banner.innerText(),'Reconnecting');
+    await send({bridge:'clear'});
+    assert.equal(await banner.isVisible(),false);
+    await page.clock.runFor(64);
+    assert.deepEqual(await page.evaluate(()=>sent),['draw:42','draw:42']);
+    await drop();
+    await page.clock.fastForward(1850);
+    await page.evaluate(()=>dispatchEvent(new Event('pagehide')));
+    await page.clock.fastForward(24000);
+    assert.equal(await banner.isVisible(),false);
+    await page.evaluate(()=>dispatchEvent(new Event('pageshow')));
+    await send({mode:'home',revision:43,index:0,count:1,text:''});
+    await page.clock.runFor(64);
+    assert.equal(await banner.isVisible(),false);
+    assert.equal(await page.locator('#phase').isVisible(),true);
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close(); }
+});
+
+test('switching languages in place preserves content, selection, timers, images and paint receipts', async () => {
+  const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core');
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH});
+  try {
+    const page = await browser.newPage({viewport:{width:600,height:600}, reducedMotion:'reduce'});
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.route('**/*', route => route.fulfill({contentType:'text/html',body:html.replace('lang="zh-CN"','lang="en"')}));
+    await page.addInitScript(() => {
+      window.connections = 0;
+      window.sent = [];
+      window.WebSocket = class {
+        static OPEN = 1;
+        readyState = 1;
+        constructor(url) {
+          window.connections++;
+          window.localeFlag = new URL(url).searchParams.get('locale');
+          window.receive = msg => this.onmessage({data:JSON.stringify(msg)});
+          queueMicrotask(() => this.onopen());
+        }
+        send(s) { if (!s.startsWith('ping:')) sent.push(s); }
+      };
+    });
+    await page.goto('https://lens.invalid/test/');
+    const text = sel => page.locator(sel).textContent();
+    const send = msg => page.evaluate(data => receive(data),msg);
+    const render = async data => {
+      await send({index:0,count:1,text:'',...data});
+      await page.waitForFunction(r => sent.includes('draw:'+r), data.revision,{timeout:2000});
+    };
+    assert.equal(await page.evaluate(() => localeFlag),'1');
+    assert.equal(await text('#phase'),'Connecting');
+    await send({locale:'zh'});
+    assert.equal(await text('#phase'),'正在连接');
+    await render({mode:'home',revision:1});
+    await send({locale:'en'});
+    assert.equal(await text('#phase'),'How can I help?');
+    assert.equal(await text('#signal'),'Reconnecting');
+    await render({mode:'think',revision:2,turn:'sample'});
+    await page.evaluate(() => { const now = Date.now; Date.now = () => now() + 6500; });
+    await send({locale:'zh',revision:2,text:'正在上传'});
+    assert.match(await text('#caption'),/^正在上传 · [6-9] 秒$/);
+    await send({locale:'en',revision:2,text:'Uploading'});
+    assert.match(await text('#caption'),/^Uploading · [6-9]s$/);
+    await render({mode:'speak',revision:3,text:'不要翻译用户的文字',index:4,count:11});
+    await send({locale:'zh'});
+    await send({locale:'en',revision:3,text:'This is not the transcript'});
+    assert.equal(await text('#body'),'不要翻译用户的文字');
+    assert.equal(await text('#detail'),'5 / 11');
+    assert.equal(await text('#action'),'Speaking');
+    assert.equal(await text('#pager'),'Swipe for more');
+    await render({mode:'choice',revision:4,text:'选哪天？',options:['今天','明天'],index:1,count:2});
+    await send({locale:'zh'});
+    await send({locale:'en',revision:4,text:'Ignore',options:['Ignore','Ignore']});
+    assert.equal(await text('#question'),'选哪天？');
+    assert.match(await text('#options .selected'),/明天/);
+    assert.equal(await text('#title'),'Jarvis asks');
+    assert.match(await text('#action'),/Tap to confirm/);
+    await render({mode:'choice',revision:5,gestureOnly:true,text:'确认发送？',options:['发送']});
+    await send({locale:'en',revision:5,text:'Send this?',options:['Send']});
+    assert.match(await text('#options .selected'),/Send/);
+    assert.equal(await text('#question'),'Send this?');
+    assert.equal(await text('#action'),'Tap to confirm');
+    await render({mode:'notice',revision:6,text:'请重试'});
+    await send({locale:'en',revision:5,text:'Stale'});
+    assert.equal(await text('#body'),'请重试');
+    await send({locale:'en',revision:6,text:'Please try again'});
+    assert.equal(await text('#body'),'Please try again');
+    const rows = [{label:'上海',value:'-2°C',fraction:0},{label:'杭州',value:'3°C',fraction:1}];
+    await render({mode:'read',revision:7,visual:{version:1,type:'line',kind:'趋势',title:'温度',rows}});
+    assert.equal(await text('#visual small'),'Trend');
+    await send({locale:'zh'});
+    assert.equal(await text('#visual small'),'趋势');
+    assert.equal(await text('#visual footer span:first-child'),'低 -2°C');
+    assert.equal(await text('#visual strong'),'温度');
+    const src = await page.evaluate(() => document.createElement('canvas').toDataURL('image/jpeg'));
+    await render({mode:'read',revision:8,visual:{version:1,type:'figure',src,caption:'相片'}});
+    await page.evaluate(() => { window.original = document.querySelector('#visual img'); });
+    await send({locale:'en'});
+    await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+    assert.ok(await page.evaluate(() => original === document.querySelector('#visual img') && !original.hidden));
+    assert.equal(await text('#visual p'),'相片');
+    assert.equal(await page.evaluate(() => connections),1);
+    assert.deepEqual(await page.evaluate(() => sent),['ready',...Array.from({length:8},(_,i) => 'draw:'+(i+1))]);
+    assert.deepEqual(errors,[]);
+  } finally { await browser.close(); }
+});
+
 test('wake sound is local, single-use and cannot start after the page hides', async () => {
   const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core');
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH, args:['--mute-audio']});

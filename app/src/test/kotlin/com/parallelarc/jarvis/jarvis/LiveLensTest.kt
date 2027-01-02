@@ -9,7 +9,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class LiveLensTest {
+class LiveLensTest : LocalizedTest() {
     private var time = 0L
     private val lens = LiveLens().apply { now = { time } }
     private val owner = Any()
