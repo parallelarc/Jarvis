@@ -7,6 +7,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GlassesInteractionTest {
+    @Test fun pairedWakeEventsDoNotRestartCaptureEvenWithDifferentIds() {
+        for (delta in listOf(160L, 235L, 374L, 386L, 667L, 799L)) {
+            val gate = HardwareWakeGate()
+            assertTrue(gate.detect("first", 0L))
+            assertFalse(gate.detect("second", delta))
+            assertFalse(gate.takeDismissal("second"))
+            assertTrue(gate.takeDismissal("first"))
+            assertFalse(gate.takeDismissal("first"))
+            assertTrue(gate.detect("next", 800L))
+            assertTrue(gate.takeDismissal("next"))
+        }
+    }
+
+    @Test fun lateDismissalCannotStartAnOlderWake() {
+        val gate = HardwareWakeGate()
+        assertTrue(gate.detect("a", 100L))
+        assertTrue(gate.detect("b", 900L))
+        assertFalse(gate.takeDismissal("a"))
+        assertTrue(gate.takeDismissal("b"))
+        assertFalse(gate.detect("c", 1200L))
+        assertFalse(gate.takeDismissal("c"))
+    }
+
     @Test fun numberedProseIsNotAQuestionAndOptionsNeverGetRenumbered() {
         val message = org.json.JSONObject().put("answer", "1. 甲\n2. 乙").put("listenAfter", true)
         assertEquals(null, lensQuestion(message))

@@ -40,6 +40,9 @@ class LiveLens @Inject constructor() {
     internal var now: () -> Long = { System.nanoTime() / 1_000_000L }
     internal var preview: suspend (String, JarvisChatImage) -> String? = { _, _ -> null }
     internal var onHidden: () -> Unit = {}
+    internal var onWakeAudio: (String) -> Unit = {}
+    private var wakeRevision: Long? = null
+    private var wakeDeadline = 0L
     internal var onPaint: (LensFrame) -> Unit = {}
     internal var onPage: (LensFrame, String) -> Boolean = { _, _ -> false }
     internal var onInterrupt: (LensFrame) -> Boolean = { false }
@@ -53,7 +56,8 @@ class LiveLens @Inject constructor() {
     private var hiddenPage: Pair<String, Long>? = null
     private var shutter: CameraCover? = null
     internal class CameraCover(val turn: String, val page: String, val deadline: Long)
-    private var leaseUntil = 0L
+    private val lease = MutableStateFlow(0L)
+    internal val leaseUntil = lease.asStateFlow()
     private var drawn: LensFrame? = null
     private var lastInput: Long? = null
     private var imageAck: CompletableDeferred<Boolean>? = null
@@ -67,25 +71,26 @@ class LiveLens @Inject constructor() {
         if (!value) {
             client = null
             paintedVersion.value = 0
-            leaseUntil = 0L
+            lease.value = 0L
             clear()
         }
     }
 
-    @Synchronized internal fun active() = enabled && client != null && now() < leaseUntil
+    @Synchronized internal fun active() = enabled && client != null && now() < lease.value
     @Synchronized internal fun isOwner(owner: Any) = enabled && client === owner
 
     // Ready is sent only by a visible page. Older sockets cannot renew, turn or dismiss its replacement.
     @Synchronized internal fun attach(owner: Any, page: String? = null) {
         if (!enabled) return
         cancelVoicePrompt()
+        wakeRevision = null
         client = owner
         pageId = page
         shutter = null
         hiddenPage = null
         paintedVersion.value = 0
         drawn = null
-        leaseUntil = now() + LEASE_MS
+        lease.value = now() + LEASE_MS
     }
 
     @Synchronized internal fun detach(owner: Any, hidden: Boolean = false) {
@@ -96,7 +101,7 @@ class LiveLens @Inject constructor() {
         client = null
         paintedVersion.value = 0
         drawn = null
-        leaseUntil = 0L
+        lease.value = 0L
         if (hidden) onHidden()
         shutter = null
     }
@@ -126,7 +131,7 @@ class LiveLens @Inject constructor() {
 
     @Synchronized internal fun heartbeat(owner: Any): Boolean {
         if (!enabled || client !== owner) return false
-        leaseUntil = now() + LEASE_MS
+        lease.value = now() + LEASE_MS
         return true
     }
 
@@ -206,6 +211,23 @@ class LiveLens @Inject constructor() {
     private fun cancelVoicePrompt() {
         val f = current.value
         if (f.localSelection != null && f.turn.isNotBlank()) clear()
+    }
+
+    // The chime belongs to a live wake, never to the snapshot used on reconnect or redraw.
+    @Synchronized internal fun presentWake(turn: String) {
+        if (!active()) return
+        val start = LensFrame("start", turn = turn)
+        present(start)
+        if (current.value.copy(revision = 0) == start) {
+            wakeRevision = current.value.revision
+            wakeDeadline = now() + 600L
+        }
+    }
+
+    @Synchronized internal fun takeWakeCue(owner: Any, revision: Long): Boolean {
+        if (client !== owner || wakeRevision != revision) return false
+        wakeRevision = null
+        return active() && current.value.revision == revision && now() < wakeDeadline
     }
 
     /** Keep one current frame for reconnect. Only a visible connected app can draw it. */

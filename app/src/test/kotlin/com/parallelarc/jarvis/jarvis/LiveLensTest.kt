@@ -57,6 +57,51 @@ class LiveLensTest {
         }
     }
 
+    @Test fun onlyTheOriginalVisiblePageCanConsumeAFreshWakeSoundOnce() {
+        lens.enable(true)
+        lens.attach(owner, "a")
+        lens.present(LensFrame("start", turn = "ordinary"))
+        assertFalse(lens.takeWakeCue(owner, current.revision))
+        lens.presentWake("first")
+        val revision = current.revision
+        assertFalse(lens.takeWakeCue(Any(), revision))
+        assertTrue(lens.takeWakeCue(owner, revision))
+        assertFalse(lens.takeWakeCue(owner, revision))
+        lens.presentWake("second")
+        time += 601
+        assertFalse(lens.takeWakeCue(owner, current.revision))
+        lens.presentWake("third")
+        lens.detach(owner, hidden = true)
+        lens.attach(owner, "a")
+        assertFalse(lens.takeWakeCue(owner, current.revision))
+        lens.presentWake("fourth")
+        val previous = current.revision
+        lens.present(LensFrame("listen", turn = "fourth"))
+        assertFalse(lens.takeWakeCue(owner, previous))
+    }
+
+    @Test
+    fun wakeChimeLeaseFollowsOnlyTheCurrentPageAndExpiresWithoutHeartbeat() {
+        val first = Any()
+        val next = Any()
+        lens.enable(true)
+        lens.attach(first, "a")
+        val expiry = lens.leaseUntil.value
+        assertTrue(expiry > time)
+        time += 500
+        lens.attach(next, "b")
+        lens.detach(first, hidden = true)
+        time = expiry
+        assertTrue(lens.active())
+        time = lens.leaseUntil.value
+        assertFalse(lens.active())
+        assertTrue(lens.heartbeat(next))
+        assertTrue(lens.active())
+        lens.detach(next, hidden = true)
+        assertEquals(0L, lens.leaseUntil.value)
+        assertFalse(lens.active())
+    }
+
     @Test fun cameraCoverRequiresTheSameTurnAndFreshPaintOnTheOriginalPage() {
         lens.enable(true)
         lens.attach(owner, "camera")

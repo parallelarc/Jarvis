@@ -107,3 +107,23 @@ internal fun followUpTimeout(extended: Boolean): Double =
 /** A reply is bound to one conversation key from the notification list. */
 internal fun <T> exactReplyTarget(target: String, candidates: List<T>, key: (T) -> String): T? =
     if (target.isBlank()) null else candidates.singleOrNull { key(it) == target }
+
+/** Display can report the same wake with two interaction IDs. Keep dismissing both native
+ * overlays, but let just the first one start a local turn. Called under the lens lock. */
+internal class HardwareWakeGate {
+    private var lastAt: Long? = null
+    private var pending: String? = null
+
+    fun detect(id: String, now: Long): Boolean {
+        if (lastAt?.let { now - it in 0L until 800L } == true) return false
+        lastAt = now
+        pending = id
+        return true
+    }
+
+    fun takeDismissal(id: String): Boolean {
+        if (pending != id) return false
+        pending = null
+        return true
+    }
+}

@@ -55,7 +55,9 @@ class LensServerTest {
             open("", "Connection: close\r\nOrigin: https://unrelated.invalid\r\n").use {
                 assertTrue(it.inputStream.bufferedReader().readLine().contains("403"))
             }
-            open("view", "Upgrade: websocket\r\nConnection: Upgrade\r\nOrigin: ${LensServer.ORIGIN}\r\n" +
+            val audio = java.util.concurrent.CopyOnWriteArrayList<String>()
+            lens.onWakeAudio = { audio.add(it) }
+            open("view?wakeAudio=web", "Upgrade: websocket\r\nConnection: Upgrade\r\nOrigin: ${LensServer.ORIGIN}\r\n" +
                 "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n").use {
                 val input = DataInputStream(it.inputStream.buffered())
                 fun header(): String = buildString {
@@ -103,6 +105,14 @@ class LensServerTest {
                     send("ping:0:$revision")
                     assertEquals("pong", nextFrame())
                 }
+                lens.presentWake("local")
+                assertTrue(org.json.JSONObject(nextFrame()).getBoolean("wake"))
+                send("wakeAudio:running")
+                send("wakeAudio:ignored")
+                send("wakeAudio:ended")
+                send("ping")
+                assertEquals("pong", nextFrame())
+                assertEquals(listOf("web", "running", "ended"), audio.toList())
                 val interrupts = java.util.concurrent.atomic.AtomicInteger()
                 lens.onInterrupt = { interrupts.incrementAndGet(); true }
                 lens.present(LensFrame("listen", turn = "active"))

@@ -17,7 +17,7 @@
 | `wakeword_enabled` | 保持 `true`。基线固件的原生与自定义唤醒共用此开关。禁止为屏蔽原生助手而关闭它。 |
 | `custom_wake_word_enabled` | 保留已录入的自定义短语，有短语时确保启用。 |
 | `hatch_enabled`（Muse） | [设备设置策略](06-settings-and-mobileconfig.md#13-受保护的设置)保持关闭。自定义短语录入、接管和重连均不再要求开启 Muse。 |
-| `wakeword_sound_enabled` | 屏蔽原生提示音时设为 `false`，保留唤醒能力。 |
+| `wakeword_sound_enabled` | 由 `watchWakeChime` 同步。佩戴且允许唤醒时设为 `true`，退出、心跳过期或摘下后请求关闭。录入页面不修改此项。 |
 
 [WakeWordModel](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/WakeWord.kt) 负责录入界面。检查 `validPhrase` 对去除首尾空白后长度的要求。当前需录入 3 份样本，单份不足 `MIN_BYTES` 时重录。这些限制来自手机实现。
 
@@ -55,14 +55,20 @@
 
 ## 2. 从触发到可以说话
 
-1. [Assistant.kt](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 在 `svc15` 处理 `MT_START_INTERACTION (1023)` 等触发。按交互标识去重，接管时停用旧版内置回复路径，避免两个回复器争用同一轮。
+1. [Assistant.kt](../../core/assistant/src/main/kotlin/com/parallelarc/jarvis/core/assistant/Assistant.kt) 在 `svc15` 处理 `MT_START_INTERACTION (1023)` 等触发。按交互标识去重。基线眼镜上一次唤醒还可能在 160 至 667 毫秒内触发两次回调。手机继续关闭每个原生浮层，只允许 800 毫秒窗口内第一次回调启动收音和唤醒提示。接管时停用旧版内置回复路径，避免两个回复器争用同一轮。
 2. 前台检测唤醒后进入准备状态。休眠时先等待屏幕和原页恢复，再进入准备状态。两种路径均在检测时立即请求 `dismissNativeWakeOverlayNow` 收起原生浮层，关闭事件之间不要人为插入延时。发送关闭请求与浮层实际消失是两个观察点。
 3. `interceptWakeOnce` 记录已接管的交互。`Assistant.kt` 对相应的 `MT_STREAM_AUDIO` 有忽略分支。`JarvisBridge.handleHardwareWakeDismissedReady` 启动 `streamContinuous`，仅从眼镜收音。
 4. **收到当前轮次的首帧真实非零 PCM 后**，`notifyMicLive` 才能通知 `mic.started`、播放就绪提示并按设置显示「正在听」。手机在本地更新计时，Mac 不代推收音提示。`wake.detected`、开麦请求或上一轮的迟到回执均不算就绪。
 
-**两种提示音。** [VoiceEarcon](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceEarcon.kt) 在手机生成双音。唤醒后收音就绪为 160 毫秒上扬音，进入思考为 300 毫秒下行音，表示本地收音结束，送达情况另看 Mac 回执。两者独立于镜片提示和 Meta 原生唤醒音设置。播放前留 60 毫秒静音，使用眼镜媒体通道，按播放头进度收尾。思考音最多等待 300 毫秒让麦克风关闭，编码和上传不等待提示音。新轮次、停止呈现或摘下眼镜会中止过期提示。
+**原生唤醒音。** 眼镜检测到唤醒词时可直接发声，早于手机开麦、声纹验证和页面恢复。原生提示不代表已经收音。手机等待页面隐藏与熄屏状态对齐后再关闭提示，重连时重新核对。该开关属于眼镜，断联或进程异常可能使上次的设置保留至重连。设置回读、固件实际发声和手机收到语音是三个独立的验证点。退出后手机仍拒绝启动语音交互。
 
-**连说与听感仍待实测。** 手机锁屏放入口袋，分别验证连说、停顿后提问和只唤醒不说话。核对实际输入来源、首字和整句，确认提示音不会触发空提交。关闭镜片提示后再试。对照 `JarvisEarcon` 的播放帧数与耳边实际声音，特别留意[收音期间媒体音被压低的可能](08-pitfalls-and-troubleshooting.md#语音)。
+**镜片页面短音。** 手机对真实唤醒的首个 `start` 画面附加一次性标记，只发给声明支持 Web Audio 的当前页面。过期、重连和重绘不补发。页面独立尝试合成 360 毫秒上滑音，保留前段响度并渐弱收尾，播放无需网络，不延迟开麦。浏览器无法启动、页面隐藏或离线时放弃。参见[页面验收](../../app/src/webProbe/README.md#本机验证)。
+
+**收音与思考提示。** [VoiceEarcon](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceEarcon.kt) 在手机生成提示音。唤醒后收音就绪为 160 毫秒上扬双音，自动追问为 90 毫秒上扬双音。首问与追问检测到人声时轻响一次，单音长 72 毫秒。进入思考为 300 毫秒下行双音，送达情况另看主机回执。开口提示只表示检测到人声，旁人的声音也可能触发。提交前仍需检测到人声，启用声纹时还要通过整段声纹验证。
+
+[开口检测](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/VoiceOnset.kt) 在独立协程按 512 个采样点运行 Silero，最短语音设为 64 毫秒，过滤静音和高过零率噪声。首次触发后释放检测器。队列积压时只丢弃提示用的旧帧，原始收音、断句和声纹验证保持独立。开麦时并行启动与回答同规格的 24 kHz 流式播放器，先送 320 毫秒静音。确认实际路由为目标眼镜且本轮已收到真实收音帧后才送出就绪音。等待开口期间保持同一条流，开口单音排在就绪音之后，不额外添加前导静音。其他提示保留 60 毫秒前导静音。最后一个提示后补 250 毫秒静音，避免过早关闭。提示独立于镜片提示和 Meta 原生唤醒音设置。思考音最多等待 300 毫秒让麦克风关闭，编码和上传不等待提示音。新轮次、停止呈现或摘下眼镜会中止过期提示。
+
+**连说与听感仍待实测。** 手机锁屏放入口袋，分别验证连说、停顿后提问和只唤醒不说话。核对实际输入来源、首字和整句，确认提示音不会触发空提交。关闭镜片提示后再试。对照 `JarvisEarcon` 的路由、启动耗时、缓冲欠载次数、播放帧数与耳边实际声音，特别留意[收音期间媒体音被压低的可能](08-pitfalls-and-troubleshooting.md#语音)。
 
 眼镜单次采集存在约一分钟的设备边界。忽略 `6106` 头部后尚未收到音频时的空 `6101`。已有音频后再接到结束标记才结束本次采集。`streamContinuous` 在需要时重新发起采集，`mic.rollover` 只记录续流。验证时检查边界两侧的词是否齐全，还要单独验证应用的整轮时长上限。主动停录时，先发停止采集请求，等待结束标记或有界的静默期，再关闭会话。两条关闭命令紧跟着发可能使下次唤醒失效。
 

@@ -166,11 +166,10 @@ class WakeWordModel @Inject constructor(
         settings.write(CWW_KEY, "false")
     }
 
-    /** Ensure the glasses' low-power wake-word DSP HAL (`wakeword_enabled`) is powered on while muting native Meta wake chime. */
+    /** Ensure the glasses' low-power wake-word DSP HAL (`wakeword_enabled`) is powered on without changing the app-scoped wake chime. */
     fun enableHardwareWakeEngine() {
         settings.write("assistant_enabled", "true")
         settings.write("wakeword_enabled", "true")
-        settings.write("wakeword_sound_enabled", "false")
         if (settings.value(VOICE_KEY)?.startsWith("en_US") != true) {
             settings.write(VOICE_KEY, "en_US.mai_03")
         }
@@ -323,7 +322,6 @@ class WakeWordModel @Inject constructor(
             settings.writeQuietly(CWW_KEY, "true")
             settings.writeQuietly("assistant_enabled", "true")
             settings.writeQuietly("wakeword_enabled", "true")
-            settings.writeQuietly("wakeword_sound_enabled", "false")
             _step.value = WakeStep.Enrolled(name)
         } else if (_step.value is WakeStep.Enrolling) {
             _step.value = WakeStep.Failed(result?.error?.ifEmpty { null }, R.string.ww_failed_body)

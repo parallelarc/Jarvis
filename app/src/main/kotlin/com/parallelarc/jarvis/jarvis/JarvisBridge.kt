@@ -75,12 +75,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -468,6 +471,7 @@ class JarvisBridge @Inject constructor(
     }
     private val programmaticCapturesInFlight = AtomicInteger(0)
     @Volatile private var bgSyncJob: Job? = null
+    private val hardwareWake = HardwareWakeGate()
     @Volatile private var activeWakeInteractionId: String = ""
     @Volatile private var resumeWake: Job? = null
     @Volatile private var cameraPause: LiveLens.CameraCover? = null
@@ -482,6 +486,7 @@ class JarvisBridge @Inject constructor(
             fun belongs() = _history.value.any { it.turnId == turn && photo in it.images }
             if (!belongs()) null else loadChatPhoto(photo.filename)?.takeIf { belongs() }?.let { lensPreview(it) }
         }
+        liveLens.onWakeAudio = { Log.d("JarvisEarcon", "lens audio=$it") }
         liveLens.onPaint = { frame ->
             voiceTiming?.painted(frame, SystemClock.elapsedRealtime())
             cameraPause?.let { finishCameraPause(it, painted = true) }
@@ -1066,11 +1071,45 @@ class JarvisBridge @Inject constructor(
         if (hasEnrolledPhrase && glassesSettings.value("custom_wake_word_enabled") == "false") {
             glassesSettings.writeQuietly("custom_wake_word_enabled", "true")
         }
-        val wantSound = if (_config.value.disableNativeHeyMeta) "false" else "true"
-        if (glassesSettings.value("wakeword_sound_enabled") != null &&
-            glassesSettings.value("wakeword_sound_enabled") != wantSound
-        ) {
-            glassesSettings.writeQuietly("wakeword_sound_enabled", wantSound)
+    }
+
+    private fun acceptsHardwareWake() = _config.value.enabled && _config.value.handsFreeWake &&
+        hasDestination() && (liveLens.active() || sleepingPage() != null)
+
+    // The firmware chime precedes microphone capture. It is a device setting, so explicitly
+    // disarm it on exit, lease loss, removal and reconnect, without enabling the native assistant.
+    private suspend fun watchWakeChime() {
+        val key = "wakeword_sound_enabled"
+        val visible = MutableStateFlow(liveLens.active())
+        scope.launch {
+            liveLens.leaseUntil.collectLatest { deadline ->
+                visible.value = liveLens.active()
+                if (visible.value) {
+                    delay(deadline - liveLens.now())
+                    visible.value = liveLens.active()
+                }
+            }
+        }
+        combine(
+            visible, virtualBand.state, connection.state, glassesSettings.state, _config,
+        ) { _, _, connectionState, settings, _ ->
+            if (connectionState.link != LinkState.READY || settings.readAt == null ||
+                settings.pair == null || settings.pair != connection.pair.value) return@combine null
+            WakeChime(
+                enabled = hasGlasses() && acceptsHardwareWake(),
+                current = glassesSettings.value(key),
+                pending = settings.pending[key],
+                refused = key in settings.kept,
+            )
+        }.distinctUntilChanged().collectLatest { chime ->
+            if (chime == null) return@collectLatest
+            Log.d("JarvisEarcon", "native wanted=${chime.enabled} read=${chime.current} pending=${chime.pending} refused=${chime.refused}")
+            val want = chime.writeValue() ?: return@collectLatest
+            // Hide and band sleep travel on separate links. Avoid toggling twice on natural sleep.
+            if (!chime.enabled && hasGlasses() && !liveLens.active()) delay(520L)
+            if (chime.enabled != (hasGlasses() && acceptsHardwareWake())) return@collectLatest
+            // Display acknowledged svc31 but kept the previous value until the delayed RLDrive retry.
+            if (!glassesSettings.writeDrive(key, want)) Log.w("JarvisEarcon", "native chime write unavailable")
         }
     }
 
@@ -1109,8 +1148,7 @@ class JarvisBridge @Inject constructor(
             }
             assistant.jarvisWakeInterceptor = object : JarvisWakeInterceptor {
                 override val active: Boolean
-                    get() = _config.value.enabled && _config.value.handsFreeWake && hasDestination() &&
-                        (liveLens.active() || sleepingPage() != null)
+                    get() = acceptsHardwareWake()
 
                 override fun onWakeDetected(interactionId: String, customWakePhrase: String?) {
                     handleHardwareWakeDetected(interactionId, customWakePhrase)
@@ -1120,6 +1158,7 @@ class JarvisBridge @Inject constructor(
                     handleHardwareWakeDismissedReady(interactionId, customWakePhrase)
                 }
             }
+            scope.launch { watchWakeChime() }
             scope.launch {
                 glassesSettings.state
                     .map { (it.readAt != null) to (it.stored["custom_wake_word_enabled"] ?: "") }
@@ -2374,6 +2413,7 @@ class JarvisBridge @Inject constructor(
             }
         } else null
 
+        val cues = Channel<VoiceEarcon>(2)
         fun notifyMicLive(actualSource: String): Unit = synchronized(liveLens) {
             preparingHudJob?.cancel()
             if (!_config.value.enabled || !presentation.allows(turnId) ||
@@ -2395,15 +2435,19 @@ class JarvisBridge @Inject constructor(
                 )
             }
             if (activeVoiceCapture !== capture) return
-            if (startEarcon != null) playEarcon(startEarcon, turnId)
+            if (startEarcon != null) cues.trySend(startEarcon)
             showListeningHud()
             socket?.send(JSONObject().put("type", "mic.started").put("turnId", turnId).put("source", actualSource).toString())
             startListeningHudTicker(turnId, endpointer)
         }
 
+        // Frames from streamContinuous are immutable copies. Only the cue may drop stale packets.
+        val onsetFrames = Channel<ByteArray>(8, BufferOverflow.DROP_OLDEST)
         fun onPcm16k(bytes: ByteArray) {
             val capture = activeVoiceCapture ?: return
             val endpointer = activeTurnEndpointer ?: return
+            if (_state.value.turnId != turnId) return
+            onsetFrames.trySend(bytes)
             feedVoiceFrame(capture, endpointer, bytes, SystemClock.elapsedRealtime())
         }
 
@@ -2412,6 +2456,33 @@ class JarvisBridge @Inject constructor(
                 closingMicJob?.let { prev ->
                     withTimeoutOrNull(1_500L) { prev.join() }
                     if (closingMicJob === prev) closingMicJob = null
+                }
+                launch {
+                    playCueStream(turnId, next = { cues.tryReceive().getOrNull() }, listening = true) {
+                        val phase = _state.value.phase
+                        liveLens.active() && (phase == JarvisPhase.STARTING ||
+                            (phase == JarvisPhase.RECORDING && activeVoiceCapture != null))
+                    }
+                }
+                launch(Dispatchers.Default) {
+                    try {
+                        val vad = newVoiceDetector(context, minSpeechSeconds = 0.064f)
+                        val heard = try {
+                            awaitSpeechOnset(onsetFrames) { window ->
+                                vad.acceptWaveform(window)
+                                vad.isSpeechDetected()
+                            }
+                        } finally {
+                            vad.release()
+                        }
+                        if (heard && isActive) cues.trySend(VoiceEarcon.SPEECH)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("JarvisEarcon", "speech detection failed: ${e.javaClass.simpleName}")
+                    } finally {
+                        onsetFrames.cancel()
+                    }
                 }
                 assistant.wakeWord.streamContinuous(
                     onStarted = { notifyMicLive("glasses") },
@@ -2434,6 +2505,9 @@ class JarvisBridge @Inject constructor(
                     stopLocalMic()
                     if (!isFollowUp) showTransientHud("! 眼镜收音失败，请重新唤醒")
                 }
+            } finally {
+                onsetFrames.cancel()
+                cues.cancel()
             }
         }
     }
@@ -2873,6 +2947,11 @@ class JarvisBridge @Inject constructor(
     }
 
     private fun handleHardwareWakeDetected(interactionId: String, customWakePhrase: String?): Unit = synchronized(liveLens) {
+        if (!hardwareWake.detect(interactionId, SystemClock.elapsedRealtime())) {
+            Log.d("JarvisEarcon", "coalesced hardware wake")
+            return
+        }
+        Log.d("JarvisEarcon", "hardware wake, asleep=${virtualBand.displayAsleep}")
         if (resumeWake?.isActive == true || virtualBand.displayAsleep) return
         beginForegroundWake(interactionId, customWakePhrase)
     }
@@ -2911,10 +2990,11 @@ class JarvisBridge @Inject constructor(
                 .toString(),
         )
         // Give the foreground page a Back target even before mic startup completes.
-        if (_config.value.hudEnabled && liveLens.active()) liveLens.present(LensFrame("start", turn = tid))
+        if (_config.value.hudEnabled && liveLens.active()) liveLens.presentWake(tid)
     }
 
     private fun handleHardwareWakeDismissedReady(interactionId: String, customWakePhrase: String?): Unit = synchronized(liveLens) {
+        if (!hardwareWake.takeDismissal(interactionId)) return
         if (interactionId == activeWakeInteractionId) return startDetectedWake(interactionId)
         val page = sleepingPage() ?: return
         if (resumeWake?.isActive == true || !hasGlasses()) return
@@ -3000,60 +3080,87 @@ class JarvisBridge @Inject constructor(
     private fun playEarcon(cue: VoiceEarcon, turnId: String) {
         val capture = activeVoiceCapture
         val closing = if (cue == VoiceEarcon.SUBMIT) closingMicJob else null
-        fun current(): Boolean {
-            val state = _state.value
-            return _config.value.enabled && hasGlasses() && state.turnId == turnId &&
-                presentation.allows(turnId) && activeVoiceCapture === capture &&
-                cue.canPlay(state.phase, capture != null)
-        }
-        if (!current()) return
         scope.launch {
-            // The glasses may attenuate media until capture closes. Never hold up encoding or upload.
             if (closing != null) withTimeoutOrNull(300L) { closing.join() }
-            if (!current()) return@launch
-            val pcm = cue.pcm
+            playCueStream(turnId, next = { cue }, listening = false) {
+                activeVoiceCapture === capture && cue.canPlay(_state.value.phase, capture != null)
+            }
+        }
+    }
+
+    /** Prime the actual A2DP route with silence, then keep the same stream through the first word. */
+    private suspend fun playCueStream(
+        turnId: String,
+        next: () -> VoiceEarcon?,
+        listening: Boolean,
+        valid: () -> Boolean,
+    ) {
+        fun current() = _config.value.enabled && hasGlasses() && _state.value.turnId == turnId &&
+            presentation.allows(turnId) && valid()
+        if (!current()) return
+        var track: AudioTrack? = null
+        try {
             val output = glassesOutput(context.getSystemService(AudioManager::class.java))
             if (output == null) {
-                Log.d("JarvisEarcon", "$cue skipped: no glasses media route")
-                return@launch
+                Log.d("JarvisEarcon", "skipped: no glasses media route")
+                return
             }
-            val track = runCatching {
-                AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build(),
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(VoiceEarcon.SAMPLE_RATE)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build(),
-                    )
-                    .setTransferMode(AudioTrack.MODE_STATIC)
-                    .setBufferSizeInBytes(pcm.size * Short.SIZE_BYTES)
-                    .build()
-            }.getOrNull() ?: return@launch
-            try {
-                if (!bindGlasses(track, output) || track.write(pcm, 0, pcm.size) != pcm.size || !current()) return@launch
-                track.play()
-                val played = awaitStreamingTrackDrain(
-                    expectedFrames = pcm.size.toLong(),
-                    sampleRate = VoiceEarcon.SAMPLE_RATE,
-                    stopTrack = { track.stop() },
-                    playedFrames = { track.playbackHeadPosition.toLong() },
-                    isCancelled = { !current() || track.playState == AudioTrack.PLAYSTATE_PAUSED },
-                )
-                Log.d("JarvisEarcon", "$cue playedFrames=$played expectedFrames=${pcm.size}")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("JarvisEarcon", "$cue failed: ${e.javaClass.simpleName}")
-            } finally {
-                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) runCatching { track.pause() }
-                track.release()
+            val minBuffer = AudioTrack.getMinBufferSize(
+                VoiceEarcon.SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
+            )
+            val player = openSpeechTrack(maxOf(minBuffer, VoiceEarcon.SAMPLE_RATE))
+            track = player
+            if (!bindGlasses(player, output) || !current()) return
+            configureSpeechStart(player)
+            val stream = EarconStream()
+            val prime = stream.next(0L, routed = false) { null } ?: return
+            if (player.write(prime, 0, prime.size) != prime.size || !current()) return
+            player.play()
+            val started = SystemClock.elapsedRealtime()
+            while (current() && player.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                val routed = player.routedDevice?.id == output.id
+                val elapsed = SystemClock.elapsedRealtime() - started
+                if (elapsed > 1_500L && (!routed || player.playbackHeadPosition == 0)) {
+                    Log.w("JarvisEarcon", "glasses route unavailable")
+                    return
+                }
+                val played = player.playbackHeadPosition.toLong()
+                val samples = stream.next(played, routed, next)
+                if (samples == null) {
+                    delay(10L)
+                    continue
+                }
+                val cue = stream.cue
+                if (cue != null) {
+                    val state = _state.value
+                    if (!cue.canPlay(state.phase, activeVoiceCapture != null) || !current() ||
+                        player.routedDevice?.id != output.id) return
+                    Log.d("JarvisEarcon", "$cue routed=A2DP elapsedMs=$elapsed underruns=${player.underrunCount}")
+                }
+                if (player.write(samples, 0, samples.size) != samples.size) return
+                if (cue != null && (!listening || cue == VoiceEarcon.SPEECH)) break
+            }
+            if (!current() || player.playState != AudioTrack.PLAYSTATE_PLAYING) return
+            // Keep the sink fed after the last nonzero sample, including very short signals.
+            val tail = ShortArray(VoiceEarcon.SAMPLE_RATE / 4)
+            if (player.write(tail, 0, tail.size) != tail.size) return
+            val expected = stream.written + tail.size
+            val played = awaitStreamingTrackDrain(
+                expectedFrames = expected,
+                sampleRate = VoiceEarcon.SAMPLE_RATE,
+                stopTrack = { player.stop() },
+                playedFrames = { player.playbackHeadPosition.toLong() },
+                isCancelled = { !current() || player.playState != AudioTrack.PLAYSTATE_PLAYING },
+            )
+            Log.d("JarvisEarcon", "stream playedFrames=$played expectedFrames=$expected")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("JarvisEarcon", "stream failed: ${e.javaClass.simpleName}")
+        } finally {
+            track?.let { player ->
+                if (player.playState == AudioTrack.PLAYSTATE_PLAYING) runCatching { player.pause() }
+                player.release()
             }
         }
     }
@@ -5069,7 +5176,7 @@ private val MD_HEADING_PREFIX_RE = Regex("""(?m)^\s{0,3}#{1,6}\s+""")
 private val MD_QUOTE_PREFIX_RE = Regex("""(?m)^\s*>\s?""")
 private val MD_LINK_RE = Regex("""\[([^\]]+)]\([^)]+\)""")
 private val MD_BOLD_RE = Regex("""\*\*([^*]+)\*\*""")
-private const val SPEECH_SAMPLE_RATE = 24_000
+private const val SPEECH_SAMPLE_RATE = VoiceEarcon.SAMPLE_RATE
 
 // Phone-rendered speech: 2 s of AudioTrack buffer absorbs synthesizer jitter; the first 120 ms (5,760 B) gates playback
 // for a crisp onset, and an underrun re-cushions 360 ms before resuming.

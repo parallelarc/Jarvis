@@ -67,6 +67,8 @@ python3 -B -m unittest discover -s app/src/webProbe
   :app:testDebugUnitTest --tests '*.LabCardsTest' --tests '*.LocalCardsTest' --tests '*.LabPageTest' :app:assembleRelease
 ```
 
+唤醒音验证时先重新打开眼镜应用。手机日志 `JarvisEarcon` 中 `lens audio=web` 表示新页面提供 Web Audio 接口，`missing` 表示缺少接口。只说一次唤醒词。对照 `hardware wake` 与 `coalesced hardware wake`，确认没有重新开麦。核对 `running` 与 `ended`，或 `blocked`、`failed`、`stalled`，另记实际听感。刷新、断线重开、退出时均不应重播。
+
 浏览器用模拟回答检查富文本、图文、字段、折线、正负值柱形和旧版回退。真机升级后重新打开眼镜中的「Jarvis」。当前连接的心跳带上已绘制编号和页面支持的内容版本，手机匹配绘制回执后才报告 `device.lensContentVersion=1`，页面离开后清零。只收到手机的 `device.contentVersion=1` 不能证明眼镜页面已加载。按[内容协议](../../../docs/sdk/07-jarvisd-bridge-and-mcp-api.md#agent-内容展示协议-v1)对照同轮历史与佩戴时的实际画面，分别验证翻页、断线重开、图片迟到及恢复文字。
 
 只在本机预览时，先执行 `work=$(mktemp -d)` 在仓库外创建临时目录，再运行 `python3 -B app/src/webProbe/serve.py --endpoint "$work/endpoint"`。在本机浏览器打开文件中的地址，可查看四角、视窗尺寸和等待连接状态。这个地址仅供本机，不能注册到眼镜。完整图文测试需要同时接入手机端逻辑。

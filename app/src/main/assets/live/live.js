@@ -222,6 +222,58 @@
   function send(data) {
     if (!suspended && !document.hidden && socket && socket.readyState === WebSocket.OPEN) socket.send(data);
   }
+  // A live hardware wake only. A restored page, an ordinary draw or a late resume must stay quiet.
+  const AudioEngine = window.AudioContext || window.webkitAudioContext;
+  let lastWake = null, stopWake = null;
+  function wakeSound(f) {
+    if (!AudioEngine || f.mode !== 'start' || !f.wake || f.revision === lastWake) return;
+    lastWake = f.revision;
+    if (stopWake) stopWake();
+    const owner = socket;
+    let ctx, timer, closed = false;
+    function finish(status) {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      stopWake = null;
+      if (status && owner === socket) send('wakeAudio:' + status);
+      if (ctx) ctx.close().catch(() => {});
+    }
+    stopWake = () => finish();
+    try {
+      ctx = new AudioEngine();
+      timer = setTimeout(() => finish('blocked'), 300);
+      const start = () => {
+        if (closed) return;
+        if (owner !== socket || suspended || document.hidden) return finish();
+        if (ctx.state !== 'running') return finish('blocked');
+        clearTimeout(timer);
+        timer = setTimeout(() => finish('stalled'), 1200);
+        const tone = ctx.createOscillator(), gain = ctx.createGain(), t = ctx.currentTime;
+        // Give the rise a sustained body and a soft release at the same peak level.
+        const end = t + 0.36;
+        tone.frequency.setValueAtTime(660, t);
+        tone.frequency.exponentialRampToValueAtTime(940, t + 0.22);
+        gain.gain.setValueAtTime(0, t);
+        gain.gain.linearRampToValueAtTime(0.18, t + 0.028);
+        gain.gain.linearRampToValueAtTime(0.14, t + 0.16);
+        gain.gain.linearRampToValueAtTime(0.045, t + 0.28);
+        gain.gain.linearRampToValueAtTime(0, end);
+        tone.connect(gain);
+        gain.connect(ctx.destination);
+        tone.onended = () => {
+          if (closed) return;
+          clearTimeout(timer);
+          timer = setTimeout(() => finish('ended'), 180);
+        };
+        tone.start(t);
+        tone.stop(end);
+        send('wakeAudio:running');
+      };
+      if (ctx.state === 'running') start();
+      else ctx.resume().then(start).catch(() => finish('failed'));
+    } catch { finish('failed'); }
+  }
   function draw(f) {
     const prev = frame;
     frame = f;
@@ -309,6 +361,7 @@
   }
   // Never replay commands or queued frames. A new socket always gets the phone's current snapshot.
   function disconnect() {
+    if (stopWake) stopWake();
     clearInterval(heartbeat);
     clearTimeout(deadline);
     clearTimeout(retry);
@@ -327,6 +380,7 @@
     const url = new URL('view',location.href);
     url.protocol = 'wss:';
     url.searchParams.set('page',pageId);
+    url.searchParams.set('wakeAudio',AudioEngine ? 'web' : 'missing');
     const ws = socket = new WebSocket(url.href);
     lastContact = Date.now();
     let received = 0;
@@ -363,6 +417,8 @@
       clearTimeout(hint);
       hint = null;
       show('signal',false);
+      if (stopWake && state.mode !== 'start' && state.mode !== 'listen') stopWake();
+      wakeSound(state);
       draw(state);
     };
     ws.onclose = lost;
