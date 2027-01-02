@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The lens header's 24-unit waveform. Preserve its asymmetric outer bars. -->
+    <string name="jarvis_wave_path" translatable="false">M3 10v4m4-8v12m5-15v18m5-14v10m4-8v6</string>
+    <color name="jarvis_wave">#43E3FB</color>
+</resources>

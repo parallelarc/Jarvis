@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="160" height="160">
+  <defs>
+    <radialGradient id="jarvis-bg" cx="50%" cy="42%" r="65%">
+      <stop offset="0%" stop-color="#0E1E30" />
+      <stop offset="55%" stop-color="#070D16" />
+      <stop offset="100%" stop-color="#030508" />
+    </radialGradient>
+  </defs>
+  <rect width="108" height="108" rx="24" fill="url(#jarvis-bg)" />
+  <path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-8v6" transform="translate(18 18) scale(3)"
+        fill="none" stroke="#43E3FB" stroke-width="1.8" stroke-linecap="round" />
+</svg>
