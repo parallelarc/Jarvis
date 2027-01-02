@@ -32,7 +32,15 @@ signer() {
 before="$(base_apk)"
 [[ -n "$before" && "$before" != *$'\n'* ]] || fail "找不到唯一的 Jarvis 安装包"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+session=""
+cleanup() {
+    if [[ -n "$session" ]]; then
+        phone shell cmd package install-abandon "$session" >/dev/null 2>&1 ||
+            echo "无法清理本次暂存的安装会话 $session" >&2
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
 phone pull "$before" "$work/installed.apk" >/dev/null 2>&1 || fail "读取已安装包失败"
 original="$(signer "$work/installed.apk")"
 [[ "$original" =~ ^[[:xdigit:]]{64}$ ]] || fail "无法确认原签名"
@@ -49,13 +57,75 @@ original="$(signer "$work/installed.apk")"
     export JARVIS_KEY_ALIAS
     ./gradlew --no-configuration-cache "$@" :app:assembleRelease
 )
+# Pin the artifact while another build may replace the Gradle output.
+cp "$apk" "$work/candidate.apk"
+apk="$work/candidate.apk"
 identity="$("$tools/aapt" dump badging "$apk" | sed -n '1p')"
 [[ "$identity" == "package: name='$package' "* ]] || fail "应用包名不一致"
 candidate="$(signer "$apk")"
 [[ "$candidate" == "$original" ]] || fail "签名不一致，已保留原安装"
 [[ "$(base_apk)" == "$before" ]] || fail "构建期间手机安装发生变化"
 expected="$(shasum -a 256 "$apk" | awk '{print $1}')"
-phone install -r "$apk"
+if cmp -s "$work/installed.apk" "$apk"; then
+    echo "已安装相同 APK，跳过覆盖。"
+    exit 0
+fi
+
+# GlassesService posts notification 1 on the live channel throughout a turn.
+# InteractionPower also covers a worn, idle lens page. Ignore wake lock history.
+jarvis_install_state() {
+    local channel
+    channel="$(phone shell dumpsys notification --package "$package" | awk -v pkg="$package" '
+        /^  Notification List:/ { seen=1; list=1; next }
+        /^  [[:alpha:]]/ { list=0 }
+        list && /NotificationRecord\(/ && index($0, "pkg=" pkg " ") && / id=1 / {
+            if (/Notification\(channel=live[ )]/) busy=1
+            if (/Notification\(channel=connection[ )]/) idle=1
+        }
+        END { if (!seen) exit 1; print busy ? "busy" : (idle ? "idle" : "unknown") }
+    ')" || return 1
+    if [[ "$channel" == busy ]]; then echo busy; return; fi
+    if [[ "$channel" == unknown ]]; then
+        # A stopped service has no notification. A running service with an
+        # unrecognized notification is not sufficient evidence of idleness.
+        phone shell dumpsys activity services "$package" | awk '
+            /ACTIVITY MANAGER SERVICES/ { ok=1 }
+            /ServiceRecord.*\.connection\.GlassesService[ }]/ { running=1 }
+            END { exit !(ok && !running) }
+        ' || return 1
+    fi
+    phone shell dumpsys power | awk '
+        /^[[:space:]]*Wake Locks: size=[0-9]+/ { seen=1; active=1; next }
+        /^[[:space:]]*$/ { active=0 }
+        active && /PARTIAL_WAKE_LOCK.*Jarvis:GlassesInteraction/ { busy=1 }
+        END { if (!seen) exit 1; print busy ? "busy" : "idle" }
+    '
+}
+
+# The APK can take seconds to stream. Do that before checking, then commit
+# only after consecutive idle samples, with no build or transfer in between.
+size="$(wc -c < "$apk" | tr -d '[:space:]')"
+created="$(phone shell -T cmd package install-create -r -S "$size" --pkg "$package")"
+[[ "$created" =~ \[([0-9]+)\]$ ]] || fail "未能创建安装会话"
+session="${BASH_REMATCH[1]}"
+phone shell -T cmd package install-write -S "$size" "$session" base.apk - < "$apk"
+idle=0
+waiting=false
+while :; do
+    state="$(jarvis_install_state)" || fail "无法核实 Jarvis 是否正在使用，保留当前版本"
+    if [[ "$state" == idle ]]; then
+        idle=$((idle + 1))
+        if (( idle >= 3 )); then break; fi
+    else
+        if [[ "$waiting" == false ]]; then echo "眼镜页面或对话正在使用，等待空闲后再安装。"; fi
+        waiting=true
+        idle=0
+    fi
+    sleep 1
+done
+[[ "$(base_apk)" == "$before" ]] || fail "等待期间手机安装发生变化"
+phone shell -T cmd package install-commit "$session"
+session=""
 after="$(base_apk)"
 [[ -n "$after" ]] || fail "安装后找不到 Jarvis"
 actual="$(phone shell sha256sum "$after" | awk '{print $1}')"

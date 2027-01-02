@@ -26,6 +26,7 @@ jobs:
           test "$(readlink CLAUDE.md)" = "AGENTS.md"
           test -x app/deploy.sh
           bash -n app/deploy.sh
+          bash app/test-deploy.sh
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
