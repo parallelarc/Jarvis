@@ -44,3 +44,22 @@ jobs:
 
       - name: Run unit tests and compile Debug & Release variants
         run: ./gradlew testDebugUnitTest :app:assembleDebug :app:assembleRelease
+
+  iphone:
+    name: iPhone tests and simulator build
+    runs-on: macos-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: ios
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: ios
+      - name: Run the Swift package tests
+        run: ./test.sh
+      - name: Build the iPhone app without signing
+        run: |
+          xcodebuild -project Jarvis.xcodeproj -scheme Jarvis -configuration Release \
+            -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build

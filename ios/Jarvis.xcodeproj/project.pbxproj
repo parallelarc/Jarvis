@@ -1,0 +1,180 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		3B2ACFE028C5000000000200 /* Attachment.swift */ = {isa = PBXBuildFile; fileRef = 3B2ACFE028C5000000000100 /* Attachment.swift */; };
+		3B2ACFE028C5000000000201 /* Companion.swift */ = {isa = PBXBuildFile; fileRef = 3B2ACFE028C5000000000101 /* Companion.swift */; };
+		3B2ACFE028C5000000000202 /* Connector.swift */ = {isa = PBXBuildFile; fileRef = 3B2ACFE028C5000000000102 /* Connector.swift */; };
+		3B2ACFE028C5000000000203 /* Conversations.swift */ = {isa = PBXBuildFile; fileRef = 3B2ACFE028C5000000000103 /* Conversations.swift */; };
+		3B2ACFE028C5000000000204 /* CredentialStore.swift */ = {isa = PBXBuildFile; fileRef = 3B2ACFE028C5000000000104 /* CredentialStore.swift */; };
+		3B2ACFE028C5000000000205 /* Design.swift */ = {isa = PBXBuildFile; fileRef = 3B2ACFE028C5000000000105 /* Design.swift */; };
+		3B2ACFE028C5000000000206 /* History.swift */ = {isa = PBXBuildFile; fileRef = 3B2ACFE028C5000000000106 /* History.swift */; };
+		3B2ACFE028C5000000000207 /* Home.swift */ = {isa = PBXBuildFile; fileRef = 3B2ACFE028C5000000000107 /* Home.swift */; };
+		3B2ACFE028C5000000000208 /* JarvisApp.swift */ = {isa = PBXBuildFile; fileRef = 3B2ACFE028C5000000000108 /* JarvisApp.swift */; };
+		3B2ACFE028C5000000000209 /* Language.swift */ = {isa = PBXBuildFile; fileRef = 3B2ACFE028C5000000000109 /* Language.swift */; };
+		3B2ACFE028C5000000000210 /* Profile.swift */ = {isa = PBXBuildFile; fileRef = 3B2ACFE028C5000000000110 /* Profile.swift */; };
+		3B2ACFE028C5000000000211 /* Assets.xcassets */ = {isa = PBXBuildFile; fileRef = 3B2ACFE028C5000000000111 /* Assets.xcassets */; };
+		3B2ACFE028C5000000000212 /* Localizable.strings */ = {isa = PBXBuildFile; fileRef = 3B2ACFE028C5000000000112 /* Localizable.strings */; };
+		3B2ACFE028C5000000000213 /* InfoPlist.strings */ = {isa = PBXBuildFile; fileRef = 3B2ACFE028C5000000000113 /* InfoPlist.strings */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		3B2ACFE028C5000000000100 /* Attachment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Attachment.swift; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000101 /* Companion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Companion.swift; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000102 /* Connector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Connector.swift; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000103 /* Conversations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Conversations.swift; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000104 /* CredentialStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CredentialStore.swift; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000105 /* Design.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Design.swift; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000106 /* History.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = History.swift; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000107 /* Home.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Home.swift; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000108 /* JarvisApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JarvisApp.swift; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000109 /* Language.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Language.swift; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000110 /* Profile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Profile.swift; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000111 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000114 /* Jarvis.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Jarvis.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		3B2ACFE028C5000000000115 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "en"; path = "en.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000116 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Localizable.strings"; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000117 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "en"; path = "en.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000118 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXGroup section */
+		3B2ACFE028C5000000000002 = {isa = PBXGroup; children = (3B2ACFE028C5000000000003, 3B2ACFE028C5000000000004, 3B2ACFE028C5000000000005, ); sourceTree = "<group>"; };
+		3B2ACFE028C5000000000003 /* Jarvis */ = {isa = PBXGroup; children = (3B2ACFE028C5000000000100, 3B2ACFE028C5000000000101, 3B2ACFE028C5000000000102, 3B2ACFE028C5000000000103, 3B2ACFE028C5000000000104, 3B2ACFE028C5000000000105, 3B2ACFE028C5000000000106, 3B2ACFE028C5000000000107, 3B2ACFE028C5000000000108, 3B2ACFE028C5000000000109, 3B2ACFE028C5000000000110, 3B2ACFE028C5000000000006, ); path = Sources/Jarvis; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000004 /* App */ = {isa = PBXGroup; children = (3B2ACFE028C5000000000111, 3B2ACFE028C5000000000113, ); path = App; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000005 /* Products */ = {isa = PBXGroup; children = (3B2ACFE028C5000000000114, ); name = Products; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000006 /* Resources */ = {isa = PBXGroup; children = (3B2ACFE028C5000000000112, ); path = Resources; sourceTree = "<group>"; };
+/* End PBXGroup section */
+
+/* Begin PBXVariantGroup section */
+		3B2ACFE028C5000000000112 /* Localizable.strings */ = {isa = PBXVariantGroup; children = (3B2ACFE028C5000000000115, 3B2ACFE028C5000000000116, ); name = Localizable.strings; sourceTree = "<group>"; };
+		3B2ACFE028C5000000000113 /* InfoPlist.strings */ = {isa = PBXVariantGroup; children = (3B2ACFE028C5000000000117, 3B2ACFE028C5000000000118, ); name = InfoPlist.strings; sourceTree = "<group>"; };
+/* End PBXVariantGroup section */
+
+		3B2ACFE028C5000000000010 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (3B2ACFE028C5000000000200, 3B2ACFE028C5000000000201, 3B2ACFE028C5000000000202, 3B2ACFE028C5000000000203, 3B2ACFE028C5000000000204, 3B2ACFE028C5000000000205, 3B2ACFE028C5000000000206, 3B2ACFE028C5000000000207, 3B2ACFE028C5000000000208, 3B2ACFE028C5000000000209, 3B2ACFE028C5000000000210, ); runOnlyForDeploymentPostprocessing = 0; };
+		3B2ACFE028C5000000000011 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		3B2ACFE028C5000000000012 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (3B2ACFE028C5000000000211, 3B2ACFE028C5000000000212, 3B2ACFE028C5000000000213, ); runOnlyForDeploymentPostprocessing = 0; };
+
+		3B2ACFE028C5000000000007 /* Jarvis */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 3B2ACFE028C5000000000008;
+			buildPhases = (3B2ACFE028C5000000000010, 3B2ACFE028C5000000000011, 3B2ACFE028C5000000000012, );
+			buildRules = ();
+			dependencies = ();
+			name = Jarvis;
+			productName = Jarvis;
+			productReference = 3B2ACFE028C5000000000114;
+			productType = "com.apple.product-type.application";
+		};
+		3B2ACFE028C5000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {3B2ACFE028C5000000000007 = {CreatedOnToolsVersion = 16.0; }; };
+			};
+			buildConfigurationList = 3B2ACFE028C5000000000009;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (en, "zh-Hans", Base, );
+			mainGroup = 3B2ACFE028C5000000000002;
+			productRefGroup = 3B2ACFE028C5000000000005;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (3B2ACFE028C5000000000007, );
+		};
+
+/* Begin XCBuildConfiguration section */
+		3B2ACFE028C5000000000021 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Jarvis;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Jarvis connects to the HTTPS host you choose to show device status and conversation history.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", );
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.parallelarc.jarvis.iphone;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		3B2ACFE028C5000000000022 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = Jarvis;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Jarvis connects to the HTTPS host you choose to show device status and conversation history.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks", );
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.parallelarc.jarvis.iphone;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		3B2ACFE028C5000000000023 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		3B2ACFE028C5000000000024 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 6.0;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+		3B2ACFE028C5000000000008 = {isa = XCConfigurationList; buildConfigurations = (3B2ACFE028C5000000000021, 3B2ACFE028C5000000000022, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		3B2ACFE028C5000000000009 = {isa = XCConfigurationList; buildConfigurations = (3B2ACFE028C5000000000023, 3B2ACFE028C5000000000024, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+	};
+	rootObject = 3B2ACFE028C5000000000001 /* Project object */;
+}
