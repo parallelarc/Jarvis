@@ -17,9 +17,4 @@
                 android:endColor="#030508" />
         </aapt:attr>
     </path>
-    <!-- Subtle concentric HUD telemetry ring -->
-    <path
-        android:pathData="M54,20 A34,34 0 1,1 53.99,20 Z"
-        android:strokeColor="#1F29D8FF"
-        android:strokeWidth="0.9" />
 </vector>

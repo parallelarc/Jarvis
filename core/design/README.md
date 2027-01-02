@@ -2,6 +2,10 @@
 
 > **本文维护规则（Agent）**　手机界面职责或共享样式变化时，对照产品规格、模块导出项、随包资源和许可文件更新用法与分发要求。单个页面的视觉调整留在对应模块。（[项目总纲](../../AGENTS.md)）
 
+## 应用标志
+
+沿用镜片标题左侧的[五条青色声波线](../../docs/logo/jarvis-wave.svg)，保留原有的高低、间距、圆头和颜色 `#43E3FB`。系统单色图标保留轮廓，由系统着色。
+
 ## 主题与颜色
 
 手机界面使用极夜黑背景和电光青强调色。通过 [JarvisTheme](src/main/kotlin/com/parallelarc/jarvis/core/design/Theme.kt) 访问 `Jarvis.colors` 和 `Jarvis.type`。具体色值在 [Color.kt](src/main/kotlin/com/parallelarc/jarvis/core/design/Color.kt) 维护，业务页面不要另写一套固定色值。
