@@ -217,6 +217,7 @@ data class JarvisState(
     val lastAnswerSummary: String = "",
     val lastError: String = "",
     val masterThreadName: String = "Jarvis · 眼镜主控",
+    val masterThreadId: String = "",
     val reasoningEffort: String = CodexReasoningEffort.DEFAULT.wire,
     val macLanUrl: String = "",
     val macIpv6Url: String = "",
@@ -597,6 +598,19 @@ class JarvisBridge @Inject constructor(
         if (cfg.autoDiscover && live == null) return emptyList()
         val known = manualRoutes(cfg)
         return if (live == null) known else listOf(live) + known.filterNot { it.base == live.base }
+    }
+
+    internal suspend fun resetContext(expected: String): ContextReset = withContext(Dispatchers.IO) {
+        val route = connectedRoute ?: return@withContext ContextReset.OFFLINE
+        val current = _state.value
+        if (!current.connected || current.connectedUrl != route.base) return@withContext ContextReset.OFFLINE
+        if (current.masterThreadId != expected) return@withContext ContextReset.CHANGED
+        if (current.active || activeQuestion != null || pendingVoiceUpload != null || micJob?.isActive == true ||
+            closingMicJob?.isActive == true || phoneSpeech != null ||
+            voiceOutbox.pending().any { voiceOutbox.readForHost(it, voiceDestination, legacyVoiceHost) != null }
+        ) return@withContext ContextReset.BUSY
+        if (connectedRoute !== route) return@withContext ContextReset.CHANGED
+        route.resetContext(expected)
     }
 
     /** Keep the last successful conversation view readable when the Mac or Codex is unavailable. */
@@ -2189,6 +2203,28 @@ class JarvisBridge @Inject constructor(
         }
     }
 
+    // openingContext() includes the current page and previous turn. Neither crosses a reset.
+    private fun forgetPreviousTurn() = synchronized(liveLens) {
+        cancelScheduledFollowUp()
+        requestedFollowUp = null
+        wakeContext = null
+        lastPlayback = null
+        lastManualStop = null
+        lastSpeechEnd = null
+        remotePage = null
+        streamedAnswerTurnId = ""
+        streamedAnswerText = ""
+        localDeck = LocalHudDeck()
+        localHudTurnId = ""
+        localHudManualOverride = false
+        lensImage.dismiss()
+        if (!_state.value.active) closeHud()
+        _state.update { it.copy(
+            turnId = if (it.active) it.turnId else "", transcript = "", lastAnswerSummary = "",
+            hudActive = false, hudShowingDeck = false, hudPageIndex = 0, hudPageCount = 0,
+        ) }
+    }
+
     private fun applyRemoteState(remote: JSONObject) {
         val remotePhase = when (remote.optString("phase")) {
             "starting" -> JarvisPhase.STARTING
@@ -2200,6 +2236,9 @@ class JarvisBridge @Inject constructor(
         val remoteTurnId = remote.optString("turnId")
         if (remoteTurnId.isNotBlank() && !presentation.allows(remoteTurnId)) return
         val masterName = remote.optJSONObject("masterThread")?.optString("name").orEmpty()
+        val masterId = (remote.optJSONObject("masterThread")?.opt("threadId") as? String).orEmpty()
+        val previous = _state.value.masterThreadId
+        if (masterId.isNotBlank() && previous.isNotBlank() && previous != masterId) forgetPreviousTurn()
         val remoteEffort = remote.optString("reasoningEffort").takeIf { it.isNotBlank() }
             ?: remote.optJSONObject("masterThread")?.optString("reasoningEffort")?.takeIf { it.isNotBlank() }
         val endpoints = remote.optJSONObject("endpoints")
@@ -2249,6 +2288,7 @@ class JarvisBridge @Inject constructor(
                 // A successful Mac turn does not clear a local synthesis or playback error.
                 lastError = err.ifBlank { cur.playbackError.orEmpty() },
                 masterThreadName = masterName.ifBlank { cur.masterThreadName },
+                masterThreadId = masterId.ifBlank { cur.masterThreadId },
                 reasoningEffort = remoteEffort?.let(::normalizeReasoningEffort) ?: cur.reasoningEffort,
                 macLanUrl = lanUrl.ifBlank { cur.macLanUrl },
                 macIpv6Url = ipv6Url.ifBlank { cur.macIpv6Url },

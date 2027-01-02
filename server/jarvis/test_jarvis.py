@@ -938,6 +938,140 @@ class VoiceQuestionTests(unittest.TestCase):
             self.assertEqual(question_text(params), "")
 
 
+class ContextResetTests(unittest.TestCase):
+    path = "/api/v1/master-thread/reset"
+
+    def setUp(self):
+        import tempfile
+        from unittest.mock import AsyncMock, Mock
+        from codex_hub import CodexHub
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.hub = CodexHub(state_file=root / "master.json")
+        self.hub.master_thread_id = "old"
+        self.hub.set_reasoning_effort("high")
+        self.hub.conn = Mock()
+        self.hub.conn.ensure_connected = AsyncMock()
+        self.hub.conn.call = AsyncMock(side_effect=self.rpc)
+        self.threads = {"old": [{"id": "before", "items": [{"type": "agentMessage", "text": "old answer"}]}]}
+        self.status = "idle"
+        self.state = JarvisHubState(token=TEST_TOKEN, speech=FakeSpeechEngine(), codex=self.hub,
+                                    trusted_tailnet_ips=set(), audio_cache_dir=root / "audio")
+        self.state.turn_id = "before"
+        self.state.last_answer = "old answer"
+        self.state.hud_pages = ["old answer"]
+        self.state.hud_active = True
+        self.state.send_json = AsyncMock()
+        self.client = TestClient(create_app(self.state))
+        self.addCleanup(self.client.close)
+
+    def rpc(self, method, params, **kwargs):
+        if method == "thread/read":
+            tid = params["threadId"]
+            return {"thread": {"id": tid, "status": {"type": self.status},
+                               "turns": self.threads[tid] if params["includeTurns"] else []}}
+        if method == "thread/start":
+            self.assertFalse(params["ephemeral"])
+            self.assertEqual(params["config"]["model_reasoning_effort"], "high")
+            self.assertNotIn("old answer", str(params))
+            self.threads["new"] = []
+            return {"thread": {"id": "new"}}
+        if method == "thread/name/set":
+            return {}
+        raise AssertionError(method)
+
+    def reset(self, expected="old"):
+        return self.client.post(self.path, headers=AUTH, json={"expectedThreadId": expected})
+
+    def test_only_explicit_authenticated_post_on_confirmed_thread(self):
+        import ipv6_listener
+        body = {"expectedThreadId": "old"}
+        self.assertEqual(self.client.get(self.path, headers=AUTH).status_code, 405)
+        self.assertEqual(self.client.post(self.path, json=body).status_code, 401)
+        self.assertEqual(self.client.post(self.path, json={}, headers=AUTH).status_code, 400)
+        self.assertEqual(self.client.post(self.path, json=body, headers=dict(AUTH, Origin="https://example.org")).status_code, 403)
+        self.assertEqual(self.reset("different").json()["error"], "CONTEXT_CHANGED")
+        self.hub.conn.call.assert_not_called()
+        client = TestClient(ipv6_listener.phone_only(create_app(self.state), self.state, phone_token="paired"))
+        self.addCleanup(client.close)
+        self.assertEqual(client.post(self.path, json=body, headers=AUTH).status_code, 401)
+        success = client.post(self.path, json=body, headers={"Authorization": "Bearer paired"})
+        self.assertEqual(success.json(), {"ok": True, "threadId": "new"})
+        self.assertEqual(self.reset().status_code, 409)
+        self.assertEqual([c.args[0] for c in self.hub.conn.call.await_args_list].count("thread/start"), 1)
+
+    def test_history_stays_readable_but_the_next_turn_only_resumes_new_thread(self):
+        import asyncio
+        from codex_hub import CodexHub
+        self.assertEqual(self.reset().status_code, 200)
+        self.assertEqual(self.state.turn_id, "")
+        self.assertFalse(self.state.hud_active)
+        self.assertEqual(self.state.last_answer, "")
+        self.assertEqual([c.args[0] for c in self.state.send_json.await_args_list], ["state.sync", "history.updated"])
+        self.threads["old"].append({"id": "later", "items": [{"type": "agentMessage", "text": "private"}]})
+        restarted = CodexHub(state_file=self.hub.state_file)
+        restarted.conn = self.hub.conn
+        self.assertEqual(restarted.master_thread_id, "new")
+        self.assertEqual(restarted.reasoning_effort, "high")
+        self.state.codex = restarted
+        history = self.client.get("/api/v1/history", headers=AUTH).json()
+        self.assertEqual(history["totalTurns"], 1)
+        self.assertEqual([item["answer"] for item in history["turns"]], ["old answer"])
+        def next_turn(method, params, **kwargs):
+            self.assertEqual(params["threadId"], "new")
+            if method == "thread/resume":
+                return {}
+            if method == "turn/start":
+                self.assertEqual(params["input"], [{"type": "text", "text": "fresh"}])
+                restarted.conn.subscribe.call_args.args[0]({"method": "turn/completed",
+                    "params": {"threadId": "new", "turn": {"id": "after"}}})
+                return {"turn": {"id": "after"}}
+            return self.rpc(method, params)
+        restarted.conn.call.side_effect = next_turn
+        asyncio.run(restarted.ask_master("fresh"))
+        self.threads["new"].append({"id": "after", "items": [{"type": "agentMessage", "text": "new answer"}]})
+        history = asyncio.run(restarted.read_master_history(1))
+        self.assertEqual(history["totalTurns"], 2)
+        self.assertEqual([item["answer"] for item in history["turns"]], ["new answer"])
+
+    def test_in_flight_activity_and_unknown_state_never_switch(self):
+        for phase in ("thinking", "recording", "speaking"):
+            self.state.phase = phase
+            self.assertEqual(self.reset().json()["error"], "BUSY")
+        self.state.phase = "idle"
+        self.state.pending_rpc["test"] = object()
+        self.assertEqual(self.reset().status_code, 409)
+        self.state.pending_rpc.clear()
+        self.hub.conn.call.assert_not_called()
+        for self.status in ("active", "unknown"):
+            self.assertEqual(self.reset().status_code, 409)
+        self.status = "idle"
+        def race(method, params, **kwargs):
+            if method == "thread/start":
+                self.state.phase = "recording"
+            return self.rpc(method, params)
+        self.hub.conn.call.side_effect = race
+        self.assertEqual(self.reset().status_code, 409)
+        self.assertEqual(self.hub.master_thread_id, "old")
+        self.assertTrue(self.state.hud_active)
+        self.state.send_json.assert_not_called()
+
+    def test_failed_save_and_new_thread_verification_leave_binding_intact(self):
+        from unittest.mock import patch
+        original = self.hub.state_file.read_bytes()
+        with patch.object(Path, "replace", side_effect=OSError("disk full")):
+            self.assertEqual(self.reset().status_code, 502)
+        def bad_thread(method, params, **kwargs):
+            if method == "thread/start":
+                return {"thread": {"id": "old"}}
+            return self.rpc(method, params)
+        self.hub.conn.call.side_effect = bad_thread
+        self.assertEqual(self.reset().status_code, 502)
+        self.assertEqual(self.hub.state_file.read_bytes(), original)
+        self.assertEqual(self.hub.master_thread_id, "old")
+        self.state.send_json.assert_not_called()
+
+
 class JarvisHubTests(unittest.TestCase):
     def test_versioned_hud_documents_keep_plain_fallback_and_negotiate_cursor(self):
         import asyncio

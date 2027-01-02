@@ -4,7 +4,7 @@
 
 [Jarvis App 桥接模块](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 与 [Jarvis Connector](../../server/jarvis/jarvisd.py) 通过 WebSocket 交换状态和事件，另有 HTTP 请求接口。配置和启动见[服务手册](../../server/jarvis/README.md)。
 
-眼镜的日常语音经手机传入，手机对话页负责查阅历史。小爱音箱单独接入下文的 JavaScript 网关。旧客户端的文字、附图、气泡重播、投屏和主对话重绑接口已移除。旧设备控制调用的存在不代表开放独立的手机对话入口。分工见[系统架构](../ARCHITECTURE.md)。
+眼镜的日常语音经手机传入，手机对话页可查阅历史、确认清空上下文。小爱音箱单独接入下文的 JavaScript 网关。旧客户端的文字、附图、气泡重播、投屏和主对话重绑接口已移除。旧设备控制调用的存在不代表开放独立的手机对话入口。分工见[系统架构](../ARCHITECTURE.md)。
 
 ---
 
@@ -69,12 +69,13 @@
 | `POST /api/v1/chat/audio` | 补交一段眼镜语音，字段与 `mic.audio` 相同（不含 `type`）。重复文件返回 `duplicate: true`。无效标识、不支持的音频、超限或同标识内容冲突时返回错误。 |
 | `GET /api/v1/recordings/{name}` | 按历史记录中的 `audioName` 回听原始录音。不可用时返回 404。 |
 | `POST /api/v1/hud/page` | 镜片多页 HUD 翻页控制（`{"action": "next"\|"prev"\|"first"\|"last"\|"goto"\|"close", "page": 0}`）。手机负责分页时，Mac 发送游标，由手机显示本地页。见[手动阅读](05-display-hud-and-virtual-band.md#手动阅读) |
-| `GET /api/v1/history` | 默认读取最近 80 个主对话轮次，手机按需扩大到 200 个。同轮多次发言可拆成多条记录。可选 `startedAtMs` 为 Unix 毫秒时间，按分段读取，只有第一段可回退到主轮次开始时间。没有可靠时间时省略。保留关联图片和已交付的视频元数据。可回听的轮次带 `audioName`，能还原原标识时带 `bridgeTurnId`。成功转写后更新问题文字。 |
+| `GET /api/v1/history` | 默认读取最近 80 个主对话轮次，手机按需扩大到 200 个。当前对话不足时从清空上下文前的历史补齐，旧记录不加入新对话。同轮多次发言可拆成多条记录。可选 `startedAtMs` 为 Unix 毫秒时间，按分段读取，只有第一段可回退到主轮次开始时间。没有可靠时间时省略。保留关联图片和已交付的视频元数据。可回听的轮次带 `audioName`，能还原原标识时带 `bridgeTurnId`。成功转写后更新问题文字。 |
 | `GET \| POST /api/v1/media` | 仅供进行中的[媒体请求](#34-重传与留存)传送文件和提交校验信息。 |
 | `GET /api/v1/photos/{name}` | 读取按需传回的历史图片或已有的兼容缓存。 |
 | `GET \| POST /api/v1/reasoning` | 查询或设置主对话的 Codex 思考强度（`low\|medium\|high\|xhigh`，默认 `medium`），修改后立即生效并同步 `state.sync`。无效值返回 400。 |
 | `GET \| POST /api/v1/voice` | 查询或设置 Mac 兼容路径的音色与合成模式。手机端固定本地离线音色，忽略这些设置。支持 `preview: true` 试听 |
-| `GET /api/v1/master-thread` | 查询主对话，不支持在手机端重新绑定。 |
+| `GET /api/v1/master-thread` | 查询主对话。手机不能指定其他已有对话作为主对话。 |
+| `POST /api/v1/master-thread/reset` | 手机确认后通过当前连接线路发送 `expectedThreadId`，值取自 `state.masterThread.threadId`。只允许切换到新建的空白对话。成功返回 `ok` 和新 `threadId`，同时推送 `state.sync` 和 `history.updated`。忙碌、绑定变化或重复提交返回 409，无法验证新对话或写盘失败返回 502，保留原绑定。手机不自动重试。支持配对 IPv6 直连，不接受浏览器来源或查询参数令牌。 |
 
 ---
 
