@@ -68,7 +68,12 @@ The installer sets up uv, an isolated Python 3.12 environment, Codex CLI and the
 
 ### 2. Build & Install the Android App
 
-Follow [Android Build and Deployment](#android-build-and-deployment) to install a signed build. First-time pairing requires Meta owner authorization. You can also [restore a pairing backup](docs/sdk/06-settings-and-mobileconfig.md#眼镜配对与恢复).
+Follow [Android Build and Deployment](#android-build-and-deployment) to install a signed build. **The Jarvis pairing wizard works without the official Meta AI app.** Android Bluetooth pairing alone is insufficient. Jarvis also needs a pairing key the glasses accept.
+
+- **Moving to a new phone?** While the old phone is connected, go to **Profile → Pairing backup → Back up glasses pairing only**. Set a password and save the encrypted file. On the new phone, choose **Restore from a backup → Restore glasses pairing only**. Select the file, enter the password and follow any Android Bluetooth prompts. A valid backup lets you reconnect without signing in to Meta again. Keep the original pairing until the new phone connects.
+- **No valid backup?** Meta must issue a pairing credential. The repository does not include a Meta app configuration. If your build has none, select **Import pairing config**, open an authorized `.properties` file and sign in with the owner’s Meta account. Without a valid configuration, installing the APK alone cannot complete first-time pairing. See [pairing requirements and recovery](docs/sdk/06-settings-and-mobileconfig.md#眼镜配对与恢复).
+
+A pairing-only backup contains the glasses identity. Accounts, voiceprints and host settings stay on the old phone. A reset or a change of owner may invalidate a backup.
 
 - **Jarvis missing from the glasses’ app list?** Follow the [one-time registration steps](app/src/webProbe/README.md#真实对话试用). You need a release build with `-PwebProbe=true`, the same signing key and a separately imported HTTPS development certificate. You can switch back to a regular build afterward.
 - **Change the display language** under **Profile → Language**. Choose **Follow system**, **简体中文** or **English**. Jarvis on the glasses follows the phone without changing your page, selection or conversation text. After an upgrade, reopen Jarvis from the glasses’ app list once to load the new page.
