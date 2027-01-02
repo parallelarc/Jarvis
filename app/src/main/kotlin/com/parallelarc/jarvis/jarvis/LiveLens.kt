@@ -5,6 +5,7 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal data class LensQuestion(val title: String, val options: List<String>) {
     fun frame(turn: String) = LensFrame("choice", title, count = options.size, turn = turn, options = options)
@@ -23,7 +24,7 @@ internal data class LensFrame(
     // A follow-up can show the previous answer while a different turn owns the microphone.
     val followUpTurn: String = "",
     val options: List<String> = emptyList(),
-    // A local gesture exercise has no microphone or conversation turn. Never forward its input.
+    // A local choice never sends a question.select event to the host.
     val localSelection: CompletableDeferred<Int?>? = null,
 ) {
     val pageable get() = count > 1 && mode in setOf("read", "speak", "follow", "stream")
@@ -77,6 +78,7 @@ class LiveLens @Inject constructor() {
     // Ready is sent only by a visible page. Older sockets cannot renew, turn or dismiss its replacement.
     @Synchronized internal fun attach(owner: Any, page: String? = null) {
         if (!enabled) return
+        cancelVoicePrompt()
         client = owner
         pageId = page
         shutter = null
@@ -89,6 +91,7 @@ class LiveLens @Inject constructor() {
     @Synchronized internal fun detach(owner: Any, hidden: Boolean = false) {
         if (client !== owner) return
         hiddenPage = if (hidden && active() && drawn != null) pageId?.let { it to now() } else null
+        cancelVoicePrompt()
         pageId = null
         client = null
         paintedVersion.value = 0
@@ -178,9 +181,37 @@ class LiveLens @Inject constructor() {
         return true
     }
 
+    // Only a tap on this exact, painted page can confirm a borderline turn. No host RPC.
+    internal suspend fun confirmVoice(turn: String, timeoutMs: Long = 8_000, eligible: () -> Boolean): Boolean {
+        val choice = CompletableDeferred<Int?>()
+        val page = synchronized(this) {
+            if (turn.isBlank() || !active() || imageAck != null || !eligible()) return false
+            val prompt = LensQuestion("声纹不确定，是你刚才说的吗？", listOf("发送这句话（返回取消）"))
+            present(prompt.frame(turn).copy(localSelection = choice))
+            client
+        }
+        return try {
+            val selected = withTimeoutOrNull(timeoutMs) { choice.await() }
+            synchronized(this) {
+                selected == 0 && active() && client === page && current.value.localSelection === choice && eligible()
+            }
+        } finally {
+            synchronized(this) {
+                choice.complete(null)
+                if (current.value.localSelection === choice) clear()
+            }
+        }
+    }
+
+    private fun cancelVoicePrompt() {
+        val f = current.value
+        if (f.localSelection != null && f.turn.isNotBlank()) clear()
+    }
+
     /** Keep one current frame for reconnect. Only a visible connected app can draw it. */
     @Synchronized internal fun present(frame: LensFrame): Boolean {
         if (!enabled) return false
+        if (frame.localSelection !== current.value.localSelection) cancelVoicePrompt()
         base = frame
         if (imageAck == null && current.value.copy(revision = 0) != frame) {
             current.value = frame.copy(revision = ++sequence)
@@ -195,6 +226,7 @@ class LiveLens @Inject constructor() {
 
     @Synchronized internal fun picture(data: String): CompletableDeferred<Boolean>? {
         if (!active()) return null
+        cancelVoicePrompt()
         imageAck?.complete(false)
         val ack = CompletableDeferred<Boolean>()
         imageAck = ack
@@ -210,6 +242,7 @@ class LiveLens @Inject constructor() {
     }
 
     @Synchronized internal fun clear() {
+        current.value.localSelection?.complete(null)
         shutter = null
         hiddenPage = null
         drawn = null

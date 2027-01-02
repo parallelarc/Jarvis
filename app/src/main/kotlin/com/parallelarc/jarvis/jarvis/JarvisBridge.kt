@@ -1287,7 +1287,7 @@ class JarvisBridge @Inject constructor(
     private fun canOpenScheduledFollowUp(): Boolean =
         hasGlasses() && liveLens.active() && _config.value.enabled &&
             _config.value.continuousFollowUp &&
-            OwnerProfile.exists(context, connection.pair.value) &&
+            OwnerProfile.configured(context, connection.pair.value) &&
             hasDestination() &&
             _state.value.phase == JarvisPhase.IDLE &&
             phoneSpeech == null &&
@@ -2333,11 +2333,11 @@ class JarvisBridge @Inject constructor(
             socket?.send(JSONObject().put("type", "mic.error").put("turnId", turnId).put("error", "GLASSES_OFFLINE").toString())
             return
         }
-        if (!OwnerProfile.exists(context, connection.pair.value)) {
+        if (!OwnerProfile.configured(context, connection.pair.value)) {
             consumeVoiceConversationTurn(turnId)
             if (_state.value.turnId == turnId) _state.update { it.copy(phase = JarvisPhase.IDLE) }
             socket?.send(JSONObject().put("type", "mic.cancelled").put("turnId", turnId).put("reason", "no_speech").toString())
-            if (!isFollowUp) showTransientHud("请先在手机「我的 → 唤醒词」录入声纹")
+            if (!isFollowUp) showTransientHud("请先在手机「我的 → 唤醒词」设置语音验证")
             return
         }
         val opening = when {
@@ -2380,7 +2380,7 @@ class JarvisBridge @Inject constructor(
                 _state.value.turnId != turnId || _state.value.phase != JarvisPhase.STARTING) return
             if (!liveLens.active()) return cancelHiddenMic(turnId)
             // First real non-zero PCM frame: the microphone is provably live, so "正在听" may be shown from here on.
-            val capture = PhoneVoiceCapture(context)
+            val capture = PhoneVoiceCapture(context, connection.pair.value)
             val endpointer = PhoneAudioTurnRecorder(autoEndpoint = autoEndpoint, noSpeechTimeoutSec = noSpeechTimeoutSec)
             endpointer.openingContext = opening
             activeVoiceCapture = capture
@@ -2580,8 +2580,8 @@ class JarvisBridge @Inject constructor(
                     val recorder = requireNotNull(endpointer)
                     val voiceEnd = SystemClock.elapsedRealtime() - recorder.trailingSilenceMs
                     val host = voiceDestination
-                    val pair = connection.pair.value
-                    val revision = OwnerProfile.revision
+                    val pair = capture.pair
+                    val revision = capture.profileRevision
                     // Keep Back / app-hidden cancellation live until this exact capture is approved.
                     scope.launch {
                         val result = runCatching {
@@ -2592,6 +2592,22 @@ class JarvisBridge @Inject constructor(
                                 pcm.fill(0)
                             }
                         }
+                        val verdict = result.getOrDefault(VoiceCheck.UNAVAILABLE)
+                        val confirmed = if (verdict == VoiceCheck.CONFIRM) {
+                            capture.holdForConfirmation()
+                            try {
+                                liveLens.confirmVoice(turnId) {
+                                    val state = _state.value
+                                    state.turnId == turnId && state.phase == JarvisPhase.RECORDING &&
+                                        pair == connection.pair.value && revision == OwnerProfile.revision &&
+                                        host == voiceDestination && presentation.allows(turnId) && hasGlasses() &&
+                                        _config.value.enabled && _config.value.hudEnabled && !virtualBand.displayAsleep
+                                }
+                            } catch (e: CancellationException) {
+                                capture.discard()
+                                throw e
+                            }
+                        } else false
                         val metadata = synchronized(liveLens) {
                             val current = _state.value
                             if (current.turnId != turnId || current.phase != JarvisPhase.RECORDING) {
@@ -2602,12 +2618,13 @@ class JarvisBridge @Inject constructor(
                                 cancelVoiceTurnWithoutSpeech(turnId, capture, wasFollowUp, notice = null)
                                 return@launch
                             }
-                            val check = if (pair != connection.pair.value || revision != OwnerProfile.revision) {
-                                VoiceCheck.UNAVAILABLE
-                            } else result.getOrDefault(VoiceCheck.UNAVAILABLE)
-                            Log.i("JarvisVoice", "local check=${check.name}")
-                            if (check != VoiceCheck.ACCEPTED) {
-                                cancelVoiceTurnWithoutSpeech(turnId, capture, wasFollowUp, check.notice)
+                            val check = if (pair != connection.pair.value || revision != OwnerProfile.revision ||
+                                host != voiceDestination || !_config.value.enabled
+                            ) VoiceCheck.UNAVAILABLE else verdict
+                            Log.i("JarvisVoice", "local check=${check.name} confirmed=$confirmed")
+                            if (check != VoiceCheck.ACCEPTED && !(check == VoiceCheck.CONFIRM && confirmed)) {
+                                val notice = if (check == VoiceCheck.CONFIRM) "未发送" else check.notice
+                                cancelVoiceTurnWithoutSpeech(turnId, capture, wasFollowUp, notice)
                                 return@launch
                             }
                             _state.update { it.copy(phase = JarvisPhase.THINKING, lastError = "") }
@@ -3688,7 +3705,7 @@ class JarvisBridge @Inject constructor(
         cancelScheduledFollowUp()
         val tid = newLocalTurnId()
         rememberVoiceConversationTurn(tid)
-        val capture = PhoneVoiceCapture(context)
+        val capture = PhoneVoiceCapture(context, connection.pair.value)
         val endpointer = PhoneAudioTurnRecorder(autoEndpoint = true)
         endpointer.openingContext = openingContext("barge")
         lensImage.dismiss()

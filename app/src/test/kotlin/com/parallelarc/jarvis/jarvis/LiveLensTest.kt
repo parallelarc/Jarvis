@@ -1,5 +1,7 @@
 package com.parallelarc.jarvis.jarvis
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,6 +15,47 @@ class LiveLensTest {
     private val owner = Any()
     private val page = LensFrame("speak", "测试", 0, 3, "one")
     private val current get() = lens.frames.value
+
+    @Test fun voiceConfirmationRequiresFreshDrawAndOneLocalTap() = runBlocking {
+        lens.enable(true)
+        lens.attach(owner)
+        lens.onChoice = { error("no remote selection") }
+        val decision = async(start = CoroutineStart.UNDISPATCHED) { lens.confirmVoice("turn") { true } }
+        val rev = current.revision
+        assertFalse(lens.step(owner, rev, "select"))
+        assertTrue(lens.acknowledge(owner, rev))
+        assertFalse(lens.step(Any(), rev, "select"))
+        assertTrue(lens.step(owner, rev, "select"))
+        assertFalse(lens.step(owner, rev, "select"))
+        assertTrue(decision.await())
+        assertEquals("home", current.mode)
+    }
+
+    @Test fun voicePromptCancellationNeverAcceptsOrClearsANewTurn() = runBlocking {
+        lens.enable(true)
+        lens.attach(owner)
+        assertFalse(lens.confirmVoice("turn", timeoutMs = 1) { true })
+        for (reason in listOf("back", "hide", "swap", "new turn", "profile")) {
+            lens.attach(owner)
+            var allowed = true
+            val decision = async(start = CoroutineStart.UNDISPATCHED) { lens.confirmVoice("turn") { allowed } }
+            val rev = current.revision
+            assertTrue(lens.acknowledge(owner, rev))
+            when (reason) {
+                "back" -> assertTrue(lens.step(owner, rev, "interrupt"))
+                "hide" -> lens.detach(owner, hidden = true)
+                "swap" -> lens.attach(Any())
+                "new turn" -> lens.present(page)
+                "profile" -> {
+                    allowed = false
+                    lens.step(owner, rev, "select")
+                }
+            }
+            assertFalse(decision.await())
+            assertFalse(lens.step(owner, rev, "select"))
+            if (reason == "new turn") assertEquals(page.turn, current.turn)
+        }
+    }
 
     @Test fun cameraCoverRequiresTheSameTurnAndFreshPaintOnTheOriginalPage() {
         lens.enable(true)

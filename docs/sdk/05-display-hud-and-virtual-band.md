@@ -96,7 +96,7 @@
 
 1. 已绘制的页面主动发送 `hide` 时，[LiveLens](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/LiveLens.kt)记录页面标识和隐藏时间。只有隐藏发生在手环上报休眠前 500 毫秒至后 1.5 秒内，才允许尝试恢复。普通掉线、未绘制、摘下和断开配对连接均不能触发恢复。
 2. 唤醒词触发后收起原生助手浮层。[虚拟手环](../../app/src/main/kotlin/com/parallelarc/jarvis/band/VirtualBand.kt)仅调用 `wakeScreenOnly`，使用 `svc52822` 的唤醒动作。不切换辅助功能、不启动提词器、不点选菜单。
-3. [手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)最多等待 4 秒。眼镜仍佩戴、屏幕已唤醒、同一页面重新建立连接并回传绘制后才开麦。超时或换页不收音。恢复后仍按[声纹规则](03-voice-wake-and-audio.md#本人声纹)核对本轮语音。
+3. [手机桥接](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt)最多等待 4 秒。眼镜仍佩戴、屏幕已唤醒、同一页面重新建立连接并回传绘制后才开麦。超时或换页不收音。恢复后仍按[人声检测与声纹设置](03-voice-wake-and-audio.md#本人声纹)核对本轮语音。
 4. 验收时对照 `VirtualBand` 电源模式 1（休眠）和 2（活动）、`JarvisResume` 原页重绘、收音提示和佩戴者反馈。另测退出到系统界面后熄屏，说唤醒词不应开始问答。
 
 Display 真机从自然休眠到唤醒已测，四次从手机发出亮屏请求到原页重绘约 0.45 至 0.74 秒，含一次约 11 秒的自然休眠。另一次语音拍照中，相机遮挡约 11.3 秒，返回原页后手机播完全部 344640 个音频帧，佩戴者确认收到回答。以上为单设备记录，仍需对照较长休眠和主动退出后熄屏。
