@@ -48,6 +48,7 @@
 | 投新文稿却显示旧页，或翻页失败后停播 | `turnId`、`pageAction`、手机分页和停播时序 | 按[文稿与翻页](05-display-hud-and-virtual-band.md#文稿与翻页的已知差距)检查新文稿是否沿用旧页、找不到文稿前是否已下发中断。 |
 | 进度说明已读完，工具投图却返回 `VOICE_BUSY` | 核对 `route`、`submitted`、本轮麦克风、待播语句和播放头 | 同轮工具调用期间，`SPEAKING` 可能持续到最终回答结束。`submitted=false` 表示图片尚未提交。按[全屏投图条件](05-display-hud-and-virtual-band.md#手动打开全屏应用)排查，避免反复投图或提前结束会话。 |
 | 文字正常，镜片没有结果图 | 对照[图片回执](05-display-hud-and-virtual-band.md#手动打开全屏应用)和实际页面 | 核对全屏应用仍在前台、`runtime.lensAppActive` 为真且收到该图的绘制回执。 |
+| 打开全屏应用时出现系统 Wi-Fi Direct 弹窗 | 对齐 `JarvisLink`、网页就绪和 `adb -d shell dumpsys wifip2p` 中 Jarvis 的 `CREATE_GROUP` 时间 | 按[链路选择](01-transport-and-airshield.md#主路径)检查。仅打开网页时，`localPage=true` 的请求不会建组。拍照导入、镜像和其他应用要分开排查。系统弹窗是否消失须由佩戴者确认。 |
 | 全屏网页周期性重连 | 把页面隐藏事件、WSS 关闭码、`svc41107` 租约、`svc41111` 启动和附加链路状态对齐 | 前台异常关闭与代理重启若同时出现，检查眼镜代理日志。实测有过 `portal.fb.com:80` 每 8 秒探测一次、4 次超时后 `ValidationFailed` 并停止代理的情形。经 Mac 到达目标后出现 `ValidationSucceeded`，同一条 WSS 已维持超过十分钟。按[自动转发验收](../../app/src/webProbe/README.md#通过已连接的-mac-验证联网)核对入口、桥接能力、目标响应与独立的 WSS 回声，另查[页面重连](05-display-hud-and-virtual-band.md#手动打开全屏应用)后的新卡片回执。不能仅凭断线间隔判定原因。 |
 | 熄屏后镜片停顿但网页未重连 | 对齐实际发送间隔、发送到回执的耗时、`elapsedRealtime` 与 `uptimeMillis` 的增量差 | 若发送延后而发出后很快收到回复，先查手机是否进入深睡。核对[交互唤醒锁](07-jarvisd-bridge-and-mcp-api.md#连接就绪与熄屏)、佩戴状态和实验端口，退出后检查释放。若发送正常而回执延后，再查眼镜代理与页面状态。 |
 | 虚拟手环反复提示子流关闭 | 租约应答、子流打开、握手和拆链顺序 | 检查等待超时后是否仍尝试连接，区分手环单次失败和主会话断开。 |

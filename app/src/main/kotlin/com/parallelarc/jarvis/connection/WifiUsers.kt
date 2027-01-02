@@ -16,14 +16,24 @@ internal class WifiUsers(
     private val close: suspend () -> Unit,
 ) {
     private val lock = Mutex()
-    private val leases = ConcurrentHashMap.newKeySet<String>()
+    class Lease(val id: String)
+    private val leases = ConcurrentHashMap<String, Lease>()
 
-    fun hold(id: String) { leases.add(id) }
+    fun hold(id: String): Lease = Lease(id).also { leases[id] = it }
 
-    fun release(id: String): Boolean = leases.remove(id) && leases.isEmpty()
+    fun release(id: String): Boolean = leases.remove(id) != null && leases.isEmpty()
 
-    suspend fun connectIfNeeded() = lock.withLock {
-        if (leases.isNotEmpty() && !connected()) open(false)
+    // Never wait for page startup under the transfer lock. An import may need Wi-Fi meanwhile.
+    // A late decision belongs only to the original request, even if its id has been reused.
+    suspend fun connectIfNeeded(lease: Lease, keepBluetooth: suspend () -> Boolean = { false }) {
+        if (leases[lease.id] !== lease) return
+        if (!connected() && keepBluetooth()) {
+            if (leases.remove(lease.id, lease)) closeIfIdle()
+            return
+        }
+        lock.withLock {
+            if (leases[lease.id] === lease && !connected()) open(false)
+        }
     }
 
     suspend fun closeIfIdle() = lock.withLock {

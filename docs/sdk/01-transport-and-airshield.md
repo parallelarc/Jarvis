@@ -51,6 +51,8 @@
 
 ### 主路径
 
+眼镜打开网页时可能先发出 `svc41107` 高带宽请求。实测 `LinkLeaseRequest` 字段 6 为 2，未指定字段 7 的传输类型。仅这种请求允许沿用蓝牙，显式指定 Wi-Fi、SoftAP 或以吞吐量要求的连接仍按原规则处理。手机立即应答，在蓝牙主会话上继续处理网页请求。已登记 Jarvis 页面且尚未附加 Wi-Fi 时，后台最多等待 5 秒确认本地页面就绪。页面已就绪则释放该请求对 Wi-Fi 的占用。等待不阻塞媒体导入，其他仍有效的请求超时后按原规则建链。到期、被同编号新请求替代或主会话已切换的请求不能在等待后发起连接。
+
 1. [MediaImport.overWifi](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/MediaImport.kt) 与系统租约共用 [WifiLink](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WifiLink.kt)。[WifiUsers](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WifiUsers.kt) 串行处理建链、导入和回收。正在导入时到达的租约可沿用该链路，最后一份租约结束时请求回收，不额外保活。若有导入，等导入完成后再检查有无新租约。
 2. 需要建链时，[Wifi.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Wifi.kt) 通过手机创建接入点，用蓝牙发送 `MT_JOIN_ACCESS_POINT (0x1010)`，携带网络名、口令、请求标识和带宽。检查 `MT_JOIN_ACCESS_POINT_RESULT (0x1011)` 的状态、地址和端口。
 3. 使用 `connection.addWifi(wifiTarget)` 在已有会话上切换传输。成功后请求目标资产，调用 `awaitOnCurrentSession` 等待接收。文件收尾规则见[相机手册](04-camera-and-media-pipeline.md)。

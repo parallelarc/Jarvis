@@ -2,6 +2,7 @@ package com.parallelarc.jarvis.connection
 
 import android.content.Context
 import android.net.wifi.WifiManager
+import android.util.Log
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.GlassesLink
 import com.parallelarc.jarvis.core.connection.GlassesTarget
@@ -23,6 +24,7 @@ import com.parallelarc.jarvis.core.media.joinGlasses
 import com.parallelarc.jarvis.core.media.wifiDirectAllowed
 import com.parallelarc.jarvis.core.media.wifiIsOn
 import com.parallelarc.jarvis.core.session.LinkState
+import com.parallelarc.jarvis.jarvis.LiveLens
 import com.parallelarc.jarvis.log.EventLog
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -38,6 +40,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Owns the secondary transport used by both svc41107 leases and high-resolution imports. */
 @Singleton
@@ -48,6 +51,7 @@ class WifiLink @Inject constructor(
     private val live: Provider<LiveStream>,
     private val mirror: Provider<Screencast>,
     private val log: EventLog,
+    private val lens: LiveLens,
 ) : ImportWifi {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> say("failed: $e") })
     private val users = WifiUsers(
@@ -72,11 +76,17 @@ class WifiLink @Inject constructor(
     }
 
     /** Lease messages arrive on DataX. No setup, teardown or waiting on that reader. */
-    @Synchronized fun hold(id: String) {
-        users.hold(id)
+    @Synchronized fun hold(id: String, allowLocalPage: Boolean = false) {
+        val lease = users.hold(id)
+        val session = connection.link
         scope.launch {
             try {
-                users.connectIfNeeded()
+                users.connectIfNeeded(lease) {
+                    val local = allowLocalPage && lens.awaitLocalPage()
+                    val expired = session !== connection.link || connection.state.value.link != LinkState.READY
+                    Log.d("JarvisLink", "lease localPage=$local sessionChanged=$expired")
+                    local || expired
+                }
             } catch (failure: WifiUnavailable) {
                 say("Keeping Bluetooth: ${failure.kind}")
             }
@@ -207,4 +217,12 @@ class WifiLink @Inject constructor(
         const val JOIN_TRIES = 3
         const val UNKNOWN_SSID = "<unknown ssid>"
     }
+}
+
+// The Display requests bandwidth before it says which web app it is opening. The paired page
+// arrives over the phone's existing tunnel, even before a Wi-Fi Direct group could be joined.
+internal suspend fun LiveLens.awaitLocalPage(timeoutMs: Long = 5_000L): Boolean {
+    if (!enabled) return false
+    if (active()) return true
+    return withTimeoutOrNull(timeoutMs) { leaseUntil.first { active() } } != null
 }

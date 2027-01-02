@@ -43,23 +43,24 @@ class LeaseService @Inject constructor(
                 connection.send(channel, Wire.fieldBytes(1, id) + refusal(ERROR_USE_DEVICE_WIFI, "ERROR_CODE_USE_DEVICE_WIFI"), messageType = MT_INTERNET_RESPONSE)
             }
             MT_LINK_REQUEST -> {
-                val wifi = wantsWifi(request)
-                val unavailable = if (wifi == true) wifiLink.get().refusal() else null
+                val link = requestedLink(request)
+                val wifi = link == LinkRequest.WIFI || link == LinkRequest.HIGH_BANDWIDTH
+                val unavailable = if (wifi) wifiLink.get().refusal() else null
                 val (reply, line) = when {
-                    wifi == null -> Wire.fieldBytes(1, id) + refusal(ERROR_BAD_REQUEST, "Invalid Request") to
+                    link == null -> Wire.fieldBytes(1, id) + refusal(ERROR_BAD_REQUEST, "Invalid Request") to
                         "Lease: the glasses asked for a link with no requirement; refused"
                     unavailable != null -> Wire.fieldBytes(1, id) + refusal(ERROR_WIFI_DIRECT_NOT_AVAILABLE, "Wi-Fi is not available for this link.") to
                         "Lease: the glasses asked for Wi-Fi; refused, $unavailable"
-                    wifi == true -> Wire.fieldBytes(1, id) to "Lease: the glasses asked for Wi-Fi; answered OK"
+                    wifi -> Wire.fieldBytes(1, id) to "Lease: the glasses asked for Wi-Fi; answered OK"
                     else -> Wire.fieldBytes(1, id) to "Lease: the glasses asked for a link on Bluetooth; answered OK"
                 }
                 log.add(line)
-                if (wifi == false) held[key] = "link"
+                if (link == LinkRequest.BLUETOOTH) held[key] = "link"
                 connection.send(channel, reply, messageType = MT_LINK_RESPONSE)
                 // Answer first. The added Wi-Fi transport shares the existing session.
-                if (wifi == true && unavailable == null) {
+                if (wifi && unavailable == null) {
                     held[key] = "Wi-Fi link"
-                    wifiLink.get().hold(key)
+                    wifiLink.get().hold(key, allowLocalPage = link == LinkRequest.HIGH_BANDWIDTH)
                 }
             }
             MT_LEASE_EXPIRATION -> {
@@ -68,25 +69,6 @@ class LeaseService @Inject constructor(
             }
             else -> log.add("Lease: message type ${message.info.messageType} is not handled")
         }
-    }
-
-    /**
-     * The link a LinkLeaseRequest needs, as the Meta app's LeaseService.getLinkType reads it (294.1, bytecode): field 7
-     * names a link (0 BLE, 1 Bluetooth Classic, 2 Wi-Fi Direct, 3 SoftAP, 4 local Wi-Fi); field 6 a bandwidth, where
-     * only high (2) is Wi-Fi, medium (1) is Bluetooth Classic and low (0) is no link; fields 4 and 5 a throughput, Wi-Fi
-     * from 1000 and 600 up. True for Wi-Fi, false for a Bluetooth link, null for none. The toolkit app asks for medium
-     * at every session: read as Wi-Fi, it moved the session and reset every channel on the glasses.
-     */
-    private fun wantsWifi(request: Wire.Fields): Boolean? = when {
-        request.has(7) -> request.varint(7) in 2..4
-        request.has(6) -> when (request.varint(6)) {
-            1L -> false
-            2L -> true
-            else -> null
-        }
-        request.has(4) -> request.varint(4) >= 1000
-        request.has(5) -> request.varint(5) >= 600
-        else -> null
     }
 
     private fun refusal(code: Int, text: String): ByteArray =
@@ -104,4 +86,22 @@ class LeaseService @Inject constructor(
         private const val ERROR_USE_DEVICE_WIFI = 4
         private const val ERROR_WIFI_DIRECT_NOT_AVAILABLE = 104
     }
+}
+
+internal enum class LinkRequest { BLUETOOTH, HIGH_BANDWIDTH, WIFI }
+
+// LinkLeaseRequest field 7 names a transport (0 BLE, 1 Classic, 2 Direct, 3 SoftAP, 4 LAN).
+// The Display browser instead asks for high bandwidth (field 6 = 2) without specifying Wi-Fi.
+// Only that request can stay on Bluetooth after a local page opens. Keep explicit transports
+// and the original throughput thresholds (fields 4 and 5) independent of page visibility.
+internal fun requestedLink(request: Wire.Fields): LinkRequest? = when {
+    request.has(7) -> if (request.varint(7) in 2..4) LinkRequest.WIFI else LinkRequest.BLUETOOTH
+    request.has(6) -> when (request.varint(6)) {
+        1L -> LinkRequest.BLUETOOTH
+        2L -> LinkRequest.HIGH_BANDWIDTH
+        else -> null
+    }
+    request.has(4) -> if (request.varint(4) >= 1000) LinkRequest.WIFI else LinkRequest.BLUETOOTH
+    request.has(5) -> if (request.varint(5) >= 600) LinkRequest.WIFI else LinkRequest.BLUETOOTH
+    else -> null
 }
