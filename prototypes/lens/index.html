@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
-  <title>Jarvis · 镜片模拟器</title>
+  <title data-en="Jarvis · Lens simulator">Jarvis · 镜片模拟器</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="studio.css">
   <link rel="stylesheet" href="../../app/src/main/assets/live/lens.css">
@@ -21,22 +21,23 @@
           <path d="M3 18v3m6-9v14m6-19v21m6-25v20m6-15v10"/>
         </g>
       </svg>
-      <span class="wordmark">JARVIS</span><span class="divider"></span><span class="appname">镜片模拟器</span>
+      <span class="wordmark">JARVIS</span><span class="divider"></span><span class="appname" data-en="Lens simulator">镜片模拟器</span>
     </div>
     <div class="tools">
-      <button id="sound" aria-pressed="false" title="仅在开启后，用 Mac 本机中文音色模拟朗读"></button>
-      <button id="history" title="回看对话（H）" aria-label="回看对话"><i data-icon="history"></i><span>回看</span></button>
-      <button id="help" title="操作说明（?）" aria-label="操作说明"><i data-icon="keyboard"></i><span>快捷键</span></button>
+      <button id="language" aria-label="Switch to English" lang="en">English</button>
+      <button id="sound" aria-pressed="false" title="仅在开启后，用 Mac 本机中文音色模拟朗读" data-en-title="Use a local English voice only when enabled"></button>
+      <button id="history" title="回看对话（H）" data-en-title="History (H)" aria-label="回看对话" data-en-aria-label="History"><i data-icon="history"></i><span data-en="History">回看</span></button>
+      <button id="help" title="操作说明（?）" data-en-title="Shortcuts (?)" aria-label="操作说明" data-en-aria-label="Keyboard shortcuts"><i data-icon="keyboard"></i><span data-en="Shortcuts">快捷键</span></button>
       <span class="divider"></span>
-      <button id="reset" title="清空本次演示并回到待机（R）" aria-label="重置演示"><i data-icon="reset"></i><span>重置</span></button>
+      <button id="reset" title="清空本次演示并回到待机（R）" data-en-title="Clear this demo and return home (R)" aria-label="重置演示" data-en-aria-label="Reset demo"><i data-icon="reset"></i><span data-en="Reset">重置</span></button>
     </div>
   </header>
 
   <main id="desk">
-    <section class="stage" aria-label="镜片预览">
+    <section class="stage" aria-label="镜片预览" data-en-aria-label="Lens preview">
       <div class="optics">
         <div class="glass">
-          <div id="lens" aria-label="600 × 600 镜片" tabindex="0">
+          <div id="lens" aria-label="600 × 600 镜片" data-en-aria-label="600 × 600 lens" tabindex="0">
             <div id="surface"></div>
             <div id="ticker"></div>
           </div>
@@ -45,50 +46,50 @@
       <div class="controls">
         <div class="resolution"><i data-icon="frame"></i>600 × 600</div>
         <div class="pad">
-          <button id="prev" aria-label="向前" title="上一页或上一个选项（←）"><i data-icon="left"></i></button>
-          <button id="enter" title="确认（Enter）">确认</button>
-          <button id="next" aria-label="向后" title="下一页或下一个选项（→）"><i data-icon="right"></i></button>
-          <button id="back" title="返回（Esc）" aria-label="返回"><i data-icon="back"></i></button>
+          <button id="prev" aria-label="向前" data-en-aria-label="Previous" title="上一页或上一个选项（←）" data-en-title="Previous page or option (←)"><i data-icon="left"></i></button>
+          <button id="enter" title="确认（Enter）" data-en-title="Confirm (Enter)" data-en="Confirm">确认</button>
+          <button id="next" aria-label="向后" data-en-aria-label="Next" title="下一页或下一个选项（→）" data-en-title="Next page or option (→)"><i data-icon="right"></i></button>
+          <button id="back" title="返回（Esc）" data-en-title="Back (Esc)" aria-label="返回" data-en-aria-label="Back"><i data-icon="back"></i></button>
         </div>
-        <button id="focus" title="单独预览镜片（F）"><i data-icon="expand"></i>仅镜片</button>
+        <button id="focus" title="单独预览镜片（F）" data-en-title="Focus on the lens (F)" data-en="Lens only"><i data-icon="expand"></i>仅镜片</button>
       </div>
     </section>
 
     <aside>
       <div class="section-title">
-        <h1>体验场景</h1>
-        <span class="offline" title="使用本地示例，不录音、不联网"><i></i>离线模拟</span>
+        <h1 data-en="Scenarios">体验场景</h1>
+        <span class="offline" title="使用本地示例，不录音、不联网" data-en-title="Local examples. No recording or network access." data-en="Offline demo"><i></i>离线模拟</span>
       </div>
-      <nav id="scenes" aria-label="体验场景"></nav>
+      <nav id="scenes" aria-label="体验场景" data-en-aria-label="Scenarios"></nav>
       <div class="speech">
-        <div class="speech-label"><span id="cueLabel">模拟台词</span><span id="soundStatus"></span></div>
+        <div class="speech-label"><span id="cueLabel" data-en="Try saying">模拟台词</span><span id="soundStatus"></span></div>
         <div id="cue"></div>
         <button class="primary" id="speak" aria-keyshortcuts="Space">
-          <i data-icon="mic"></i><span id="speakLabel">模拟说话</span><kbd>Space</kbd>
+          <i data-icon="mic"></i><span id="speakLabel" data-en="Simulate voice">模拟说话</span><kbd>Space</kbd>
         </button>
       </div>
     </aside>
   </main>
 
-  <button id="quitFocus" title="退出仅镜片模式（F）"><i data-icon="shrink"></i>退出预览</button>
+  <button id="quitFocus" title="退出仅镜片模式（F）" data-en-title="Exit focus mode (F)" data-en="Exit focus"><i data-icon="shrink"></i>退出预览</button>
   <div id="toast" role="status" hidden></div>
   <div id="announce" class="sr" aria-live="polite"></div>
   <dialog id="keys" aria-labelledby="keys-title">
-    <div class="section-title"><h2 id="keys-title">操作说明</h2>
-      <button id="closeHelp" aria-label="关闭"><i data-icon="close"></i></button>
+    <div class="section-title"><h2 id="keys-title" data-en="Keyboard shortcuts">操作说明</h2>
+      <button id="closeHelp" aria-label="关闭" data-en-aria-label="Close"><i data-icon="close"></i></button>
     </div>
-    <p>选场景看样例，按空格说出右侧台词。没有真实录音、联网、文件修改或发送操作。所有记录只在本页保留。</p>
+    <p data-en="Choose a scenario and press Space to simulate the suggested phrase. This demo stays offline. It never records, sends messages or edits files. History stays in this tab.">选场景看样例，按空格说出右侧台词。没有真实录音、联网、文件修改或发送操作。所有记录只在本页保留。</p>
     <dl>
-      <dt>唤醒、插话或追问</dt><dd><kbd>Space</kbd></dd>
-      <dt>选择场景</dt><dd><kbd>1</kbd> – <kbd>6</kbd></dd>
-      <dt>翻页或切换选项</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd>
-      <dt>确认或查看全图</dt><dd><kbd>Enter</kbd></dd>
-      <dt>返回或结束交谈</dt><dd><kbd>Esc</kbd></dd>
-      <dt>回看对话</dt><dd><kbd>H</kbd></dd>
-      <dt>仅镜片预览</dt><dd><kbd>F</kbd></dd>
-      <dt>重置本次模拟</dt><dd><kbd>R</kbd></dd>
+      <dt data-en="Wake, interrupt or follow up">唤醒、插话或追问</dt><dd><kbd>Space</kbd></dd>
+      <dt data-en="Choose a scenario">选择场景</dt><dd><kbd>1</kbd> – <kbd>6</kbd></dd>
+      <dt data-en="Turn a page or change the selection">翻页或切换选项</dt><dd><kbd>←</kbd> <kbd>→</kbd></dd>
+      <dt data-en="Confirm or view the full image">确认或查看全图</dt><dd><kbd>Enter</kbd></dd>
+      <dt data-en="Go back or end the conversation">返回或结束交谈</dt><dd><kbd>Esc</kbd></dd>
+      <dt data-en="Review history">回看对话</dt><dd><kbd>H</kbd></dd>
+      <dt data-en="Focus on the lens">仅镜片预览</dt><dd><kbd>F</kbd></dd>
+      <dt data-en="Reset the demo">重置本次模拟</dt><dd><kbd>R</kbd></dd>
     </dl>
-    <p>也可以在镜片上滑动或用滚轮翻页。手动翻页会停止朗读和自动跟页。朗读默认关闭，打开后只用本机中文音色，时长和音色均为模拟。</p>
+    <p data-en="Swipe or scroll on the lens to turn pages. Manual paging stops narration and automatic paging. Narration is off by default and uses a local voice in the selected language. Timing and voice are simulated.">也可以在镜片上滑动或用滚轮翻页。手动翻页会停止朗读和自动跟页。朗读默认关闭，打开后只用本机中文音色，时长和音色均为模拟。</p>
   </dialog>
 </body>
 </html>

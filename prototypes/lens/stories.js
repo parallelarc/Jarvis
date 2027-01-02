@@ -5,7 +5,7 @@ function reply(heading, lines, follow, extra = {}) {
 function followup(question, heading, ...lines) {
   return { question, pages: [reply(heading, lines)] };
 }
-const stories = [
+const zhStories = [
   {
     title:'语音问答', icon:'voice', subtitle:'唤醒、插话与连续追问',
     question:'昨晚的构建通过了吗？',
@@ -95,14 +95,138 @@ const stories = [
     })]
   }
 ];
+const enStories = [
+  {
+    title:'Voice', subtitle:'Wake, interrupt and follow up',
+    question:'Did last night’s build pass?',
+    pages:[reply('Build passed',[
+      'It finished at 23:18.',
+      'All 42 tests passed.',
+      '',
+      'It took 3 minutes 12 seconds,',
+      '48 seconds less than before.'
+    ], followup('What ran faster?','Compiling saved 48s',
+      'Tests took the same time.','The build cache let us skip','six unchanged modules.'),
+    {label:'Build report'})],
+    interruption:followup('Just tell me how long.','3 minutes 12 seconds','That was the total build time.')
+  },
+  {
+    title:'Reading', subtitle:'Follow along or turn pages',
+    question:'Summarize this week’s progress.',
+    pages:[
+      reply('This week',[
+        'Three things improved.',
+        'Builds run faster and pages',
+        'turn more reliably. Jarvis',
+        'also reconnects on its own.',
+        '',
+        'Slow networks still delay replies.'
+      ],followup('What needs attention first?','Check slow networks','Builds and paging look good.','Time the first response on a','weak connection next.')),
+      reply('Faster builds',[
+        'Build time fell from 4 minutes',
+        'to 3 minutes 12 seconds.',
+        'That’s 20% faster.',
+        '',
+        'The cache let us reuse six',
+        'unchanged modules.'
+      ],followup('How did you get 20%?','A fifth less time','The first build took 240 seconds.','The next one took 192.','','48 seconds saved divided by','240 seconds gives 20%.')),
+      reply('On the glasses',[
+        'Long answers turn the page',
+        'as Jarvis reads them aloud.',
+        '',
+        'Swiping stops the voice and',
+        'automatic paging. The page',
+        'you chose stays in view.'
+      ],followup('Does the task keep running?','The task continues','Swiping pauses the narration.','The host keeps working. You’ll','find the full result in Chats.')),
+      reply('What’s next',[
+        'Test on a weak connection.',
+        'Time each of these steps.',
+        '',
+        '01   Upload the question',
+        '02   Generate the first line',
+        '03   Start playing the answer'
+      ],followup('What does step two measure?','The first line','Start when the audio arrives.','Stop when the first sentence','is ready to read aloud.','Exclude voice synthesis.'))
+    ]
+  },
+  {
+    title:'Images', subtitle:'Compare two covers in full',
+    question:'Show me both cover designs.',
+    pages:['Dusk','Moonlight'].map((heading,i)=>reply(heading,[],followup('Compare these covers.','Two different moods',
+      'Dusk uses a warm orange','to draw attention to an event.','','Moonlight’s cool blue-green','works well for a long read.'),
+      {narration:'Cover '+(i?'two':'one')+'. '+heading+'.'}))
+  },
+  {
+    title:'Charts', subtitle:'See trends and daily values',
+    question:'How did build times change?',
+    pages:[
+      reply('Build time',[],followup('Why was Thursday slower?','A cold cache',
+        'Thursday took 3 minutes 47s.','Clearing the cache added','14 seconds of compilation.'),
+        {narration:'Build time fell by 20 percent, from four minutes on Monday to three minutes twelve seconds on Sunday. Thursday was a little slower.'}),
+      reply('Daily breakdown',[],followup('Which day was fastest?','Sunday','The build took 3 minutes 12s,','4 seconds less than Saturday.'),
+        {narration:'Monday, four minutes. Tuesday, three forty-six. Wednesday, three thirty-three. Thursday, three forty-seven. Friday, three twenty-two. Saturday, three sixteen. Sunday, three twelve.'})
+    ]
+  },
+  {
+    title:'Code review', subtitle:'Find a bug and review the fix',
+    question:'Can you check this paging loop?',
+    pages:[
+      reply('Index out of bounds',[],followup('Why is that out of range?','Start at zero','With three pages, the valid','indices are 0, 1 and 2.','','This loop also reads index 3,','which is outside the array.'),
+        {narration:'The condition includes the upper limit. The last read will go past the end of the array. See the next page for a suggested fix.'}),
+      reply('Suggested fix',[],followup('What if the array is empty?','The loop won’t run','The starting index is zero.','It isn’t less than zero, so','the loop never runs.'),
+        {narration:'Use less than to stop at the last page. No file has been changed.'})
+    ]
+  },
+  {
+    title:'Confirmation', subtitle:'Choose by gesture or voice',
+    question:'Share the weekly build report.',
+    pages:[reply('Send the report?',['To · Engineering'],null,{
+      choices:['Send','Save draft','Cancel'],
+      narration:'Send this week’s build report to Engineering? One, send. Two, save as a draft. Three, cancel.'
+    })]
+  }
+];
+
+// Both languages share one scene tree. Keeping the same objects also keeps history and return targets.
+let english = !navigator.language.toLowerCase().startsWith('zh');
+const pick = (zh,en) => english ? en : zh;
+function sample(zh,en) {
+  if (!zh) return null;
+  return {
+    icon:zh.icon,
+    get title() {return pick(zh.title,en.title);},
+    get subtitle() {return pick(zh.subtitle,en.subtitle);},
+    get question() {return pick(zh.question,en.question);},
+    interruption:sample(zh.interruption,en.interruption),
+    pages:zh.pages.map((page,i) => {
+      const other=en.pages[i];
+      return {
+        ...page,
+        get heading() {return pick(page.heading,other.heading);},
+        get lines() {return pick(page.lines,other.lines);},
+        get label() {return pick(page.label,other.label);},
+        get choices() {return pick(page.choices,other.choices);},
+        get narration() {return pick(page.narration,other.narration);},
+        follow:sample(page.follow,other.follow)
+      };
+    })
+  };
+}
+const stories = zhStories.map((zh,i)=>sample(zh,enStories[i]));
 const times = [240,226,213,227,202,196,192];
-const week = '一二三四五六日';
+const day = i => pick('周'+'一二三四五六日'[i],['Mon','Tue','Wed','Thu','Fri','Sat','Sun'][i]);
 function decision(index, byVoice) {
-  const options = stories[5].pages[0].choices;
   const text = [
     ['已确认发送','模拟发送流程已结束。','没有向研发群发送消息。'],
     ['已选择存为草稿','报告未发送。','本次模拟不会写入文件。'],
     ['已取消','没有发送报告，','也没有保存草稿。']
   ][index];
-  return followup(byVoice?'选第'+'一二三'[index]+'个。':options[index],...text);
+  const translation = [
+    ['Send confirmed','The demo is complete.','No message was sent.'],
+    ['Save draft selected','Nothing was sent.','The demo saves no files.'],
+    ['Canceled','No report was sent.','No draft was saved.']
+  ][index];
+  return sample(
+    followup(byVoice?'选第'+'一二三'[index]+'个。':zhStories[5].pages[0].choices[index],...text),
+    followup(byVoice?'Option '+(index+1)+'.':enStories[5].pages[0].choices[index],...translation)
+  );
 }
