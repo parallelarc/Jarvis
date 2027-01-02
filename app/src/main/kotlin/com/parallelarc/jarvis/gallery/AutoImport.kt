@@ -1,5 +1,7 @@
 package com.parallelarc.jarvis.gallery
 
+import com.parallelarc.jarvis.AppLanguage
+import com.parallelarc.jarvis.appString
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -104,7 +106,7 @@ fun importOnItsOwn(context: Context, scope: CoroutineScope, connection: GlassesC
 private fun notifyImported(context: Context, count: Int, uri: String?) {
     val manager = context.getSystemService(NotificationManager::class.java)
     manager.createNotificationChannel(
-        NotificationChannel(CHANNEL, context.getString(R.string.import_channel), NotificationManager.IMPORTANCE_LOW),
+        NotificationChannel(CHANNEL, appString(R.string.import_channel), NotificationManager.IMPORTANCE_LOW),
     )
     val open = PendingIntent.getActivity(
         context, 1,
@@ -116,7 +118,7 @@ private fun notifyImported(context: Context, count: Int, uri: String?) {
     )
     val notification = Notification.Builder(context, CHANNEL)
         .setSmallIcon(R.drawable.ic_stat_jarvis)
-        .setContentTitle(context.resources.getQuantityString(R.plurals.import_done, count, count))
+        .setContentTitle(AppLanguage.resources.getQuantityString(R.plurals.import_done, count, count))
         .setLargeIcon(uri?.let { runCatching { context.contentResolver.loadThumbnail(Uri.parse(it), Size(256, 256), null) }.getOrNull() })
         .setContentIntent(open)
         .setAutoCancel(true)

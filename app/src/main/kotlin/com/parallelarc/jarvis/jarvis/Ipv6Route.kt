@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.jarvis
 
+import com.parallelarc.jarvis.R
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.UnknownHostException
@@ -131,14 +132,14 @@ internal suspend fun JarvisConfig.discoverConnection(
     directFailed: Boolean,
     discoverVpn: suspend () -> DiscoveryResult?,
 ): DiscoveryResult? {
-    if (!directFailed) directRoute(http)?.let { return DiscoveryResult(it, "正在通过 IPv6 连接 Mac") }
+    if (!directFailed) directRoute(http)?.let { return DiscoveryResult(it, ConnectionHint(R.string.link_ipv6_connecting)) }
     if (ipv6Only) return DiscoveryResult(hint = when {
-        !ipv6Endpoint(serverUrl) -> "请在高级网络设置中填写 IPv6 直连地址"
-        !ipv6Ready -> "请在高级网络设置中检查访问令牌"
-        directFailed -> "IPv6 直连不可用，正在重试"
-        else -> "IPv6 证书不可用，请检查直连设置"
+        !ipv6Endpoint(serverUrl) -> ConnectionHint(R.string.link_ipv6_address)
+        !ipv6Ready -> ConnectionHint(R.string.link_token)
+        directFailed -> ConnectionHint(R.string.link_ipv6_retry)
+        else -> ConnectionHint(R.string.link_tls_unavailable)
     })
     val result = if (autoDiscover) discoverVpn() ?: return null else DiscoveryResult()
     if (!directFailed || result.route != null) return result
-    return result.copy(hint = "IPv6 直连失败，" + result.hint.ifBlank { "正在重试" })
+    return result.copy(hint = (result.hint ?: ConnectionHint(R.string.link_retry)).copy(directFailed = true))
 }

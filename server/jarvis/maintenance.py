@@ -13,6 +13,7 @@ import tempfile
 import hosts
 import register_cli
 import terminal as ui
+from cli_language import tr
 from runtime_paths import DEFAULT_DATA, DEFAULT_MODELS, MANAGED_SOURCE, REPO_ROOT, RUNTIME
 
 HOME = Path.home()
@@ -81,31 +82,31 @@ def revision() -> str:
 
 
 def update() -> str:
-    ui.title("更新")
+    ui.title(tr("更新"))
     register_cli.check_entry(ENTRY, SCRIPT)
     try:
-        with ui.progress("检查版本"):
+        with ui.progress(tr("检查版本")):
             branch = _checkout()
             old = _git("rev-parse", "HEAD")
             _git("fetch", "--quiet", "--no-tags", "--no-recurse-submodules", "origin",
                  f"refs/heads/{branch}", auth=True)
             new = _git("rev-parse", "--verify", "FETCH_HEAD^{commit}")
         if old == new:
-            ui.done(f"代码已是最新版本  {old[:7]}")
+            ui.done(tr("代码已是最新版本  {revision}", revision=old[:7]))
             return new
         try:
             _git("merge-base", "--is-ancestor", old, new)
         except subprocess.CalledProcessError:
             raise MaintenanceError("本机与远端分支无法快进合并，已保留全部本地提交。") from None
         ui.note(f"{old[:7]} → {new[:7]}")
-        with ui.progress("检查新版代码和依赖"):
+        with ui.progress(tr("检查新版代码和依赖")):
             _prepare(new)
         if _checkout() != branch or _git("rev-parse", "HEAD") != old:
             raise MaintenanceError("更新期间工作区发生变化，已取消切换。")
         _git("-c", "merge.autoStash=false", "merge", "--ff-only", "--no-overwrite-ignore", new)
     except (OSError, subprocess.SubprocessError):
         raise MaintenanceError("更新未完成，请检查 Git 工作区、网络和 GitHub 仓库权限。") from None
-    ui.done(f"代码已更新  {new[:7]}")
+    ui.done(tr("代码已更新  {revision}", revision=new[:7]))
     return new
 
 
@@ -127,9 +128,9 @@ def restore_update(previous: str, failed: str) -> Path:
 
 
 def choose_uninstall(*, keep: bool, purge: bool, yes: bool) -> bool:
-    ui.title("卸载")
-    ui.note("移除本机服务、工具注册、运行环境和命令。")
-    ui.note("保留开发仓库、Codex 登录和 Codex 对话。")
+    ui.title(tr("卸载"))
+    ui.note(tr("移除本机服务、工具注册、运行环境和命令。"))
+    ui.note(tr("保留开发仓库、Codex 登录和 Codex 对话。"))
     if keep:
         return False
     if not ui.interactive() and not (purge and yes):
@@ -137,15 +138,15 @@ def choose_uninstall(*, keep: bool, purge: bool, yes: bool) -> bool:
     try:
         if not purge:
             print()
-            selection = ui.menu("保留数据  ·  重装可继续使用（默认）",
-                                "删除本机数据  ·  重装需重新配置", default="1")
+            selection = ui.menu(tr("保留数据  ·  重装可继续使用（默认）"),
+                                tr("删除本机数据  ·  重装需重新配置"), default="1")
             if selection in ("", "1"):
                 return False
             if selection != "2":
                 raise MaintenanceError("已取消卸载。")
-        ui.choice("!", "将永久删除默认目录中的媒体、偏好和日志。")
-        ui.choice("!", "本机绑定、令牌和主机登记也将删除。")
-        if not yes and ui.ask("输入 DELETE 确认，回车取消") != "DELETE":
+        ui.choice("!", tr("将永久删除默认目录中的媒体、偏好和日志。"))
+        ui.choice("!", tr("本机绑定、令牌和主机登记也将删除。"))
+        if not yes and ui.ask(tr("输入 DELETE 确认，回车取消")) != "DELETE":
             raise MaintenanceError("已取消卸载。")
     except (KeyboardInterrupt, EOFError):
         raise MaintenanceError("已取消卸载。") from None
@@ -259,7 +260,7 @@ def _check_registry(purge: bool, *, warn=False) -> None:
         if purge:
             raise MaintenanceError("其他 Mac 仍在此登记。请在它们上面先卸载并删除登记，或选择保留数据。")
         if warn:
-            ui.note("卸载期间，其他 Mac 将无法通过此登记中心上线。")
+            ui.note(tr("卸载期间，其他 Mac 将无法通过此登记中心上线。"))
 
 
 def _environments() -> list[Path]:
@@ -293,7 +294,7 @@ def uninstall(purge: bool, stop_service) -> None:
         _check_path(saved_token)
         if saved_token.exists() or not old_token.is_file():
             raise MaintenanceError("发现多份令牌或路径异常，请先核对。")
-    ui.step("检查桥接和主机登记…")
+    ui.step(tr("检查桥接和主机登记…"))
     stop_service()
     with hosts.service_lock(), hosts.registry_lock(removing=True):
         _check_registry(purge)
@@ -303,7 +304,7 @@ def uninstall(purge: bool, stop_service) -> None:
             local = hosts.identity()
             if local.get("via") and local.get("registry"):
                 hosts.request("leave")
-        ui.step("移除本机程序和工具注册…")
+        ui.step(tr("移除本机程序和工具注册…"))
         _apply_mcp(edit)
         if save_token:
             saved_token.parent.mkdir(mode=0o700, exist_ok=True)
@@ -321,7 +322,7 @@ def uninstall(purge: bool, stop_service) -> None:
         if source and _owned_source():
             shutil.rmtree(REPO_ROOT)
         elif REPO_ROOT == MANAGED_SOURCE:
-            ui.note("源码副本含本地内容或来源未确认，已保留。")
+            ui.note(tr("源码副本含本地内容或来源未确认，已保留。"))
     for directory in [RUNTIME / "venvs", RUNTIME / "secrets"]:
         with contextlib.suppress(OSError):
             directory.rmdir()
@@ -331,5 +332,5 @@ def uninstall(purge: bool, stop_service) -> None:
                 (DEFAULT_DATA / folder).rmdir()
         with contextlib.suppress(OSError):
             (HOME / "Library/Logs/Jarvis").rmdir()
-        ui.note("手动安装的模型、外部备份和自定义数据目录保留。")
-    ui.done("卸载完成 · 已清理本机默认数据" if purge else "卸载完成 · 已保留本机数据")
+        ui.note(tr("手动安装的模型、外部备份和自定义数据目录保留。"))
+    ui.done(tr("卸载完成 · 已清理本机默认数据") if purge else tr("卸载完成 · 已保留本机数据"))

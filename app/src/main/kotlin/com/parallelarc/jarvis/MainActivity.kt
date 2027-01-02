@@ -13,7 +13,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.parallelarc.jarvis.connection.GlassesService
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.GlassesLink
-import com.parallelarc.jarvis.core.design.JarvisTheme
 import com.parallelarc.jarvis.core.session.LinkState
 import com.parallelarc.jarvis.log.EventLog
 import com.parallelarc.jarvis.phone.askCompanionOnce
@@ -50,7 +49,7 @@ class MainActivity : ComponentActivity() {
         // The mark opens the app where the system splash leaves it, unless the launch goes straight somewhere else.
         val mark = savedInstanceState == null && open == null
         setContent {
-            JarvisTheme { JarvisNav(opens.receiveAsFlow(), mark) }
+            LocalizedJarvisTheme { JarvisNav(opens.receiveAsFlow(), mark) }
         }
         // Connected glasses, with Jarvis in front: the moment to ask for them as companion device.
         lifecycleScope.launch {

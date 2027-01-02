@@ -50,7 +50,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.core.design.Jarvis
-import com.parallelarc.jarvis.core.design.JarvisTheme
+import com.parallelarc.jarvis.LocalizedJarvisTheme
 import com.parallelarc.jarvis.settings.ProgressRing
 import com.parallelarc.jarvis.settings.SIDE
 import com.parallelarc.jarvis.settings.SheetBody
@@ -79,7 +79,7 @@ class ToolkitActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            JarvisTheme {
+            LocalizedJarvisTheme {
                 val progress by toolkit.progress.collectAsState()
                 val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
                 val scope = rememberCoroutineScope()

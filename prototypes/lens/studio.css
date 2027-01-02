@@ -34,6 +34,11 @@ h1,h2,p,dl,dd {margin:0}
 .tools button,#focus,#closeHelp,#quitFocus {padding:9px 12px;font-size:14px;color:#b3bfca;border-radius:9px;white-space:nowrap}
 .tools button:hover,#focus:hover,#closeHelp:hover,#quitFocus:hover,.pad button:hover:not(:disabled) {color:#fff;background:#ffffff0e}
 .tools .divider {margin:0 4px}
+#language {color:var(--accent);font-weight:550}
+html:lang(en) #lens .lines {font-size:27px;letter-spacing:0}
+html:lang(en) #lens .readout {font-size:23px;gap:16px}
+html:lang(en) #lens .copy h2 {font-size:34px}
+html:lang(en) .scene small {font-size:13px}
 #sound[aria-pressed=true] {color:var(--accent)}
 .switch {position:relative;width:30px;height:17px;background:#37404d;border-radius:20px;margin-left:1px}
 .switch::after {content:"";position:absolute;left:3px;top:3px;background:#bdc6d0;width:11px;height:11px;border-radius:50%;transition:transform .2s}
@@ -137,6 +142,16 @@ dd {justify-content:flex-end;gap:6px;color:#8799a9}
  #sound span:not(.switch){display:none}
  .tools button {padding-inline:7px}
  #desk {gap:20px}
+}
+@media(max-width:405px){
+  .topbar {padding-inline:8px}
+  .tools button {padding-inline:5px}
+  #sound .switch {display:none}
+  .scene b {font-size:14px}
+  .scene {grid-template-columns:21px 1fr;padding-inline:6px}
+  .scene svg {width:19px}
+  #enter {padding-inline:10px}
+  .controls {gap:4px}
 }
 body.focus .stage {max-width:none}
 body.focus .optics {width:min(600px,100vw,100svh);height:auto;aspect-ratio:1}

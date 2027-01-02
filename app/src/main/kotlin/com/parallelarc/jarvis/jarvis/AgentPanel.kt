@@ -1,5 +1,7 @@
 package com.parallelarc.jarvis.jarvis
 
+import androidx.compose.ui.res.stringResource
+import com.parallelarc.jarvis.R
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -63,7 +65,7 @@ internal fun AgentPanel(panel: AgentBlock.Panel, terms: List<String>) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(mark(panel.kind), style = Jarvis.type.label, color = c.accent,
+            Text(mark(panel.kindLabel?.let { stringResource(it) } ?: panel.kind), style = Jarvis.type.label, color = c.accent,
                 modifier = Modifier.background(c.accentDim, RoundedCornerShape(8.dp)).padding(horizontal = 9.dp, vertical = 5.dp))
             Text(mark(panel.title), Modifier.weight(1f), style = Jarvis.type.body, color = c.textPrimary)
         }
@@ -77,13 +79,13 @@ internal fun AgentPanel(panel: AgentBlock.Panel, terms: List<String>) {
                     Text(mark(item.label), style = Jarvis.type.label, color = c.accent)
                 }
                 IconButton(enabled = index > 0, onClick = { selected = index - 1 }) {
-                    Icon(JarvisIcons.ChevronLeft, "上一个数据点", tint = if (index > 0) c.textPrimary else c.textTertiary)
+                    Icon(JarvisIcons.ChevronLeft, stringResource(R.string.chat_chart_previous), tint = if (index > 0) c.textPrimary else c.textTertiary)
                 }
                 IconButton(enabled = index < rows.lastIndex, onClick = { selected = index + 1 }) {
-                    Icon(JarvisIcons.Chevron, "下一个数据点", tint = if (index < rows.lastIndex) c.textPrimary else c.textTertiary)
+                    Icon(JarvisIcons.Chevron, stringResource(R.string.chat_chart_next), tint = if (index < rows.lastIndex) c.textPrimary else c.textTertiary)
                 }
             }
-            SeriesPlot(data, index, "${item.label}，${item.value}，第 ${index + 1} 项，共 ${rows.size} 项") { selected = it }
+            SeriesPlot(data, index, stringResource(R.string.chat_chart_item, item.label, item.value, index + 1, rows.size)) { selected = it }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (data.bars && rows.size <= 5 && rows.all { it.label.length <= 4 }) {
                     rows.forEach {
@@ -97,7 +99,7 @@ internal fun AgentPanel(panel: AgentBlock.Panel, terms: List<String>) {
             }
             Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = !expanded }.heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(if (expanded) "收起数据" else "查看全部 ${rows.size} 项数据", Modifier.weight(1f),
+                Text(if (expanded) stringResource(R.string.chat_chart_hide) else stringResource(R.string.chat_chart_show, rows.size), Modifier.weight(1f),
                     color = c.accent, style = Jarvis.type.label)
                 Icon(JarvisIcons.ChevronDown, null, Modifier.size(18.dp).rotate(if (expanded) 180f else 0f), tint = c.accent)
             }

@@ -1,5 +1,7 @@
 package com.parallelarc.jarvis.gallery
 
+import androidx.compose.ui.platform.LocalResources
+import android.content.res.Resources
 import android.text.format.DateFormat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
@@ -20,12 +22,13 @@ val GalleryItem.aspect: Float
 /** "Today", "Yesterday", a weekday within the week, a date within the year, a full date before it. */
 @Composable
 @ReadOnlyComposable
-fun dayTitle(date: LocalDate): String {
-    val locale = LocalConfiguration.current.locales[0]
-    val today = LocalDate.now()
+fun dayTitle(date: LocalDate): String = dayTitle(date, LocalDate.now(), LocalResources.current)
+
+internal fun dayTitle(date: LocalDate, today: LocalDate, resources: Resources): String {
+    val locale = resources.configuration.locales[0]
     val text = when {
-        date == today -> stringResource(R.string.gallery_today)
-        date == today.minusDays(1) -> stringResource(R.string.gallery_yesterday)
+        date == today -> resources.getString(R.string.gallery_today)
+        date == today.minusDays(1) -> resources.getString(R.string.gallery_yesterday)
         date.isAfter(today.minusDays(7)) -> DateTimeFormatter.ofPattern("EEEE", locale).format(date)
         date.year == today.year -> DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, "EEEEdMMMM"), locale).format(date)
         else -> DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(locale, "dMMMMyyyy"), locale).format(date)
@@ -36,8 +39,9 @@ fun dayTitle(date: LocalDate): String {
 @Composable
 @ReadOnlyComposable
 fun clockTime(at: Long): String {
-    val pattern = if (DateFormat.is24HourFormat(LocalContext.current)) "HH:mm" else "h:mm a"
-    return DateTimeFormatter.ofPattern(pattern, LocalConfiguration.current.locales[0]).format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()))
+    val locale = LocalConfiguration.current.locales[0]
+    val pattern = DateFormat.getBestDateTimePattern(locale, if (DateFormat.is24HourFormat(LocalContext.current)) "Hm" else "hm")
+    return DateTimeFormatter.ofPattern(pattern, locale).format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()))
 }
 
 @Composable

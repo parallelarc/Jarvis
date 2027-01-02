@@ -6,7 +6,7 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
-class AgentContentTest {
+class AgentContentTest : LocalizedTest() {
     private val ref = "图1234567890af"
     private val jpg = JarvisChatImage("sample.jpg", ref = ref)
     private val markdown = """

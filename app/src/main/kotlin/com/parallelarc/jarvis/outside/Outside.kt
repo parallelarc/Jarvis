@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.outside
 
+import com.parallelarc.jarvis.AppLanguage
 import android.content.Context
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.GlassesState
@@ -83,7 +84,7 @@ class Outside @Inject constructor(
             connection.state.map { it.target }.distinctUntilChanged().collect { paired.value = readPaired() }
         }
         scope.launch {
-            glimpse.collect {
+            combine(glimpse, AppLanguage.locale) { state, _ -> state }.collect {
                 showWidgets(context, it)
                 GlassesTile.ask(context)
             }

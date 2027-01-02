@@ -66,6 +66,7 @@ class IPv6ListenerTests(unittest.IsolatedAsyncioTestCase):
         ipv6.save(None)
         self.assertIsNone(ipv6.read())
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_cli_persists_only_requested_changes_and_keeps_addresses_out_of_logs(self):
         self.enterContext(patch.object(manage, "RUNTIME", self.root))
         self.enterContext(patch.object(manage, "loaded", return_value=False))

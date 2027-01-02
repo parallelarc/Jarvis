@@ -1,5 +1,7 @@
 package com.parallelarc.jarvis.jarvis
 
+import androidx.compose.ui.res.stringResource
+import com.parallelarc.jarvis.R
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import androidx.compose.foundation.background
@@ -60,6 +62,7 @@ internal fun audioTime(ms: Int): String {
 
 @Composable
 internal fun HistoryPlayback(turn: JarvisChatTurn, bridge: JarvisBridge, resume: ReplayPosition, close: () -> Unit) {
+    val progressDescription = stringResource(R.string.chat_progress)
     val name = turn.audioName
     val colors = Jarvis.colors
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -146,22 +149,22 @@ internal fun HistoryPlayback(turn: JarvisChatTurn, bridge: JarvisBridge, resume:
             }) {
                 Icon(
                     when { failed -> JarvisIcons.Refresh; playing -> JarvisIcons.Pause; else -> JarvisIcons.Play },
-                    when { failed -> "重试回听"; playing -> "暂停回听"; else -> "继续回听" },
+                    when { failed -> stringResource(R.string.chat_retry_replay); playing -> stringResource(R.string.chat_pause_replay); else -> stringResource(R.string.chat_resume_replay) },
                     Modifier.size(23.dp), tint = colors.accent,
                 )
             }
             Text(
                 when {
-                    failed -> "原声暂不可用，点左侧重试"
-                    duration == 0 -> "正在读取原声…"
-                    else -> turn.question.ifBlank { "原始录音" }
+                    failed -> stringResource(R.string.chat_audio_error)
+                    duration == 0 -> stringResource(R.string.chat_audio_loading)
+                    else -> turn.displayQuestion.ifBlank { stringResource(R.string.chat_recording) }
                 },
                 Modifier.weight(1f), style = Jarvis.type.label, color = colors.textPrimary,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             if (duration > 0 && !failed) {
                 Box(
-                    Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = "切换倍速") {
+                    Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = stringResource(R.string.chat_speed)) {
                         speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; else -> 1f }
                         if (playing) play()
                     },
@@ -170,7 +173,7 @@ internal fun HistoryPlayback(turn: JarvisChatTurn, bridge: JarvisBridge, resume:
                     Text(if (speed == 1.5f) "1.5×" else "${speed.toInt()}×", color = colors.accent, style = Jarvis.type.label)
                 }
             }
-            IconButton(onClick = close) { Icon(JarvisIcons.Close, "关闭回听", Modifier.size(18.dp), tint = colors.textSecondary) }
+            IconButton(onClick = close) { Icon(JarvisIcons.Close, stringResource(R.string.chat_stop_replay), Modifier.size(18.dp), tint = colors.textSecondary) }
         }
         if (duration > 0 && !failed) {
             Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically,
@@ -186,7 +189,7 @@ internal fun HistoryPlayback(turn: JarvisChatTurn, bridge: JarvisBridge, resume:
                     },
                     colors = SliderDefaults.colors(thumbColor = colors.accent, activeTrackColor = colors.accent,
                         inactiveTrackColor = colors.control),
-                    modifier = Modifier.weight(1f).semantics { contentDescription = "原声播放进度" },
+                    modifier = Modifier.weight(1f).semantics { contentDescription = progressDescription },
                 )
                 Text(audioTime(duration), style = Jarvis.type.label, color = colors.textSecondary)
             }

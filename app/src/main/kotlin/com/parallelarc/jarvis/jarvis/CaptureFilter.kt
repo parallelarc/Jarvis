@@ -1,5 +1,8 @@
 package com.parallelarc.jarvis.jarvis
 
+import com.parallelarc.jarvis.AppLanguage
+import com.parallelarc.jarvis.appString
+import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.core.media.Capture
 import com.parallelarc.jarvis.core.media.Kept
 import org.json.JSONObject
@@ -52,16 +55,23 @@ internal fun filterCaptures(items: Collection<JSONObject>, request: JSONObject):
     }.sortedWith(compareByDescending<JSONObject> { it.optLong("takenAt") }.thenBy { it.optString("captureId") })
 }
 
-internal fun videoHistoryLabels(videos: JSONArray?): List<String> = buildList {
+/** Keep raw timestamps and duration so cached history can be relabeled without a network request. */
+data class JarvisChatVideo(val takenAt: Long, val durationMs: Long, val exists: Boolean) {
+    internal fun label(): String {
+        val parts = mutableListOf(appString(R.string.chat_video))
+        if (takenAt > 0) {
+            parts += DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, AppLanguage.locale.value).format(takenAt)
+        }
+        if (durationMs > 0) parts += appString(R.string.chat_duration, (durationMs + 500) / 1000)
+        if (!exists) parts += appString(R.string.chat_video_missing)
+        return parts.joinToString(" · ")
+    }
+}
+
+internal fun historyVideos(videos: JSONArray?): List<JarvisChatVideo> = buildList {
     if (videos == null) return@buildList
     for (i in 0 until videos.length()) {
         val video = videos.optJSONObject(i) ?: continue
-        val taken = video.optLong("takenAt")
-        val duration = video.optLong("durationMs")
-        val label = mutableListOf("眼镜视频")
-        if (taken > 0) label += DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(taken)
-        if (duration > 0) label += "${(duration + 500) / 1000} 秒"
-        if (!video.optBoolean("exists", true)) label += "文件不可用"
-        add(label.joinToString(" · "))
+        add(JarvisChatVideo(video.optLong("takenAt"), video.optLong("durationMs"), video.optBoolean("exists", true)))
     }
 }

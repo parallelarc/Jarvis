@@ -1,5 +1,7 @@
 package com.parallelarc.jarvis.jarvis
 
+import com.parallelarc.jarvis.appString
+import com.parallelarc.jarvis.R
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -70,7 +72,7 @@ internal fun paginateLocalHudWithOffsets(
             }
             is AgentBlock.Figure -> {
                 val image = block.attachment(images)
-                val prefix = if (image?.exists == true) "附图" else "图片暂不可用"
+                val prefix = if (image?.exists == true) appString(R.string.chat_figure) else appString(R.string.chat_unavailable)
                 val chunks = wrapHudLineRanges(block.caption, maxCols).chunked(3)
                 chunks.forEachIndexed { i, ranges ->
                     val caption = ranges.joinToString("\n") { block.caption.substring(it.start, it.end) }
@@ -79,7 +81,7 @@ internal fun paginateLocalHudWithOffsets(
                 }
             }
             is AgentBlock.Panel -> {
-                val heading = block.kind + " · " + block.title
+                val heading = (block.kindLabel?.let { appString(it) } ?: block.kind) + " · " + block.title
                 val data = block.series
                 val rows = block.rows
                 val groups = if (data == null || data.bars) rows.chunked(3) else listOf(rows)
@@ -90,7 +92,7 @@ internal fun paginateLocalHudWithOffsets(
                         val max = data.values.indexOf(data.values.max())
                         listOf(0, min, max, rows.lastIndex).distinct().sorted().map(rows::get)
                     }
-                    val title = if (summary.size < group.size) "$heading（节选）" else heading
+                    val title = if (summary.size < group.size) appString(R.string.chat_excerpt, heading) else heading
                     val lines = (listOf(title) + summary.map { it.label + "  " + it.value })
                         .flatMap { line -> wrapHudLineRanges(line, maxCols).map { line.substring(it.start, it.end) } }
                     // If a field is long, keep every word, switching to regular reading pages as needed.
@@ -254,7 +256,7 @@ private fun readingLines(block: AgentBlock.Prose, maxCols: Int): List<ReadingLin
         }
         fence = fenceStart.matchEntire(text)?.groupValues?.get(1).orEmpty()
         if (fence.isNotEmpty()) {
-            add(ReadingLine("[代码详见电脑]", base))
+            add(ReadingLine(appString(R.string.chat_code_see_host), base))
             continue
         }
         val heading = HUD_HEADING_PREFIX.containsMatchIn(text)

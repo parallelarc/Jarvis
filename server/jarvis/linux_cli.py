@@ -1,6 +1,5 @@
 #!/usr/bin/python3 -I
 """Operator command for an installed Linux bridge. No credentials in command lines or output."""
-import argparse
 import contextlib
 import fcntl
 import io
@@ -24,6 +23,7 @@ VENV = ROOT / "venv"
 if __name__ == "__main__" and sys.flags.isolated:
     sys.path.insert(0, str(MANAGER))
 import runtime_setup
+from cli_language import CommandParser, tr
 
 BRIDGE = "jarvis-bridge.service"
 SERVICE_USER = "jarvis"
@@ -92,10 +92,10 @@ def status(action):
     running = active(BRIDGE)
     codex = active("jarvis-codex.service")
     if action == "version":
-        print(read_local("health")["version"] if running else "桥接已停止，无法读取运行版本")
+        print(read_local("health")["version"] if running else tr("桥接已停止，无法读取运行版本"))
         return 0 if running else 1
     if not running:
-        print("Jarvis 桥接已停止，可运行 jarvis start 上线。")
+        print(tr("Jarvis 桥接已停止，可运行 jarvis start 上线。"))
         return 0 if action == "status" else 1
     if os.geteuid() != pwd.getpwnam(SERVICE_USER).pw_uid:
         return run_as_service(action)
@@ -106,36 +106,36 @@ def status(action):
     device = state.get("device") or {}
     sockets = subprocess.check_output(["/usr/bin/ss", "-HtnOi", "state", "established"], text=True, timeout=4)
     print(f"Jarvis  ·  {os.uname().nodename.split('.')[0]}  ·  {health['version']}")
-    phase = {"idle": "空闲", "recording": "收音中", "thinking": "思考中", "speaking": "播报中"}
-    print("桥接    ", "任务进行中" if state.get("pendingWork") else phase.get(state["phase"], "运行中"))
-    print("Codex   ", "运行中" if codex else "已停止")
-    print("手机    ", route_label(state, sockets))
-    print("眼镜上报 ", "已连接" if device.get("glassesConnected") and device.get("phoneConnected") else "未连接")
+    phase = {"idle": tr("空闲"), "recording": tr("收音中"), "thinking": tr("思考中"), "speaking": tr("播报中")}
+    print(tr("桥接    "), tr("任务进行中") if state.get("pendingWork") else phase.get(state["phase"], tr("运行中")))
+    print("Codex   ", tr("运行中") if codex else tr("已停止"))
+    print(tr("手机    "), tr(route_label(state, sockets)))
+    print(tr("眼镜上报 "), tr("已连接") if device.get("glassesConnected") and device.get("phoneConnected") else tr("未连接"))
     healthy = bool(health.get("ok") and state.get("ok") and codex)
     if action == "doctor":
         auth = subprocess.run(["/opt/jarvis/bin/codex", "login", "status"], cwd=HOME,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode == 0
-        checks = {"Codex 登录": auth, "工具执行器 codex-code-mode-host": code_mode_available(),
-                  "主对话绑定": bool(state.get("masterThread", {}).get("threadId")),
-                  "隧道过滤": active("jarvis-filter.service")}
+        checks = {tr("Codex 登录"): auth, tr("工具执行器 codex-code-mode-host"): code_mode_available(),
+                  tr("主对话绑定"): bool(state.get("masterThread", {}).get("threadId")),
+                  tr("隧道过滤"): active("jarvis-filter.service")}
         if os.path.isfile(ENV.parent / "tls/address"):
-            checks["IPv6 入口"] = bool(state.get("endpoints", {}).get("ipv6Url"))
+            checks[tr("IPv6 入口")] = bool(state.get("endpoints", {}).get("ipv6Url"))
         for label, ok in checks.items():
-            print(f"{label}    {'正常' if ok else '请检查'}")
+            print(tr("{label}    {health}", label=label, health=tr("正常") if ok else tr("请检查")))
         healthy &= all(checks.values())
     else:
-        print("\n运行 jarvis --help 查看可用命令。")
+        print(tr("\n运行 jarvis --help 查看可用命令。"))
     return 0 if healthy else 1
 
 
 def manage(action):
     if action in ("stop", "restart") and active(BRIDGE) and run_as_service("_idle") != 0:
-        print("桥接有任务或暂时无法核实空闲状态，请稍后重试。", file=sys.stderr)
+        print(tr("桥接有任务或暂时无法核实空闲状态，请稍后重试。"), file=sys.stderr)
         return 1
     command = {"start": ["enable", "--now"], "stop": ["disable", "--now"], "restart": ["restart"]}[action]
     subprocess.run(["/usr/bin/sudo", "-n", "--", SYSTEMCTL, *command, BRIDGE], check=True, cwd="/")
     if action == "stop":
-        print("桥接已下线，登录和主对话已保留。")
+        print(tr("桥接已下线，登录和主对话已保留。"))
         return 0
     # The previous holder's lease can take up to 30 seconds to expire.
     for _ in range(60):
@@ -145,7 +145,7 @@ def manage(action):
         except (OSError, ValueError):
             pass
         time.sleep(1)
-    print("桥接尚未就绪，请检查 systemctl status jarvis-bridge。", file=sys.stderr)
+    print(tr("桥接尚未就绪，请检查 systemctl status jarvis-bridge。"), file=sys.stderr)
     return 1
 
 
@@ -217,18 +217,18 @@ def prepare_runtime(source, *, test=False):
                "-p", "PrivateTmp=yes", "-p", "NoNewPrivileges=yes", "-p", "RuntimeMaxSec=300",
                "-E", "HOME=/tmp", "-E", "PATH=/opt/jarvis/bin:/usr/bin:/bin",
                "--working-directory", str(source), str(env / "bin/python"), "-B"]
-    checks = [([str(MANAGER / "mcp_check.py"), str(tools / "codex")], "Codex 工具执行器自检")]
+    checks = [([str(MANAGER / "mcp_check.py"), str(tools / "codex")], tr("Codex 工具执行器自检"))]
     if test:
         tests = ["test_linux_bridge", "test_linux_cli", "test_ipv6_listener", "test_jarvis",
                  "test_media_upload", "test_portal_probe"]
         if (source / "test_runtime_setup.py").is_file():
             tests.append("test_runtime_setup")
-        checks.append((["-m", "unittest", *tests], "桥接测试"))
+        checks.append((["-m", "unittest", *tests], tr("桥接测试")))
     for args, label in checks:
         try:
             subprocess.run(sandbox + args, capture_output=True, stdin=subprocess.DEVNULL, check=True, timeout=320)
         except (OSError, subprocess.SubprocessError):
-            raise UpdateError(f"{label}失败，未切换版本。") from None
+            raise UpdateError(tr("{label}失败，未切换版本。", label=label)) from None
     return env
 
 
@@ -297,7 +297,7 @@ def wait_idle(original):
         if state["phase"] == "idle" and not state["pendingWork"] and not state.get("awaitingVoiceAnswer"):
             return thread
         if not announced:
-            print("正在等待桥接空闲，可按 Ctrl+C 取消。", flush=True)
+            print(tr("正在等待桥接空闲，可按 Ctrl+C 取消。"), flush=True)
             announced = True
         time.sleep(2)
 
@@ -362,7 +362,7 @@ def install_release(old, before, release, version, original, env):
             raise UpdateError("升级失败，已恢复原版本。") from None
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
-    print(f"更新完成  {version}  " + ("已验证运行版本和主对话" if thread else "桥接保持离线，下次启动生效"))
+    print(tr("更新完成  {version}  ", version=version) + (tr("已验证运行版本和主对话") if thread else tr("桥接保持离线，下次启动生效")))
 
 
 def update_locked():
@@ -373,16 +373,16 @@ def update_locked():
     original = service_id()
     marker = old / ".revision"
     previous = marker.read_text().strip() if marker.exists() else ""
-    print("正在检查 Jarvis main …", flush=True)
+    print(tr("正在检查 Jarvis main …"), flush=True)
     revision = fetch_main(previous)
     version = "main-" + revision[:12]
     if revision == previous:
         if original and read_local("health").get("version") != version:
             raise UpdateError("已安装最新版，但运行版本不同，请检查 jarvis doctor。")
         ensure_current("update", original)
-        print(f"已是最新版本  {version}" + ("" if original else "  桥接保持离线"))
+        print(tr("已是最新版本  {version}", version=version) + ("" if original else tr("  桥接保持离线")))
         return
-    print(f"正在检查依赖并测试  {version}", flush=True)
+    print(tr("正在检查依赖并测试  {version}", version=version), flush=True)
     stage = Path(tempfile.mkdtemp(prefix=version + "-", dir=RELEASES))
     try:
         env = prepare_release(stage, revision)
@@ -422,7 +422,7 @@ def pair_phone():
     with open("/dev/tty", "w") as tty, open("/dev/tty") as reader:
         for n, (name, _) in enumerate(devices, 1):
             print(n, "".join(c for c in name if c.isprintable()), file=tty)
-        print("首次配对，请选择本人手机编号：", end="", file=tty, flush=True)
+        print(tr("首次配对，请选择本人手机编号："), end="", file=tty, flush=True)
         choice = reader.readline().strip()
     if not choice.isdecimal() or not 1 <= int(choice) <= len(devices):
         raise UpdateError("未确认手机，未启动。")
@@ -492,7 +492,7 @@ def ensure_current(action, original):
         elif original and service_id() == original:
             verify_live()
         else:
-            print("运行环境已就绪，桥接保持离线。")
+            print(tr("运行环境已就绪，桥接保持离线。"))
 
 
 def update(action="update"):
@@ -510,27 +510,27 @@ def update(action="update"):
                 if action in ("start", "restart"):
                     ensure_current(action, "")
                 else:
-                    print("安装完成，桥接保持离线。")
+                    print(tr("安装完成，桥接保持离线。"))
             elif action == "update":
                 update_locked()
             else:
                 ensure_current(action, service_id())
         return 0
     except UpdateError as exc:
-        print(exc, file=sys.stderr)
+        print(tr(str(exc)), file=sys.stderr)
         return 1
     except KeyboardInterrupt:
-        print("已取消更新。", file=sys.stderr)
+        print(tr("已取消更新。"), file=sys.stderr)
         return 130
 
 
 def main():
     if sys.argv[1:] == ["_idle"] and os.geteuid() == pwd.getpwnam(SERVICE_USER).pw_uid:
         return status("_idle")
-    parser = argparse.ArgumentParser(prog="jarvis", description="Jarvis 云端桥接管理")
+    parser = CommandParser(prog="jarvis", description=tr("Jarvis 云端桥接管理"))
     parser.add_argument("action", choices=["status", "doctor", "version", "start", "stop", "restart", "update", "install"],
-                        nargs="?", default="status", help="查看状态、诊断、版本、上线、下线、重启、更新或安装桥接")
-    parser.add_argument("--version", action="store_true", help="显示运行版本")
+                        nargs="?", default="status", help=tr("查看状态、诊断、版本、上线、下线、重启、更新或安装桥接"))
+    parser.add_argument("--version", action="store_true", help=tr("显示运行版本"))
     args = parser.parse_args()
     if args.version:
         return status("version")
@@ -545,4 +545,4 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.SubprocessError):
-        sys.exit("无法完成操作，请检查本机服务状态和管理权限。")
+        sys.exit(tr("无法完成操作，请检查本机服务状态和管理权限。"))

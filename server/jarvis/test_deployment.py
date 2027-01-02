@@ -414,6 +414,7 @@ class DeploymentTests(unittest.TestCase):
                 manage.stop(restarting=True)
             ctl.assert_not_called()
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_status_does_not_display_private_fields(self):
         output = io.StringIO()
         state = {"phase": "idle", "device": {"phoneConnected": True, "glassesConnected": False},

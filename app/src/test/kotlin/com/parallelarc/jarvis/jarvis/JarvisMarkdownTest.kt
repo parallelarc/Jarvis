@@ -5,7 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class JarvisMarkdownTest {
+class JarvisMarkdownTest : LocalizedTest() {
 
     @Test
     fun parsesHeadingsListsQuotesTablesAndStreamingCodeBlocks() {

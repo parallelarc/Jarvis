@@ -13,7 +13,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class Ipv6RouteTest {
+class Ipv6RouteTest : LocalizedTest() {
     private val base = "https://mac.example.org:18770"
     private val cfg = JarvisConfig(serverUrl = base, token = "fixture-only", routing = BridgeRouting.AUTOMATIC)
     private val http = OkHttpClient()
@@ -60,7 +60,7 @@ class Ipv6RouteTest {
         assertNull(cfg.discoverConnection(http, directFailed = true) { null })
         val waiting = cfg.discoverConnection(http, directFailed = true) { DiscoveryResult() }
         assertNull(waiting!!.route)
-        assertTrue(waiting.hint.contains("IPv6"))
+        assertTrue(waiting.hint!!.text().contains("IPv6"))
         val standard = cfg.copy(routing = BridgeRouting.DISCOVERY).discoverConnection(http, false) { DiscoveryResult(tail) }
         assertEquals(tail, standard!!.route)
     }
@@ -82,7 +82,7 @@ class Ipv6RouteTest {
             assertTrue(strict.ipv6Only)
             val failed = strict.discoverConnection(http, directFailed = index == 0) { error("VPN discovery") }!!
             assertTrue(strict.connectionCandidates(failed) { error("manual fallback") }.isEmpty())
-            assertTrue(failed.hint.isNotBlank())
+            assertTrue(failed.hint!!.text().isNotBlank())
             assertTrue(JarvisState(discoveryHint = failed.hint).connectionHint(strict).contains("仅 IPv6"))
         }
         assertEquals("仅 IPv6", only.routingLabel())

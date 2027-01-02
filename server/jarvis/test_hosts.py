@@ -70,6 +70,7 @@ class FirstStartTests(unittest.TestCase):
             self.assertEqual(hosts.request("list")["owner"], "laptop")
             self.assertFalse((self.root / "registry.sqlite3").exists())
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_first_start_with_closed_stdin_needs_no_role_or_alias(self):
         sys.stdin.isatty.return_value = False
         with patch("builtins.input", side_effect=AssertionError("no prompts")):
@@ -89,6 +90,7 @@ class FirstStartTests(unittest.TestCase):
         self.assertFalse((self.root / "registry.sqlite3").exists())
         manage.launchctl.assert_not_called()
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_only_successful_takeover_notifies_the_starting_terminal(self):
         hosts.enroll("main")
         peer = dict(hosts.identity(), name="peer", key=secrets.token_hex(32))
@@ -119,6 +121,7 @@ class FirstStartTests(unittest.TestCase):
         prompt.assert_not_called()
         manage.launchctl.assert_not_called()
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_phone_setup_uses_discovery_only_on_the_default_tailnet_port(self):
         state = {"endpoints": {"macTailscaleIp": "100.64.0.7"}}
         with patch.object(manage, "PORT", 18768):
@@ -129,6 +132,7 @@ class FirstStartTests(unittest.TestCase):
             manage.show_phone_address(state)
         self.assertIn("高级网络设置", "".join(self.output.getvalue().split()))
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_running_start_shows_lan_without_restarting_or_printing_loopback(self):
         hosts.report_start(hosts.Session(secrets.token_hex(32)), coordinated=True)
         manage.loaded.return_value = True
@@ -164,6 +168,7 @@ class RegistryTests(unittest.TestCase):
     def claim(self, client, session, generation=0, op="claim"):
         return self.rpc(client, op, session=session, generation=generation)
 
+    @patch.dict("os.environ", {"JARVIS_LANG": "zh"})
     def test_status_scopes_shared_registry_to_lease_holder(self):
         self.claim(self.peer, self.second)
         output = io.StringIO()

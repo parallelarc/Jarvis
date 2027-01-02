@@ -3,6 +3,15 @@ import Foundation
 import SwiftUI
 import WatchKit
 
+private enum DisplayLanguage: String {
+    case system, zh, en
+
+    func text(_ zh: String, _ en: String, locale: Locale) -> String {
+        let chinese = self == .zh || (self == .system && locale.language.languageCode?.identifier == "zh")
+        return chinese ? zh : en
+    }
+}
+
 /// Complete standalone watchOS SwiftUI client for Jarvis (`jarvisd`).
 /// Supports tap & Apple Watch Double-Tap (`.handGestureShortcut(.primaryAction)`),
 /// fires wrist haptics only after `jarvisd` confirms the glasses microphone is actively recording,
@@ -25,7 +34,10 @@ final class JarvisWatchController: ObservableObject {
     @Published var battery: Int? = nil
     @Published var recordingSec: Double = 0
     @Published var busy: Bool = false
-    @Published var statusNote: String = "准备就绪"
+    enum Notice {
+        case ready, failed, needsToken, active, error(String)
+    }
+    @Published private(set) var notice: Notice = .ready
 
     private var pollTask: Task<Void, Never>?
 
@@ -60,7 +72,7 @@ final class JarvisWatchController: ObservableObject {
             let data = try await request(path: "/api/v1/talk/toggle", method: "POST")
             applySnapshot(data, hapticOnTransition: true)
         } catch {
-            statusNote = "连接失败"
+            notice = .failed
             WKInterfaceDevice.current().play(.failure)
         }
     }
@@ -77,7 +89,7 @@ final class JarvisWatchController: ObservableObject {
 
     func refreshStatus() async {
         guard !token.isEmpty else {
-            statusNote = "请先填入 Token"
+            notice = .needsToken
             return
         }
         if let data = try? await request(path: "/api/v1/status", method: "GET") {
@@ -120,14 +132,9 @@ final class JarvisWatchController: ObservableObject {
             }
         }
         if let err = json["error"] as? String, !err.isEmpty {
-            statusNote = err
+            notice = .error(err)
         } else {
-            switch next {
-            case "recording": statusNote = String(format: "正在听 %.0fs", recordingSec)
-            case "thinking": statusNote = "Jarvis 处理中…"
-            case "speaking": statusNote = "眼镜正在播报"
-            default: statusNote = glassesConnected ? "眼镜在线\(battery.map { " · \($0)%" } ?? "")" : "等待眼镜连接"
-            }
+            notice = .active
         }
     }
 }
@@ -136,13 +143,38 @@ final class JarvisWatchController: ObservableObject {
 struct JarvisWatchView: View {
     @StateObject private var vm = JarvisWatchController()
     @State private var showingSettings = false
+    @AppStorage("displayLanguage") private var language = DisplayLanguage.system
+    @Environment(\.locale) private var locale
+
+    private func text(_ zh: String, _ en: String) -> String {
+        language.text(zh,en,locale: locale)
+    }
+
+    private var statusNote: String {
+        switch vm.notice {
+        case .ready: return text("准备就绪", "Ready")
+        case .failed: return text("连接失败", "Connection failed")
+        case .needsToken: return text("请先填入令牌", "Enter your token")
+        case .error(let detail): return detail
+        case .active:
+            switch vm.phase {
+            case "recording": return String(format: text("正在听 %.0f 秒","Listening %.0fs"), vm.recordingSec)
+            case "thinking": return text("Jarvis 处理中…", "Thinking…")
+            case "speaking": return text("眼镜正在播报", "Speaking")
+            default:
+                guard vm.glassesConnected else { return text("等待眼镜连接", "Waiting for glasses") }
+                return text("眼镜在线","Connected") + (vm.battery.map { " · \($0)%" } ?? "")
+            }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 8) {
-            Text(vm.statusNote)
+            Text(statusNote)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
-                .lineLimit(1)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
 
             Button {
                 Task { await vm.toggleTalk() }
@@ -160,7 +192,7 @@ struct JarvisWatchView: View {
 
             HStack {
                 if vm.phase != "idle" {
-                    Button("取消") {
+                    Button(text("取消", "Cancel")) {
                         Task { await vm.cancelTalk() }
                     }
                     .font(.footnote)
@@ -169,6 +201,7 @@ struct JarvisWatchView: View {
                     showingSettings = true
                 } label: {
                     Image(systemName: "gearshape")
+                        .accessibilityLabel(text("设置","Settings"))
                 }
                 .font(.footnote)
             }
@@ -183,9 +216,9 @@ struct JarvisWatchView: View {
 
     private var primaryLabel: String {
         switch vm.phase {
-        case "recording": return "停止并发送"
-        case "thinking", "speaking": return "打断并重说"
-        default: return "开始对 Jarvis 说"
+        case "recording": return text("停止并发送", "Stop and send")
+        case "thinking", "speaking": return text("打断并重说", "Interrupt")
+        default: return text("开始对 Jarvis 说", "Talk to Jarvis")
         }
     }
 }
@@ -195,12 +228,19 @@ private struct SettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var urlDraft: String = ""
     @State private var tokenDraft: String = ""
+    @AppStorage("displayLanguage") private var language = DisplayLanguage.system
+    @Environment(\.locale) private var locale
 
     var body: some View {
         Form {
-            TextField("Mac URL", text: $urlDraft)
-            TextField("Token", text: $tokenDraft)
-            Button("保存") {
+            Picker(language.text("语言", "Language", locale: locale), selection: $language) {
+                Text(language.text("跟随系统", "Follow system", locale: locale)).tag(DisplayLanguage.system)
+                Text(verbatim: "简体中文").tag(DisplayLanguage.zh)
+                Text(verbatim: "English").tag(DisplayLanguage.en)
+            }
+            TextField(language.text("主机地址", "Host URL", locale: locale), text: $urlDraft)
+            SecureField(language.text("令牌", "Token", locale: locale), text: $tokenDraft)
+            Button(language.text("保存", "Save", locale: locale)) {
                 vm.saveSettings(url: urlDraft, tok: tokenDraft)
                 dismiss()
             }

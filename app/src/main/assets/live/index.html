@@ -42,6 +42,7 @@ h2,p {margin:0}
 #picker > * {flex:none}
 #lens .photo {display:block;width:100%;height:100%;object-fit:contain;background:#000}
 #signal {position:absolute;inset:var(--gutter) 0 auto;z-index:3;text-align:center;color:#ffc179;background:#020509;font-size:26px;line-height:38px}
+#lens.link-lost .lens-head,#lens.link-lost .home .invite {visibility:hidden}
 #body .ink-heading {color:#e9fcff;font-weight:700;letter-spacing:1px}
 #body .ink-marker,#body .ink-strong {color:var(--cyan);font-weight:700}
 #body .ink-code {color:#8ee6ff;font-family:var(--mono)}
@@ -83,7 +84,7 @@ h2,p {margin:0}
     </div>
     <section id="orbPane">
       <canvas class="orb" width="600" height="400"></canvas>
-      <div class="invite"><h2 id="phase">正在连接</h2><p id="caption"></p></div>
+      <div class="invite"><h2 id="phase"></h2><p id="caption"></p></div>
     </section>
     <section id="answer" class="copy" hidden><p class="lines" id="body"></p></section>
     <section id="visual" hidden></section>
@@ -97,7 +98,7 @@ h2,p {margin:0}
     <div id="track" class="timeline" hidden><div></div></div>
   </div>
   <img class="photo" id="picture" alt="" hidden>
-  <div id="signal" hidden>正在重新连接</div>
+  <div id="signal" role="status" hidden></div>
 </main>
 <script>
 /*ORB_JS*/

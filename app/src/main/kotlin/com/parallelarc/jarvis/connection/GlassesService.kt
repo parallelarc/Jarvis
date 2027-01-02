@@ -1,5 +1,7 @@
 package com.parallelarc.jarvis.connection
 
+import com.parallelarc.jarvis.AppLanguage
+import com.parallelarc.jarvis.appString
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
@@ -178,7 +180,7 @@ class GlassesService : Service() {
             return START_NOT_STICKY
         }
 
-        val shown = posted ?: notification(Status(getString(R.string.mood_searching), null, false, null, null))
+        val shown = posted ?: notification(Status(appString(R.string.mood_searching), null, false, null, null))
         // With the microphone type too, Android lets the phone's speech recogniser hear the glasses while Jarvis is in
         // the background (a phone language such as Russian). That type can only be taken while Jarvis is in front, so
         // from the background the service starts without it, and Jarvis's screen adds it on its next resume.
@@ -228,12 +230,15 @@ class GlassesService : Service() {
             }
             notifications = scope.launch {
                 var shown: Shown? = null
-                combine(connection.state, liveNow(), outside.glimpse, jarvis.state) { state, now, glimpse, jState ->
+                var language = AppLanguage.locale.value
+                combine(connection.state, liveNow(), outside.glimpse, jarvis.state, AppLanguage.locale) { state, now, glimpse, jState, locale ->
                     val jNow = jState.takeIf { it.active }?.let { JarvisNow(it.phase, it.recordingStartedWallMs) }
-                    jNow ?: now ?: status(state, glimpse)
-                }.collect { shows ->
-                    // The state changes every few seconds; the notification only when what it says does.
-                    if (shows != shown) {
+                    locale to (jNow ?: now ?: status(state, glimpse))
+                }.collect { (locale, shows) ->
+                    // A language switch also refreshes an ongoing call, broadcast or recording.
+                    if (shows != shown || locale != language) {
+                        if (locale != language) createNotificationChannel(this@GlassesService)
+                        language = locale
                         shown = shows
                         val n = when (shows) {
                             is Status -> notification(shows)
@@ -341,7 +346,7 @@ class GlassesService : Service() {
     private sealed interface Shown
 
     /** What the Live is doing, for the notification. */
-    private data class LiveNow(@StringRes val label: Int, val since: Long, val badge: String) : Shown
+    private data class LiveNow(@StringRes val label: Int, val since: Long, @StringRes val badge: Int) : Shown
 
     /** Active Jarvis voice turn notification for lock-screen control. */
     private data class JarvisNow(val phase: JarvisPhase, val sinceWallMs: Long) : Shown
@@ -351,15 +356,15 @@ class GlassesService : Service() {
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
         val title = when (now.phase) {
-            JarvisPhase.STARTING -> "Jarvis · 正在开启麦克风"
-            JarvisPhase.RECORDING -> "Jarvis · 正在听眼镜收音"
-            JarvisPhase.THINKING -> "Jarvis · 正在主控会话处理"
-            JarvisPhase.SPEAKING -> "Jarvis · 正在向眼镜播报"
+            JarvisPhase.STARTING -> appString(R.string.voice_starting)
+            JarvisPhase.RECORDING -> appString(R.string.voice_recording)
+            JarvisPhase.THINKING -> appString(R.string.voice_thinking)
+            JarvisPhase.SPEAKING -> appString(R.string.voice_speaking)
             JarvisPhase.IDLE -> "Jarvis"
         }
         val builder = Notification.Builder(this, LIVE_CHANNEL_ID)
             .setContentTitle(title)
-            .setContentText("通过眼镜与 Jarvis 对话")
+            .setContentText(appString(R.string.voice_notif))
             .setSmallIcon(R.drawable.ic_stat_jarvis)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_STATUS)
@@ -373,9 +378,9 @@ class GlassesService : Service() {
     private fun liveNow() = combine(live.status, live.since, live.outputs.recording, live.outputs.broadcast.state) { status, since, recording, broadcast ->
         when {
             status.phase == LivePhase.IDLE || status.phase == LivePhase.FAILED -> null
-            recording != null -> LiveNow(R.string.live_notification_recording, recording.since, getString(R.string.live_rec))
-            broadcast.phase == BroadcastPhase.LIVE -> LiveNow(R.string.live_notification_on_air, broadcast.since, getString(R.string.live_on_air))
-            else -> LiveNow(R.string.live_notification_watching, since, getString(R.string.live_badge))
+            recording != null -> LiveNow(R.string.live_notification_recording, recording.since, R.string.live_rec)
+            broadcast.phase == BroadcastPhase.LIVE -> LiveNow(R.string.live_notification_on_air, broadcast.since, R.string.live_on_air)
+            else -> LiveNow(R.string.live_notification_watching, since, R.string.live_badge)
         }
     }.distinctUntilChanged()
 
@@ -384,16 +389,16 @@ class GlassesService : Service() {
         val open = Intent(this, MainActivity::class.java).putExtra(MainActivity.EXTRA_OPEN, MainActivity.OPEN_LIVE)
         val stop = PendingIntent.getService(this, 1, Intent(this, GlassesService::class.java).setAction(ACTION_STOP_LIVE), PendingIntent.FLAG_IMMUTABLE)
         val builder = Notification.Builder(this, LIVE_CHANNEL_ID)
-            .setContentTitle(getString(R.string.live_notification_title))
-            .setContentText(getString(now.label))
+            .setContentTitle(appString(R.string.live_notification_title))
+            .setContentText(appString(now.label))
             .setSmallIcon(R.drawable.ic_stat_jarvis)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_STATUS)
             .setContentIntent(PendingIntent.getActivity(this, 4, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-            .addAction(Notification.Action.Builder(null, getString(R.string.live_stop), stop).build())
+            .addAction(Notification.Action.Builder(null, appString(R.string.live_stop), stop).build())
         if (now.since > 0) builder.setWhen(now.since).setShowWhen(true).setUsesChronometer(true)
         if (Build.VERSION.SDK_INT >= 36) {
-            builder.setShortCriticalText(now.badge)
+            builder.setShortCriticalText(appString(now.badge))
             // setRequestPromotedOngoing exists from Android 16.1.
             if (Build.VERSION.SDK_INT_FULL >= Build.VERSION_CODES_FULL.BAKLAVA_1) builder.setRequestPromotedOngoing(true)
         }
@@ -412,10 +417,10 @@ class GlassesService : Service() {
     private data class Status(val title: String, val glasses: Int?, val charging: Boolean, val case: Int?, val text: String?) : Shown
 
     private fun status(state: GlassesState, glimpse: Glimpse): Status {
-        val title = getString(if (state.diagnosis == Diagnosis.EVICTED) R.string.connection_key_refused else moodWords(glimpse.mood))
+        val title = appString(if (state.diagnosis == Diagnosis.EVICTED) R.string.connection_key_refused else moodWords(glimpse.mood))
         val text = listOfNotNull(
-            glimpse.glasses?.let { getString(if (glimpse.charging) R.string.notify_glasses_charging else R.string.notify_glasses, it) },
-            glimpse.case?.let { getString(R.string.widget_case, it) },
+            glimpse.glasses?.let { appString(if (glimpse.charging) R.string.notify_glasses_charging else R.string.notify_glasses, it) },
+            glimpse.case?.let { appString(R.string.widget_case, it) },
         ).joinToString(" · ").ifEmpty { null }
         return Status(title, glimpse.glasses, glimpse.charging, glimpse.case, text)
     }
@@ -490,7 +495,7 @@ class GlassesService : Service() {
         fun createNotificationChannel(context: Context) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                context.getString(R.string.connection_channel_name),
+                appString(R.string.connection_channel_name),
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 setShowBadge(false)
@@ -500,7 +505,7 @@ class GlassesService : Service() {
             context.getSystemService(NotificationManager::class.java)
                 .createNotificationChannel(channel)
             // A Live Update needs more than low importance; it stays silent all the same.
-            val live = NotificationChannel(LIVE_CHANNEL_ID, context.getString(R.string.live_notification_title), NotificationManager.IMPORTANCE_DEFAULT).apply {
+            val live = NotificationChannel(LIVE_CHANNEL_ID, appString(R.string.live_notification_title), NotificationManager.IMPORTANCE_DEFAULT).apply {
                 setShowBadge(false)
                 setSound(null, null)
                 enableVibration(false)

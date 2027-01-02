@@ -7,9 +7,54 @@
     const t = new Date();
     return String(t.getHours()).padStart(2,'0') + ':' + String(t.getMinutes()).padStart(2,'0');
   };
-  const phases = {home:'有什么可以帮你？', start:'正在唤醒', listen:'正在听', think:'思考中'};
-  const actions = {read:'阅读中', speak:'正在播报', stream:'正在生成', follow:'可直接追问', ask:'正在听，请直接回答'};
-  let frame, painted, stopArt, socket, retry, heartbeat, deadline, hint, suspended = true;
+  const words = {
+    zh:{
+      phases:{home:'有什么可以帮你？', start:'正在唤醒', listen:'正在听', think:'思考中'},
+      actions:{read:'阅读中', speak:'正在播报', stream:'正在生成', follow:'可直接追问', ask:'正在听，请直接回答'},
+      connecting:'正在连接', reconnecting:'正在重新连接', stalled:'仍未连接 · 查看手机', question:'Jarvis 提问',
+      invite:'说出唤醒词，开始对话', waiting:'等待 Jarvis 回复', seconds:' 秒',
+      change:'左右滑动切换', tap:'单击确认', answer:'可直接说', pages:'左右翻页',
+      long:'选项较长，请直接说出答案', more:'正在听 · 可滑动查看其他选项',
+      loading:'正在加载图片…', unavailable:'图片暂不可用', low:'低', high:'高', kinds:{},
+    },
+    en:{
+      phases:{home:'How can I help?', start:'Waking up', listen:'Listening', think:'Thinking'},
+      actions:{read:'Reading', speak:'Speaking', stream:'Writing', follow:'Ask a follow-up', ask:'Listening for your answer'},
+      connecting:'Connecting', reconnecting:'Reconnecting', stalled:'Still offline · Check phone', question:'Jarvis asks',
+      invite:'Say your wake word to start', waiting:'Waiting for Jarvis', seconds:'s',
+      change:'Swipe', tap:'Tap to confirm', answer:'Or speak', pages:'Swipe for more',
+      long:'Please say your answer', more:'Listening · Swipe for options',
+      loading:'Loading image…', unavailable:'Image unavailable', low:'Low', high:'High',
+      kinds:{天气:'Weather', 日程:'Schedule', 价格:'Price', 指标:'Metrics', 趋势:'Trend', 对比:'Comparison'},
+    },
+  };
+  let copy = document.documentElement.lang === 'en' ? words.en : words.zh;
+  const panelKind = kind => Object.prototype.hasOwnProperty.call(copy.kinds,kind) ? copy.kinds[kind] : kind;
+  label('phase',copy.connecting);
+  label('signal',copy.reconnecting);
+  let frame, painted, stopArt, socket, retry, heartbeat, deadline, hint, escalation, suspended = true;
+  // Match LinkNotice.kt. Socket retries, heartbeats and label changes do not reset this interval.
+  const reconnectHintMs = 1800, checkPhoneMs = 12000;
+  let pageLink = 'clear', hostLink = 'clear';
+  function updateSignal() {
+    const stalled = pageLink === 'stalled' || hostLink === 'stalled';
+    const visible = stalled || pageLink === 'retry' || hostLink === 'retry';
+    label('signal',stalled ? copy.stalled : copy.reconnecting);
+    node('lens').classList.toggle('link-lost',visible);
+    show('signal',visible);
+  }
+  function pageLost() {
+    if (hint != null) return;
+    hint = setTimeout(() => { pageLink = 'retry'; updateSignal(); },reconnectHintMs);
+    escalation = setTimeout(() => { pageLink = 'stalled'; updateSignal(); },checkPhoneMs);
+  }
+  function clearPageLoss() {
+    clearTimeout(hint);
+    clearTimeout(escalation);
+    hint = escalation = null;
+    pageLink = 'clear';
+    updateSignal();
+  }
   let lastInput = -Infinity, x0 = null, gap = 250;
   let lastInterrupt = -Infinity, interruptedRevision = null, interruptOnPaint = null;
   const activeModes = new Set(['start','listen','ask','choice','follow','think','stream','speak']);
@@ -59,17 +104,17 @@
         box.style.fontSize = size+'px';
         if (fits()) {
           choiceFits = true;
-          label('action',(options.length > 1 ? '左右滑动切换 · ' : '') + '单击确认' + (frame.gestureOnly ? '' : ' · 可直接说'));
+          label('action',[options.length > 1 && copy.change, copy.tap, !frame.gestureOnly && copy.answer].filter(Boolean).join(' · '));
           return;
         }
       }
     }
     // Never confirm a truncated option. The full question was spoken and remains in the reading deck.
     choiceFits = false;
-    label('question','选项较长，请直接说出答案');
+    label('question',copy.long);
     list.replaceChildren();
     box.style.fontSize = '30px';
-    label('action','正在听 · 可滑动查看其他选项');
+    label('action',copy.more);
   }
   // The phone provides text ranges and normalized values. Never interpret model output as HTML or a URL.
   function styledText(text, visual) {
@@ -128,17 +173,19 @@
       return el;
     };
     if (v.type === 'figure') {
-      const status = item(box,'small',v.loading ? '正在加载图片…' : '图片暂不可用');
+      const status = item(box,'small',v.loading ? copy.loading : copy.unavailable);
       const image = item(box,'img');
       image.hidden = true;
       item(box,'p',v.caption);
       if (/^data:image\/jpeg;base64,[a-z0-9+/=]+$/i.test(v.src || '')) {
-        status.textContent = '正在加载图片…';
+        status.textContent = copy.loading;
+        status.dataset.loading = '1';
         image.onload = image.onerror = e => {
           if (frame !== f) return;
           status.hidden = e.type === 'load';
           image.hidden = !status.hidden;
-          if (!status.hidden) status.textContent = '图片暂不可用';
+          delete status.dataset.loading;
+          if (!status.hidden) status.textContent = copy.unavailable;
           fitVisual();
           report();
         };
@@ -147,7 +194,7 @@
       }
     } else {
       const header = item(box,'header');
-      item(header,'small',v.kind);
+      item(header,'small',panelKind(v.kind));
       item(header,'strong',v.title);
       if (v.type === 'card' || v.type === 'bar') {
         for (const row of v.rows) {
@@ -171,8 +218,8 @@
         const axis = item(box,'footer');
         const lo = v.rows.reduce((a,b) => a.fraction <= b.fraction ? a : b);
         const hi = v.rows.reduce((a,b) => a.fraction >= b.fraction ? a : b);
-        item(axis,'span','低 ' + lo.value);
-        item(axis,'span','高 ' + hi.value);
+        item(axis,'span',copy.low + ' ' + lo.value).dataset.value = lo.value;
+        item(axis,'span',copy.high + ' ' + hi.value).dataset.value = hi.value;
       }
     }
     fitVisual();
@@ -274,6 +321,55 @@
       else ctx.resume().then(start).catch(() => finish('failed'));
     } catch { finish('failed'); }
   }
+  function updateCaption(mode) {
+    const elapsed = Math.floor((Date.now()-waitingSince)/1000);
+    if (mode === 'think' && elapsed >= 3) {
+      label('caption',(frame.text || copy.waiting) + ' · ' + elapsed + copy.seconds);
+    } else label('caption',mode === 'home' ? copy.invite : frame.text);
+  }
+  function updateLabels(mode) {
+    label('title',mode === 'ask' || mode === 'choice' ? copy.question : 'Jarvis');
+    if (copy.phases[mode]) {
+      label('phase',copy.phases[mode]);
+      updateCaption(mode);
+    } else if (mode === 'choice') fitChoices();
+    else {
+      label('action',copy.actions[mode] || '');
+      if (frame.count > 9) label('pager',copy.pages);
+    }
+  }
+  // Language updates never re-enter draw(): keep the socket, page, timer, image and wake audio intact.
+  function localize(state) {
+    if (state.locale !== 'zh' && state.locale !== 'en') return;
+    document.documentElement.lang = state.locale === 'zh' ? 'zh-CN' : 'en';
+    copy = words[state.locale];
+    updateSignal();
+    if (!frame) return label('phase',copy.connecting);
+    const mode = frame.mode.replace(/^guide-/,'');
+    if (mode === 'image' || mode === 'calibrate') return;
+    if (state.revision === frame.revision && typeof state.text === 'string' &&
+        (mode === 'notice' || copy.phases[mode] || (mode === 'choice' && frame.gestureOnly))) {
+      frame.text = state.text;
+      if (mode === 'notice') label('body',frame.text);
+      if (mode === 'choice' && Array.isArray(state.options) && state.options.length === frame.count) {
+        frame.options = state.options;
+      }
+    }
+    updateLabels(mode);
+    if (mode === 'choice') return;
+    const box = node('visual');
+    if (box.hidden) return fitBody();
+    const v = frame.visual, kind = box.querySelector('small');
+    if (v.type === 'figure') {
+      kind.textContent = v.loading || kind.dataset.loading ? copy.loading : copy.unavailable;
+    } else {
+      kind.textContent = panelKind(v.kind);
+      box.querySelectorAll('footer span').forEach((el,i) => {
+        el.textContent = (i ? copy.high : copy.low) + ' ' + el.dataset.value;
+      });
+    }
+    fitVisual();
+  }
   function draw(f) {
     const prev = frame;
     frame = f;
@@ -283,7 +379,7 @@
     const guide = f.mode === 'guide-home' || f.mode === 'guide-read';
     const mode = guide ? f.mode.slice(6) : f.mode;
     node('lens').classList.toggle('guide',guide);
-    const orb = !!phases[mode];
+    const orb = !!copy.phases[mode];
     if (prev?.mode !== f.mode && stopArt) { stopArt(); stopArt = null; }
     const owner = socket;
     const report = () => requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -320,12 +416,9 @@
     show('track',paged && !choice);
     node('surface').className = 'screen' + (orb ? mode === 'home' ? ' home' : ' wait' : '');
     if (paged) node('surface').classList.add('paged');
-    label('title',mode === 'ask' || choice ? 'Jarvis 提问' : 'Jarvis');
     label('detail',paged ? (index + 1) + ' / ' + count : clock());
     if (orb) {
       if (mode === 'think' && (prev?.mode !== 'think' || prev.turn !== f.turn)) waitingSince = Date.now();
-      label('phase',phases[mode]);
-      label('caption', mode === 'home' ? '说出唤醒词，开始对话' : text);
       label('body','');
       if (!stopArt) stopArt = animateOrb(document.querySelector('canvas'),mode,true);
     } else if (choice) {
@@ -333,12 +426,10 @@
       show('wave',!f.gestureOnly);
       node('status').classList.add('live');
       node('pager').replaceChildren();
-      fitChoices();
     } else {
       const v = f.visual?.version === 1 ? f.visual : null;
       styledText(text,v);
       fitBody();
-      label('action',actions[mode] || '');
       const live = ['ask','speak','follow'].includes(mode);
       show('wave',live);
       node('status').classList.toggle('live',live);
@@ -346,14 +437,14 @@
       pager.replaceChildren();
       if (paged) {
         node('track').firstElementChild.style.transform = 'scaleX(' + (index+1)/count + ')';
-        if (count > 9) label('pager', '左右翻页');
-        else for (let i = 0; i < count; i++) {
+        if (count <= 9) for (let i = 0; i < count; i++) {
           const dot = document.createElement('i');
           if (i === index) dot.className = 'active';
           pager.appendChild(dot);
         }
       }
     }
+    updateLabels(mode);
     if (!choice && reading && f.visual?.version === 1 && ['card','line','bar','figure'].includes(f.visual.type)) {
       return displayVisual(f,f.visual,report);
     }
@@ -380,6 +471,8 @@
     const url = new URL('view',location.href);
     url.protocol = 'wss:';
     url.searchParams.set('page',pageId);
+    url.searchParams.set('locale','1');
+    url.searchParams.set('link','1');
     url.searchParams.set('wakeAudio',AudioEngine ? 'web' : 'missing');
     const ws = socket = new WebSocket(url.href);
     lastContact = Date.now();
@@ -391,7 +484,7 @@
     function lost() {
       if (ws !== socket) return;
       disconnect();
-      if (!hint) hint = setTimeout(() => show('signal',true),1800);
+      pageLost();
       retry = setTimeout(connect,gap);
       gap = Math.min(3200,gap*2);
     }
@@ -413,10 +506,19 @@
         return;
       }
       const state = JSON.parse(event.data);
+      if ('bridge' in state) {
+        if (['clear','retry','stalled'].includes(state.bridge)) {
+          hostLink = state.bridge;
+          updateSignal();
+        }
+        return;
+      }
+      if (state.locale) {
+        localize(state);
+        return;
+      }
       gap = 250;
-      clearTimeout(hint);
-      hint = null;
-      show('signal',false);
+      clearPageLoss();
       if (stopWake && state.mode !== 'start' && state.mode !== 'listen') stopWake();
       wakeSound(state);
       draw(state);
@@ -488,8 +590,8 @@
     if (socket && socket.readyState === WebSocket.OPEN) socket.send('hide');
     suspended = true;
     disconnect();
-    clearTimeout(hint);
-    hint = null;
+    hostLink = 'clear';
+    clearPageLoss();
     if (stopArt) stopArt();
     stopArt = null;
   }
@@ -508,8 +610,7 @@
   document.addEventListener('visibilitychange',() => document.hidden ? pause() : resume());
   setInterval(() => {
     if (suspended || document.hidden || frame?.mode !== 'think') return;
-    const seconds = Math.floor((Date.now()-waitingSince)/1000);
-    if (seconds >= 3) label('caption',(frame.text || '等待 Jarvis 回复') + ' · ' + seconds + ' 秒');
+    updateCaption('think');
   },1000);
   setInterval(() => { if (!suspended && frame?.mode !== 'choice' && frame?.count <= 1) label('detail',clock()); },10000);
   resume();

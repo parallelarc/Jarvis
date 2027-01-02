@@ -1,0 +1,28 @@
+<resources>
+    <string name="link_waiting">等待 Tailscale 提供设备地址</string>
+    <string name="link_too_many">Tailscale 设备超过 %1$d 台，已暂停自动查找</string>
+    <string name="link_multiple">多台 Jarvis 在线，请在目标主机执行 jarvis start</string>
+    <string name="link_connecting">正在连接在线主机</string>
+    <string name="link_previous">上次连接的主机暂无响应，正在自动重连。请检查两端网络和 Tailscale</string>
+    <string name="link_lost">设备均未响应，请检查手机网络和 Tailscale。恢复后会自动重连</string>
+    <string name="link_inactive">未找到在线主机，请检查 Tailscale 并确认已运行 jarvis start</string>
+    <string name="link_wait_phone">等待手机连接 Tailscale</string>
+
+    <string name="link_ipv6_connecting">正在通过 IPv6 连接主机</string>
+    <string name="link_ipv6_address">请在高级网络设置中填写 IPv6 直连地址</string>
+    <string name="link_token">请在高级网络设置中检查访问令牌</string>
+    <string name="link_ipv6_retry">IPv6 直连不可用，正在重试</string>
+    <string name="link_tls_unavailable">IPv6 证书不可用，请检查直连设置</string>
+    <string name="link_direct_failed">IPv6 直连失败，%1$s</string>
+    <string name="link_retry">正在重试</string>
+
+    <string name="link_ipv6_reconnect">正在重试 IPv6 直连…</string>
+    <string name="link_discover_again">正在重新查找主机…</string>
+    <string name="link_token_denied">IPv6 认证失败，请检查访问令牌</string>
+    <string name="link_certificate">IPv6 安全连接失败，请检查证书</string>
+    <string name="link_ipv6_unreachable">当前网络无法访问 IPv6，正在重试</string>
+    <string name="link_timeout">IPv6 连接超时，正在重试</string>
+    <string name="link_identity">主机未能核实手机的 Tailscale 身份</string>
+    <string name="link_handshake">主机握手超时，正在自动重连</string>
+    <string name="link_found">已找到主机，连接未就绪，正在自动重试</string>
+</resources>

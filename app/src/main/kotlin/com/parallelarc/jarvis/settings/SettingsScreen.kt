@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.settings
 
+import com.parallelarc.jarvis.AppLanguage
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.scrollable
@@ -181,9 +182,9 @@ fun SettingsScreen(
             item(key = "jarvis") {
                 Column(Modifier.padding(top = 12.dp)) {
                     val macSummary = if (jSt.connected) {
-                        "已连接 · ${jSt.connectionMode()}"
+                        stringResource(R.string.status_link, jSt.connectionMode())
                     } else {
-                        "未连接 · 自动查找中"
+                        stringResource(R.string.status_finding)
                     }
                     NavRow(
                         JarvisIcons.Globe,
@@ -194,7 +195,7 @@ fun SettingsScreen(
                     NavRow(
                         JarvisIcons.Bolt,
                         stringResource(R.string.reasoning_effort_title),
-                        reasoningEffort.label,
+                        stringResource(reasoningEffort.label),
                         onClick = { pickingReasoning = true },
                     )
                     NavRow(
@@ -228,6 +229,7 @@ fun SettingsScreen(
                         lastBackup?.let { stringResource(R.string.backup_sum_last, dateWords(it)) } ?: stringResource(R.string.backup_sum_never),
                         onClick = { open(BackupKey()) },
                     )
+                    AppLanguageRow()
                     NavRow(JarvisIcons.Pulse, stringResource(R.string.advanced_title), null, onClick = { open(AdvancedKey) })
                     val version = BuildConfig.VERSION_NAME
                     NavRow(
@@ -270,12 +272,12 @@ fun SettingsScreen(
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 26.dp).graphicsLayer { alpha = 1f - (scrollFold * 2.5f).coerceIn(0f, 1f) },
             )
         }
-        TopBar("我的", showBack = false)
+        TopBar(stringResource(R.string.nav_profile), showBack = false)
     }
     if (pickingReasoning) {
         ChoiceSheet(
             title = stringResource(R.string.reasoning_effort_title),
-            options = CodexReasoningEffort.entries.map { Triple(it, it.label, it.detail) },
+            options = CodexReasoningEffort.entries.map { Triple(it, stringResource(it.label), stringResource(it.detail)) },
             selected = reasoningEffort,
             onPick = { picked ->
                 host.haptics.tick(0.45f, touch = true)
@@ -294,7 +296,7 @@ fun placeOf(topic: Topic): NavKey = when (topic) {
     else -> TopicKey(topic.name)
 }
 
-/** The exact top-level destinations exposed on the Profile ("我的") screen for a given product. */
+/** The exact top-level destinations exposed on the Profile (stringResource(R.string.nav_profile)) screen for a given product. */
 internal fun profilePages(product: Int?): List<NavKey> = buildList {
     add(AssistantSettingsKey)
     add(WakeWordKey)
@@ -311,4 +313,4 @@ private val STRIP = 148.dp
 /** Under the folded pair, before the sheet. */
 private val STRIP_GAP = 20.dp
 
-internal fun dateWords(at: Long): String = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(at))
+internal fun dateWords(at: Long): String = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(AppLanguage.locale.value).withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(at))

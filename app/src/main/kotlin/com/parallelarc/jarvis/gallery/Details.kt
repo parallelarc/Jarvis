@@ -126,7 +126,10 @@ fun Details(item: GalleryItem, originals: File?, modifier: Modifier) {
                     }.heightIn(min = 48.dp).padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val name by produceState(PlaceNames.cached(lat, lon), lat, lon) { if (value == null) value = PlaceNames.of(context, lat, lon) }
+                    val name by produceState(PlaceNames.cached(lat, lon), lat, lon, locale) {
+                        value = PlaceNames.cached(lat, lon)
+                        if (value == null) value = PlaceNames.of(context, lat, lon)
+                    }
                     Icon(JarvisIcons.Pin, null, Modifier.size(16.dp), tint = colors.textSecondary)
                     Spacer(Modifier.width(6.dp))
                     Text(listOfNotNull(name, String.format(Locale.ROOT, "%.5f, %.5f", lat, lon)).joinToString(" · "), style = Jarvis.type.label, color = colors.textPrimary)

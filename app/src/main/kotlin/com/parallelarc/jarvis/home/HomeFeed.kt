@@ -321,7 +321,7 @@ fun MomentCard(moment: List<PhoneShot>, onOpen: (PhoneShot) -> Unit, modifier: M
     val photos = moment.count { !it.video }
     val videos = moment.size - photos
     val now = rememberNow()
-    val day = remember(cover.takenAt, now / 60_000) { momentDay(context, cover.takenAt, now) }
+    val day = remember(context, cover.takenAt, now / 60_000) { momentDay(context, cover.takenAt, now) }
     Column(
         modifier
             .clip(RoundedCornerShape(CARD_RADIUS))

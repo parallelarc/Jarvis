@@ -1,0 +1,111 @@
+<resources>
+    <string name="chat_reset_title">清空 Codex 上下文？</string>
+    <string name="chat_reset_detail">下一问将从新对话开始，不再沿用前文。原来的对话记录、照片和录音仍可查看。</string>
+    <string name="chat_reset_confirm">确认清空</string>
+    <string name="chat_results">搜索结果</string>
+    <string name="chat_previous">上一条结果</string>
+    <string name="chat_next">下一条结果</string>
+    <string name="chat_search_hint">搜索提问、回答和操作</string>
+    <string name="chat_offline">离线</string>
+    <string name="chat_syncing">正在同步</string>
+    <string name="chat_failed">同步失败</string>
+    <plurals name="chat_result_count">
+        <item quantity="other">%1$d 条结果 · 已载入 %2$d 条</item>
+    </plurals>
+    <string name="chat_older">载入更早记录</string>
+    <string name="chat_loading">正在读取记录…</string>
+    <string name="chat_no_match">没有匹配的对话，试试其他关键词</string>
+    <string name="chat_no_cache">暂无本地记录，连接主机后会自动同步</string>
+    <string name="chat_no_sync">暂时无法同步对话</string>
+    <string name="chat_empty">通过眼镜与 Jarvis 对话后，可在这里查看记录</string>
+    <string name="chat_clear_filters">清除筛选</string>
+    <string name="chat_resync">重新同步</string>
+    <string name="chat_connection">连接设置</string>
+    <string name="chat_latest">回到最新</string>
+    <string name="chat_saved">离线 · 本地记录</string>
+    <string name="chat_sync_failed">同步失败 · 本地记录</string>
+    <string name="chat_connected">主机已连接</string>
+    <string name="chat_recent">近期 %1$d 条</string>
+    <string name="chat_resetting">清空中…</string>
+    <string name="chat_reset">清空上下文</string>
+    <string name="chat_search">搜索对话记录</string>
+    <string name="chat_refresh">刷新对话记录</string>
+    <string name="chat_context">查看前后对话</string>
+    <string name="chat_photo_question">附图提问</string>
+    <string name="chat_jarvis_answer">Jarvis 回答</string>
+    <string name="chat_contains_audio">有原声</string>
+    <string name="chat_contains_image">有图片</string>
+    <string name="chat_focus">当前结果</string>
+    <string name="chat_visual">第一视角画面</string>
+    <string name="chat_stop_replay">关闭回听</string>
+    <string name="chat_replay">回听原声</string>
+    <string name="chat_copy_question">复制提问</string>
+    <string name="chat_collapse">收起工具详情</string>
+    <string name="chat_expand">展开工具详情</string>
+    <string name="chat_copy_answer">复制回答</string>
+    <string name="chat_thinking">正在思考…</string>
+    <string name="chat_image_sync">正在同步图片…</string>
+    <string name="chat_image_missing">未收到这张图片</string>
+    <string name="chat_image">对话附图</string>
+    <string name="chat_image_gone">图片已失效</string>
+    <string name="chat_tap_retry">点按重试</string>
+    <string name="chat_preview">高清预览</string>
+    <string name="chat_preview_error">图片加载失败，请检查主机连接</string>
+    <string name="chat_preview_loading">正在加载高清图像…</string>
+
+    <string name="chat_retry_replay">重试回听</string>
+    <string name="chat_pause_replay">暂停回听</string>
+    <string name="chat_resume_replay">继续回听</string>
+    <string name="chat_audio_error">原声暂不可用，点左侧重试</string>
+    <string name="chat_audio_loading">正在读取原声…</string>
+    <string name="chat_recording">原始录音</string>
+    <string name="chat_speed">切换倍速</string>
+    <string name="chat_progress">原声播放进度</string>
+
+    <string name="chat_all">全部</string>
+    <string name="chat_voice">原声</string>
+    <string name="chat_images">图片</string>
+    <string name="chat_videos">视频</string>
+    <string name="chat_actions">操作</string>
+    <string name="chat_month_day">M月d日</string>
+    <string name="chat_year_date">yyyy年M月d日</string>
+
+    <string name="chat_reset_done">已清空上下文，下一问将从新对话开始</string>
+    <string name="chat_reset_busy">Jarvis 正在处理任务，请空闲后再试</string>
+    <string name="chat_reset_changed">当前对话已变化，请重新确认</string>
+    <string name="chat_reset_offline">请先连接 Jarvis 主机</string>
+    <string name="chat_reset_unsupported">请先更新 Jarvis 主机</string>
+    <string name="chat_reset_failed">清空失败，已保留当前对话</string>
+    <string name="chat_reset_unknown">未收到清空结果，请检查连接</string>
+
+    <string name="chat_video">眼镜视频</string>
+    <string name="chat_duration">%1$d 秒</string>
+    <string name="chat_video_missing">文件不可用</string>
+    <string name="chat_recorded_question">语音指令</string>
+    <string name="chat_recorded_seconds">语音指令 (%1$ss)</string>
+    <string name="chat_running">正在执行命令</string>
+    <string name="chat_modifying">正在修改文件</string>
+    <string name="chat_searching">正在检索网页</string>
+    <string name="chat_calling">正在调用工具</string>
+    <string name="chat_retrying">Jarvis 正在重试</string>
+    <string name="chat_tool_web">网页检索</string>
+    <string name="chat_panel_weather">天气</string>
+    <string name="chat_panel_schedule">日程</string>
+    <string name="chat_panel_price">价格</string>
+    <string name="chat_panel_metrics">指标</string>
+    <string name="chat_panel_trend">趋势</string>
+    <string name="chat_panel_comparison">对比</string>
+
+    <string name="chat_chart_previous">上一个数据点</string>
+    <string name="chat_chart_next">下一个数据点</string>
+    <string name="chat_chart_item">%1$s，%2$s，第 %3$d 项，共 %4$d 项</string>
+    <string name="chat_chart_hide">收起数据</string>
+    <string name="chat_chart_show">查看全部 %1$d 项数据</string>
+
+    <string name="chat_figure_caption">附图 · %1$s</string>
+
+    <string name="chat_figure">附图</string>
+    <string name="chat_unavailable">图片暂不可用</string>
+    <string name="chat_excerpt">%1$s（节选）</string>
+    <string name="chat_code_see_host">[代码详见电脑]</string>
+</resources>

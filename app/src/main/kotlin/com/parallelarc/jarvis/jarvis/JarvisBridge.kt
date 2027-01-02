@@ -1,5 +1,8 @@
 package com.parallelarc.jarvis.jarvis
 
+import com.parallelarc.jarvis.appString
+import androidx.annotation.StringRes
+import com.parallelarc.jarvis.R
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -110,13 +113,13 @@ enum class JarvisPhase { IDLE, STARTING, RECORDING, THINKING, SPEAKING }
 /** User-selectable Codex reasoning effort for the persistent Jarvis master conversation. */
 enum class CodexReasoningEffort(
     val wire: String,
-    val label: String,
-    val detail: String,
+    @StringRes val label: Int,
+    @StringRes val detail: Int,
 ) {
-    LOW("low", "轻度", "响应最快，适合日常简单问答"),
-    MEDIUM("medium", "均衡", "默认推荐，兼顾响应速度与思考深度"),
-    HIGH("high", "深度", "适合复杂分析、代码排查与方案规划"),
-    XHIGH("xhigh", "极深", "最高推理强度，思考耗时会明显变长"),
+    LOW("low", R.string.reasoning_low, R.string.reasoning_low_hint),
+    MEDIUM("medium", R.string.reasoning_medium, R.string.reasoning_medium_hint),
+    HIGH("high", R.string.reasoning_high, R.string.reasoning_high_hint),
+    XHIGH("xhigh", R.string.reasoning_xhigh, R.string.reasoning_xhigh_hint),
     ;
 
     companion object {
@@ -138,6 +141,20 @@ internal fun reasoningPreferenceUpdate(msg: JSONObject): String? {
     return CodexReasoningEffort.entries.firstOrNull { it.wire == value }?.wire
 }
 
+/** Labels under the bridge activity field are not a transcript or the assistant's answer. */
+internal fun activityLabel(label: String): Int? = when (label) {
+    "", "Jarvis 思考中" -> R.string.chat_thinking
+    "正在执行命令" -> R.string.chat_running
+    "正在修改文件" -> R.string.chat_modifying
+    "正在检索网页" -> R.string.chat_searching
+    "正在调用工具" -> R.string.chat_calling
+    "Jarvis 正在重试" -> R.string.chat_retrying
+    else -> null
+}
+
+// The bridge uses these exact placeholders only when a voice turn has no transcript.
+private val recordedPlaceholder = Regex("""语音指令(?: \((\d+\.\d)s\))?""")
+
 data class JarvisChatImage(
     val filename: String,
     val exists: Boolean = true,
@@ -149,14 +166,24 @@ data class JarvisChatTurn(
     val question: String,
     val answer: String,
     val images: List<JarvisChatImage> = emptyList(),
-    val videoLabels: List<String> = emptyList(),
+    val videos: List<JarvisChatVideo> = emptyList(),
     val tools: List<String> = emptyList(),
     val audioName: String = "",
     val hasVisualContext: Boolean = false,
     val streaming: Boolean = false,
     val activity: String = "",
     val startedAtMs: Long? = null,
-)
+    val voiceSubmission: Boolean = false,
+) {
+    val displayQuestion: String get() {
+        if (audioName.isBlank() && !voiceSubmission) return question
+        val match = recordedPlaceholder.matchEntire(question) ?: return question
+        val seconds = match.groups[1]?.value ?: return appString(R.string.chat_recorded_question)
+        return appString(R.string.chat_recorded_seconds, seconds)
+    }
+
+    val videoLabels: List<String> get() = videos.map(JarvisChatVideo::label)
+}
 
 enum class BridgeRouting { DISCOVERY, AUTOMATIC, IPV6_ONLY }
 
@@ -201,10 +228,16 @@ data class JarvisConfig(
     val configured: Boolean get() = isValidJarvisServerUrl(serverUrl) && (token.isNotBlank() || isTailscaleTarget)
 }
 
+// Stable local error codes also survive relabeling while a turn is in flight.
+internal const val OPTION_NOT_DELIVERED = "OPTION_NOT_DELIVERED"
+internal const val GLASSES_CAPTURE_INTERRUPTED = "GLASSES_CAPTURE_INTERRUPTED"
+internal const val ACCESS_DENIED = "BRIDGE_ACCESS_DENIED"
+internal const val PLAYBACK_FAILED = "JARVIS_PLAYBACK_FAILED"
+
 data class JarvisState(
     val connectedUrl: String = "",
     val connectedMacName: String = "",
-    val discoveryHint: String = "",
+    val discoveryHint: ConnectionHint? = null,
     val autoConnected: Boolean = false,
     val ipv6Connected: Boolean = false,
     val phase: JarvisPhase = JarvisPhase.IDLE,
@@ -216,7 +249,7 @@ data class JarvisState(
     val transcript: String = "",
     val lastAnswerSummary: String = "",
     val lastError: String = "",
-    val masterThreadName: String = "Jarvis · 眼镜主控",
+    val masterThreadName: String = "Jarvis",
     val masterThreadId: String = "",
     val reasoningEffort: String = CodexReasoningEffort.DEFAULT.wire,
     val macLanUrl: String = "",
@@ -244,7 +277,7 @@ data class JarvisState(
         macIpv6Url = "",
     )
 
-    val playbackError: String? get() = lastError.takeIf { it.startsWith("语音播报") || it.startsWith("语音播放") }
+    val playbackError: String? get() = lastError.takeIf { it == PLAYBACK_FAILED }
     val active: Boolean get() = phase != JarvisPhase.IDLE
     val hasMultiPageHud: Boolean get() = hudShowingDeck && hudPageCount > 1
 }
@@ -367,6 +400,8 @@ class JarvisBridge @Inject constructor(
 
     private val _state = MutableStateFlow(JarvisState(reasoningEffort = _config.value.reasoningEffort))
     val state: StateFlow<JarvisState> = _state.asStateFlow()
+    private val _linkNotice = MutableStateFlow(LinkNotice.CLEAR)
+    internal val linkNotice = _linkNotice.asStateFlow()
 
     private val presentation = GlassesPresentation()
     private val voiceOutbox = VoiceOutbox(java.io.File(context.noBackupFilesDir, "voice-outbox"))
@@ -421,6 +456,7 @@ class JarvisBridge @Inject constructor(
     @Volatile private var activeTurnEndpointer: PhoneAudioTurnRecorder? = null
     @Volatile private var micHudTicker: Job? = null
     @Volatile private var lastVoiceDisplayLabel: String = ""
+    @Volatile private var lastVoiceTurn: String = ""
     @Volatile private var pendingVoiceUpload: PendingVoiceUpload? = null
     @Volatile private var voiceTiming: VoiceTiming? = null
 
@@ -483,6 +519,23 @@ class JarvisBridge @Inject constructor(
     private var watchingDevice = false
 
     init {
+        // Losing the phone's host route and losing the foreground lens page are separate outages.
+        // Keep the phone diagnostics visible, without marking an intentional exit or sleep as a fault.
+        val pageNotice = MutableStateFlow(LinkNotice.CLEAR)
+        scope.launch {
+            combine(_config, _state) { cfg, state ->
+                cfg.enabled && (cfg.configured || cfg.autoDiscover && voiceDestination.isNotBlank()) && !state.connected
+            }.reportInterruption(liveLens.hostNotice)
+        }
+        scope.launch {
+            combine(liveLens.pageInterrupted, connection.state, virtualBand.state, _config) { lost, _, _, cfg ->
+                lost && cfg.enabled && cfg.hudEnabled && hasGlasses() && !virtualBand.displayAsleep
+            }.reportInterruption(pageNotice)
+        }
+        scope.launch {
+            combine(liveLens.hostNotice, pageNotice) { host, page -> maxOf(host, page) }
+                .collect { _linkNotice.value = it }
+        }
         liveLens.preview = { turn, photo ->
             fun belongs() = _history.value.any { it.turnId == turn && photo in it.images }
             if (!belongs()) null else loadChatPhoto(photo.filename)?.takeIf { belongs() }?.let { lensPreview(it) }
@@ -677,7 +730,7 @@ class JarvisBridge @Inject constructor(
                     audioName = o.optString("audioName"),
                     startedAtMs = o.optLong("startedAtMs").takeIf { it in 1_000_000_000_000L..9_999_999_999_999L },
                     images = parseChatImages(o.optJSONArray("images")),
-                    videoLabels = videoHistoryLabels(o.optJSONArray("videos")),
+                    videos = historyVideos(o.optJSONArray("videos")),
                     tools = parseStringList(o.optJSONArray("tools")),
                     hasVisualContext = o.optBoolean("hasVisualContext", false),
                     streaming = o.optString("status") == "inProgress",
@@ -705,6 +758,7 @@ class JarvisBridge @Inject constructor(
                     parsed.add(
                         JarvisChatTurn(
                             turnId = activeTid,
+                            voiceSubmission = activeTid == lastVoiceTurn,
                             question = activeQ,
                             answer = activeA,
                             images = activeImages,
@@ -822,8 +876,8 @@ class JarvisBridge @Inject constructor(
         stopLocalMic()
         if (socket?.send(event.toString()) != true) {
             consumeVoiceConversationTurn(tid)
-            _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = "选项未送达，请重新提问") }
-            showTransientHud("选项未送达，请重新提问")
+            _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = OPTION_NOT_DELIVERED) }
+            showTransientHud(R.string.link_option_failed)
             return true
         }
         _state.update { it.copy(phase = JarvisPhase.THINKING, lastError = "") }
@@ -850,7 +904,7 @@ class JarvisBridge @Inject constructor(
                     requestHudPage("goto", state.hudPageIndex)
                 } else {
                     stopPresentation(tid)
-                    showTransientHud(if (state.phase == JarvisPhase.THINKING) "○ 已退出等待" else "○ 已停止朗读")
+                    showTransientHud(if (state.phase == JarvisPhase.THINKING) R.string.lens_stopped_waiting else R.string.lens_stopped_reading)
                 }
             }
             JarvisPhase.IDLE -> return false
@@ -1267,7 +1321,7 @@ class JarvisBridge @Inject constructor(
         socket = null
         phoneFiles = null
         connectedRoute = null
-        _state.update { it.withRoute(null).copy(discoveryHint = "", lastError = "") }
+        _state.update { it.withRoute(null).copy(discoveryHint = null, lastError = "") }
         val cfg = _config.value
         if (!cfg.enabled || (!cfg.autoDiscover && !cfg.configured)) {
             _state.update { it.copy(phase = JarvisPhase.IDLE) }
@@ -1285,7 +1339,7 @@ class JarvisBridge @Inject constructor(
         }
         val cfg = _config.value
         if (cfg.autoDiscover) {
-            val hint = if (cfg.ipv6Only) "正在重试 IPv6 直连…" else "正在重新查找 Mac…"
+            val hint = if (cfg.ipv6Only) ConnectionHint(R.string.link_ipv6_reconnect) else ConnectionHint(R.string.link_discover_again)
             _state.update { it.copy(discoveryHint = hint, lastError = "") }
         }
         networkHints?.notifyChange()
@@ -1509,7 +1563,7 @@ class JarvisBridge @Inject constructor(
                             socket = webSocket
                             hello.complete(Handshake.READY)
                             internetProbes.forEach { it.online(webSocket, msg.optBoolean("lensPortal")) }
-                            _state.update { it.withRoute(route, msg).copy(discoveryHint = "", lastError = "") }
+                            _state.update { it.withRoute(route, msg).copy(discoveryHint = null, lastError = "") }
                         }
                         eventLog.add("Bridge: ready via $path")
                         pushDeviceState(webSocket, initial = true)
@@ -1567,17 +1621,17 @@ class JarvisBridge @Inject constructor(
                     _state.update {
                         when {
                             cfg.ipv6Only -> it.copy(discoveryHint = when (result) {
-                                Handshake.DENIED -> "IPv6 认证失败，请检查访问令牌"
-                                Handshake.TLS_ERROR -> "IPv6 安全连接失败，请检查证书"
-                                Handshake.NO_IPV6 -> "当前网络无法访问 IPv6，正在重试"
-                                Handshake.TIMEOUT -> "IPv6 连接超时，正在重试"
-                                else -> "IPv6 直连不可用，正在重试"
+                                Handshake.DENIED -> ConnectionHint(R.string.link_token_denied)
+                                Handshake.TLS_ERROR -> ConnectionHint(R.string.link_certificate)
+                                Handshake.NO_IPV6 -> ConnectionHint(R.string.link_ipv6_unreachable)
+                                Handshake.TIMEOUT -> ConnectionHint(R.string.link_timeout)
+                                else -> ConnectionHint(R.string.link_ipv6_retry)
                             })
-                            !route.discovered && result == Handshake.DENIED -> it.copy(lastError = "Token 校验失败")
+                            !route.discovered && result == Handshake.DENIED -> it.copy(lastError = ACCESS_DENIED)
                             !route.discovered -> it
-                            result == Handshake.DENIED -> it.copy(discoveryHint = "Mac 未能核实手机的 Tailscale 身份")
-                            result == Handshake.TIMEOUT -> it.copy(discoveryHint = "Mac 握手超时，正在自动重连")
-                            else -> it.copy(discoveryHint = "已找到 Mac，连接未就绪，正在自动重试")
+                            result == Handshake.DENIED -> it.copy(discoveryHint = ConnectionHint(R.string.link_identity))
+                            result == Handshake.TIMEOUT -> it.copy(discoveryHint = ConnectionHint(R.string.link_handshake))
+                            else -> it.copy(discoveryHint = ConnectionHint(R.string.link_found))
                         }
                     }
                 }
@@ -1821,12 +1875,12 @@ class JarvisBridge @Inject constructor(
                 _history.update { list -> list.filterNot { it.turnId == "pending-$tid" } }
                 if (_state.value.turnId == tid && _state.value.phase == JarvisPhase.THINKING) {
                     val reason = if (msg.optString("error") == "QUESTION_EXPIRED") {
-                        "询问已结束，请重新发起"
+                        R.string.lens_expired
                     } else {
-                        "录音未送达，请重试"
+                        R.string.lens_retry_upload
                     }
-                    _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = reason) }
-                    showTransientHud("! $reason")
+                    _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = msg.optString("error").ifBlank { "voice_not_delivered" }) }
+                    showTransientHud(reason)
                 }
             }
             "mic.stop" -> {
@@ -1883,7 +1937,11 @@ class JarvisBridge @Inject constructor(
                     val current = _state.value
                     if (_config.value.hudEnabled && current.phase == JarvisPhase.THINKING && current.turnId == target &&
                         presentation.allows(target) && streamedAnswerTurnId != target && !localHudManualOverride
-                    ) showFrame(LensFrame("think", waiting, turn = target))
+                    ) {
+                        val resource = activityLabel(waiting)
+                        showFrame(if (resource == null) LensFrame("think", waiting, turn = target)
+                            else systemFrame("think", resource, turn = target))
+                    }
                     return
                 }
                 val action = msg.optString("pageAction")
@@ -1973,13 +2031,13 @@ class JarvisBridge @Inject constructor(
                     _history.update { cur ->
                         val withoutPending = cur.filterNot { it.turnId == "pending-$tid" }
                         val idx = withoutPending.indexOfFirst { it.turnId == tid }
-                        val prev = withoutPending.getOrNull(idx) ?: JarvisChatTurn(tid, q, "")
+                        val prev = withoutPending.getOrNull(idx) ?: JarvisChatTurn(tid, q, "", voiceSubmission = tid == lastVoiceTurn)
                         val entry = prev.copy(
                             question = if (prev.audioName.isNotBlank()) prev.question else q.ifBlank { prev.question },
                             images = imgs.ifEmpty { prev.images },
                             hasVisualContext = prev.hasVisualContext || imgs.isNotEmpty(),
                             streaming = true,
-                            activity = "Jarvis 思考中",
+                            activity = "",
                         )
                         if (idx >= 0) {
                             withoutPending.toMutableList().also { it[idx] = entry }
@@ -2023,6 +2081,7 @@ class JarvisBridge @Inject constructor(
                         } else {
                             cur + JarvisChatTurn(
                                 turnId = tid,
+                                voiceSubmission = tid == lastVoiceTurn,
                                 question = _state.value.transcript.ifBlank { lastVoiceDisplayLabel },
                                 answer = textSoFar,
                                 streaming = true,
@@ -2079,6 +2138,7 @@ class JarvisBridge @Inject constructor(
                             addedNew = true
                             withoutPending + JarvisChatTurn(
                                 turnId = tid,
+                                voiceSubmission = tid == lastVoiceTurn,
                                 question = q,
                                 answer = fullAns,
                                 images = imgs,
@@ -2416,7 +2476,7 @@ class JarvisBridge @Inject constructor(
             consumeVoiceConversationTurn(turnId)
             if (_state.value.turnId == turnId) _state.update { it.copy(phase = JarvisPhase.IDLE) }
             socket?.send(JSONObject().put("type", "mic.cancelled").put("turnId", turnId).put("reason", "no_speech").toString())
-            if (!isFollowUp) showTransientHud("请先在手机「我的 → 唤醒词」设置语音验证")
+            if (!isFollowUp) showTransientHud(R.string.lens_setup)
             return
         }
         val opening = when {
@@ -2543,7 +2603,7 @@ class JarvisBridge @Inject constructor(
                     _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = code) }
                     socket?.send(JSONObject().put("type", "mic.error").put("turnId", turnId).put("error", code).toString())
                     stopLocalMic()
-                    if (!isFollowUp) showTransientHud("! 眼镜收音失败，请重新唤醒")
+                    if (!isFollowUp) showTransientHud(R.string.lens_mic)
                 }
             } finally {
                 onsetFrames.cancel()
@@ -2685,7 +2745,7 @@ class JarvisBridge @Inject constructor(
                 socket?.send(
                     JSONObject().put("type", "mic.cancelled").put("turnId", turnId).put("reason", "cancelled").toString(),
                 )
-                showTransientHud("○ 已取消")
+                showTransientHud(R.string.lens_cancelled)
             }
             VoiceTurnEnd.NO_SPEECH -> cancelVoiceTurnWithoutSpeech(turnId, capture, wasFollowUp = wasFollowUp)
             VoiceTurnEnd.SUBMIT -> {
@@ -2737,7 +2797,7 @@ class JarvisBridge @Inject constructor(
                             ) VoiceCheck.UNAVAILABLE else verdict
                             Log.i("JarvisVoice", "local check=${check.name} confirmed=$confirmed")
                             if (check != VoiceCheck.ACCEPTED && !(check == VoiceCheck.CONFIRM && confirmed)) {
-                                val notice = if (check == VoiceCheck.CONFIRM) "未发送" else check.notice
+                                val notice = if (check == VoiceCheck.CONFIRM) R.string.lens_not_sent else check.notice
                                 cancelVoiceTurnWithoutSpeech(turnId, capture, wasFollowUp, notice)
                                 return@launch
                             }
@@ -2773,7 +2833,12 @@ class JarvisBridge @Inject constructor(
         }
     }
 
-    private fun cancelVoiceTurnWithoutSpeech(turnId: String, capture: PhoneVoiceCapture?, wasFollowUp: Boolean = false, notice: String? = "") {
+    private fun cancelVoiceTurnWithoutSpeech(
+        turnId: String,
+        capture: PhoneVoiceCapture?,
+        wasFollowUp: Boolean = false,
+        @StringRes notice: Int? = R.string.lens_no_voice,
+    ) {
         capture?.discard()
         consumeVoiceConversationTurn(turnId)
         _state.update { it.copy(phase = JarvisPhase.IDLE) }
@@ -2784,22 +2849,22 @@ class JarvisBridge @Inject constructor(
         val restore = wasFollowUp && pages.isNotEmpty()
         when {
             notice == null -> closeHud()
-            restore && notice.isEmpty() -> restoreIdlePage(pages)
-            else -> showTransientHud(notice.ifEmpty { "○ 未检测到语音" }, restoreAnswer = restore)
+            restore && notice == R.string.lens_no_voice -> restoreIdlePage(pages)
+            else -> showTransientHud(notice, restoreAnswer = restore)
         }
         scope.launch { runCatching { assistant.wakeWord.closeLingeringSessions() } }
     }
 
     /** Draw a short notice on the lens, then blank the display once no new turn has taken it over. */
-    private fun showTransientHud(text: String, restoreAnswer: Boolean = false) {
+    private fun showTransientHud(@StringRes message: Int, restoreAnswer: Boolean = false) {
         val turn = _state.value.turnId
         if (!_config.value.hudEnabled) return
-        showFrame(LensFrame("notice", text))
+        showFrame(systemFrame("notice", message))
         val notice = liveLens.frames.value
         if (notice.mode != "notice") return
         _state.update { it.copy(hudActive = false, hudShowingDeck = false, hudPageIndex = if (restoreAnswer) it.hudPageIndex else 0) }
         scope.launch {
-            delay(if (text.length > 8) 3_000L else 1_200L)
+            delay(if (notice.text.length > 8) 3_000L else 1_200L)
             synchronized(liveLens) {
                 if (_state.value.turnId != turn || _state.value.phase != JarvisPhase.IDLE ||
                     liveLens.frames.value.revision != notice.revision) return@launch
@@ -2836,17 +2901,19 @@ class JarvisBridge @Inject constructor(
         }
         val label = "语音指令 (${String.format(Locale.US, "%.1f", encoded.durationMs / 1000.0)}s)"
         lastVoiceDisplayLabel = label
+        lastVoiceTurn = turnId
         pendingChatPushHud = _config.value.hudEnabled
         _state.update { it.copy(transcript = label) }
         val optimisticId = "pending-$turnId"
         _history.update { list ->
             list + JarvisChatTurn(
                 turnId = optimisticId,
+                voiceSubmission = true,
                 startedAtMs = metadata.optLong("speechStartMs").takeIf { it > 0 },
                 question = label,
                 answer = "",
                 streaming = true,
-                activity = "Jarvis 思考中",
+                activity = "",
             )
         }
         val body = JSONObject()
@@ -2866,8 +2933,8 @@ class JarvisBridge @Inject constructor(
         if (!sendVoiceUtterance(turnId, body, voiceEnd, host)) {
             _history.update { list -> list.filterNot { it.turnId == optimisticId } }
             if (_state.value.turnId != turnId || _state.value.phase != JarvisPhase.THINKING) return
-            _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = "语音发送失败，请检查网络") }
-            if (_config.value.hudEnabled) showFrame(LensFrame("notice", "! 语音发送失败\n请检查网络后重试"))
+            _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = "voice_not_delivered") }
+            if (_config.value.hudEnabled) showFrame(systemFrame("notice", R.string.lens_network))
         }
     }
 
@@ -2914,7 +2981,7 @@ class JarvisBridge @Inject constructor(
         }
         _state.update { cur ->
             if (cur.turnId == turnId && cur.phase == JarvisPhase.THINKING) {
-                cur.copy(phase = JarvisPhase.IDLE, lastError = "录音已保留，连接后自动补交")
+                cur.copy(phase = JarvisPhase.IDLE, lastError = "voice_upload_pending")
             } else cur
         }
     }
@@ -3725,9 +3792,9 @@ class JarvisBridge @Inject constructor(
                         else -> "语音播报未完成（${voice.title}）"
                     }
                     runCatching { Log.w("JarvisTts", "turn=$turnId finished with 0 PCM bytes: $errSummary") }
-                    _state.update { it.copy(lastError = errSummary) }
+                    _state.update { it.copy(lastError = PLAYBACK_FAILED) }
                 } else if (hadSpeakableClause && !complete) {
-                    _state.update { it.copy(lastError = "语音播报未完成，请查看对话记录") }
+                    _state.update { it.copy(lastError = PLAYBACK_FAILED) }
                 }
                 if (notifyServerDone) {
                     socket?.send(speechReceipt(turnId, played, SPEECH_SAMPLE_RATE, complete, timing))
@@ -3837,7 +3904,7 @@ class JarvisBridge @Inject constructor(
                 if (bargePromotedTurnId.isNotEmpty()) {
                     val tid = bargePromotedTurnId
                     stopLocalMic()
-                    _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = "眼镜收音中断") }
+                    _state.update { it.copy(phase = JarvisPhase.IDLE, lastError = GLASSES_CAPTURE_INTERRUPTED) }
                     socket?.send(JSONObject().put("type", "mic.error").put("turnId", tid).put("error", "GLASSES_MIC").toString())
                 }
             }
@@ -3959,7 +4026,7 @@ class JarvisBridge @Inject constructor(
                 _config.value.hudEnabled && !localHudManualOverride && frame.matchesVoice(turn, state.phase) &&
                 frame.mode in setOf("think", "stream", "speak")
             ) {
-                showFrame(LensFrame("think", "正在上传照片", turn = turn))
+                showFrame(systemFrame("think", R.string.lens_uploading, turn = turn))
                 liveLens.frames.value.revision
             } else null
         }
@@ -3967,7 +4034,7 @@ class JarvisBridge @Inject constructor(
         sendImages(ws, requestId, payload, upload)
         synchronized(liveLens) {
             if (progress == liveLens.frames.value.revision && _state.value.turnId == turn && presentation.allows(turn)) {
-                showFrame(LensFrame("think", "等待 Jarvis 回复", turn = turn))
+                showFrame(systemFrame("think", R.string.lens_waiting, turn = turn))
             }
         }
     }
@@ -5252,10 +5319,10 @@ internal fun formatLocalHudPage(pages: List<String>, pageIndex: Int, speaking: B
     val idx = pageIndex.coerceIn(0, pages.lastIndex)
     if (pages.size == 1) return pages[0]
     val header = when {
-        streaming -> "◐ 生成中 ${idx + 1}/${pages.size}…"
-        speaking -> "▶ 贾维斯 ${idx + 1}/${pages.size}"
-        idx + 1 < pages.size -> "▸ 贾维斯 ${idx + 1}/${pages.size} · 说下一页"
-        else -> "▸ 贾维斯 ${idx + 1}/${pages.size} · 已到末页"
+        streaming -> appString(R.string.lens_stream, idx + 1, pages.size)
+        speaking -> appString(R.string.lens_reading, idx + 1, pages.size)
+        idx + 1 < pages.size -> appString(R.string.lens_next, idx + 1, pages.size)
+        else -> appString(R.string.lens_end, idx + 1, pages.size)
     }
     return "$header\n${pages[idx]}"
 }
@@ -5270,7 +5337,7 @@ internal fun formatFollowUpHudPage(pages: List<String>, pageIndex: Int): String 
     val idx = pageIndex.coerceIn(0, pages.lastIndex)
     val body = pages[idx]
     if (body.count { it == '\n' } >= 6) return body
-    val header = if (pages.size > 1) "● 续听中 ${idx + 1}/${pages.size} · 直接追问" else "● 续听中 · 可直接追问"
+    val header = if (pages.size > 1) appString(R.string.lens_follow_page, idx + 1, pages.size) else appString(R.string.lens_follow)
     return "$header\n$body"
 }
 

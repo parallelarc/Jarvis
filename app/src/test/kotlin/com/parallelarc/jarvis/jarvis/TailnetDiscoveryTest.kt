@@ -21,7 +21,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class TailnetDiscoveryTest {
+class TailnetDiscoveryTest : LocalizedTest() {
     private val local = "100.64.0.3"
     private val first = "100.64.0.1"
     private val second = "100.64.0.2"
@@ -134,12 +134,12 @@ class TailnetDiscoveryTest {
         val transport = client.newBuilder().addInterceptor { throw SocketTimeoutException() }.build()
         val down = discoverBridge(peers, transport)
         assertNull(down.route)
-        assertTrue(down.hint.contains("Tailscale"))
-        assertFalse(down.hint.contains("jarvis start"))
+        assertTrue(down.hint!!.text().contains("Tailscale"))
+        assertFalse(down.hint.text().contains("jarvis start"))
         assertTrue(down.candidates { listOf(BridgeRoute(base(first), client)) }.isEmpty())
 
         val offline = discoverBridge(peers, client) { BridgeHealthResult.UNAVAILABLE }
-        assertTrue(offline.hint.contains("jarvis start"))
+        assertTrue(offline.hint!!.text().contains("jarvis start"))
         val recovered = discoverBridge(peers, client) {
             if (it.base == base(second)) BridgeHealthResult.READY else BridgeHealthResult.UNREACHABLE
         }
@@ -190,8 +190,8 @@ class TailnetDiscoveryTest {
         val peers = listOf(first, second)
         val down = discoverBridge(peers, transport, base(first))
         assertTrue(down.lastHostUnreachable)
-        assertTrue(down.hint.contains("自动重连"))
-        assertFalse(down.hint.contains("jarvis start"))
+        assertTrue(down.hint!!.text().contains("自动重连"))
+        assertFalse(down.hint.text().contains("jarvis start"))
         val result = discoverBridge(peers, transport, base(first), recovering = down.lastHostUnreachable)
         val route = checkNotNull(result.route)
         assertEquals(base(first), route.base)

@@ -1,5 +1,7 @@
 package com.parallelarc.jarvis.jarvis
 
+import androidx.annotation.StringRes
+import com.parallelarc.jarvis.R
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -23,13 +25,13 @@ import kotlin.math.sqrt
 
 internal enum class VoiceMode { UNCONFIGURED, OWNER, SPEECH_ONLY }
 
-internal enum class VoiceCheck(val notice: String) {
-    ACCEPTED(""),
-    NO_VOICE("没听清人声，请重新唤醒"),
-    TOO_SHORT("听到的人声太短，请重新唤醒后说完整一句"),
-    CONFIRM("声纹不确定，请确认是否发送"),
-    MISMATCH("声纹未匹配，请避开背景人声后重新唤醒"),
-    UNAVAILABLE("语音检测不可用，请在手机检查唤醒设置"),
+internal enum class VoiceCheck(@StringRes val notice: Int? = null) {
+    ACCEPTED,
+    NO_VOICE(R.string.lens_retry),
+    TOO_SHORT(R.string.lens_short),
+    CONFIRM(R.string.lens_check),
+    MISMATCH(R.string.lens_mismatch),
+    UNAVAILABLE(R.string.lens_unavailable),
 }
 
 /** All vectors are unit length. Scores are cosine similarities, not probabilities. */

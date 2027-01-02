@@ -1,5 +1,8 @@
 package com.parallelarc.jarvis.jarvis
 
+import com.parallelarc.jarvis.appString
+import com.parallelarc.jarvis.R
+
 /** Jarvis content v1. The wire representation is readable Markdown, including when sent to an older client. */
 internal const val AGENT_CONTENT_VERSION = 1
 
@@ -19,6 +22,17 @@ internal data class Series(val values: List<Double>, val bars: Boolean) {
     val high = if (bars) maxOf(0.0, values.max()) else values.max()
     fun fraction(value: Double): Float =
         if (low == high) (if (bars) 0f else .5f) else ((value - low) / (high - low)).toFloat()
+}
+
+// Kind strings are protocol identifiers. Keep them intact in raw Markdown, wire data and search.
+internal val AgentBlock.Panel.kindLabel: Int? get() = when (kind) {
+    "天气" -> R.string.chat_panel_weather
+    "日程" -> R.string.chat_panel_schedule
+    "价格" -> R.string.chat_panel_price
+    "指标" -> R.string.chat_panel_metrics
+    "趋势" -> R.string.chat_panel_trend
+    "对比" -> R.string.chat_panel_comparison
+    else -> null
 }
 
 private val panelStart = Regex("""#{1,4}\s+(天气|日程|价格|指标|趋势|对比)\s*[·｜|]\s*(.{1,60})""")
@@ -111,7 +125,7 @@ internal fun agentContent(raw: String, streaming: Boolean = false): List<AgentBl
 
 internal fun readableAnswer(raw: String): String =
     if ("![" !in raw) raw else raw.lineSequence().joinToString("\n") { line ->
-        figureLine.matchEntire(line.trim())?.groupValues?.get(1)?.let { "附图 · $it" } ?: line
+        figureLine.matchEntire(line.trim())?.groupValues?.get(1)?.let { appString(R.string.chat_figure_caption, it) } ?: line
     }
 
 internal fun AgentBlock.Figure.attachment(images: List<JarvisChatImage>): JarvisChatImage? =

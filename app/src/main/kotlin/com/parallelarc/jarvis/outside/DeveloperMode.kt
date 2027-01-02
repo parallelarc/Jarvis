@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.outside
 
+import com.parallelarc.jarvis.appString
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -167,7 +168,7 @@ class DeveloperMode @Inject constructor(
     }
 
     private fun shortcut(id: String, label: Int, icon: Int, action: String) = ShortcutInfo.Builder(context, id)
-        .setShortLabel(context.getString(label))
+        .setShortLabel(appString(label))
         .setIcon(Icon.createWithResource(context, icon))
         .setIntent(Intent(action).setClass(context, DeveloperActivity::class.java).putExtra(I.EXTRA_TOKEN, token.value))
         .build()

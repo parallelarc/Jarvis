@@ -2,6 +2,7 @@
 
 package com.parallelarc.jarvis.phone
 
+import com.parallelarc.jarvis.appString
 import android.content.Context
 import com.parallelarc.jarvis.R
 import com.parallelarc.jarvis.core.assistant.HandsetDone
@@ -50,7 +51,7 @@ class DisplayConfirm @Inject constructor(
             text(detail) { style = LayoutStyle.BODY; maxLines = 6 }
             buttons {
                 align = LayoutAlign.CENTER
-                button(CANCEL, context.getString(R.string.confirm_cancel)) { style = LayoutStyle.SECONDARY }
+                button(CANCEL, appString(R.string.confirm_cancel)) { style = LayoutStyle.SECONDARY }
                 button(GO, go) { primary = true }
             }
         }

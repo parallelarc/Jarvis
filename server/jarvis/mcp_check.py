@@ -10,6 +10,8 @@ import tempfile
 
 from aiohttp import web
 
+from cli_language import tr
+
 
 async def executor_check(binary):
     """Exercise functions.exec with a local Responses fixture and no account or user state."""
@@ -120,7 +122,7 @@ async def live():
         if (thread.get("status") or {}).get("type") == "notLoaded":
             await hub.conn.call("thread/resume", {"threadId": tid, "excludeTurns": True})
         device = await verify_tools(hub.conn, tid, service.tools)
-        print("眼镜 MCP 调用正常  ·  " + device)
+        print(tr("眼镜 MCP 调用正常  ·  ") + tr(device))
     finally:
         await hub.conn.close()
 
@@ -132,4 +134,4 @@ if __name__ == "__main__":
         else:
             asyncio.run(live())
     except Exception:
-        sys.exit("Codex 工具执行器自检失败。" if len(sys.argv) == 2 else "眼镜 MCP 自检失败，请检查注册和桥接连接。")
+        sys.exit(tr("Codex 工具执行器自检失败。") if len(sys.argv) == 2 else tr("眼镜 MCP 自检失败，请检查注册和桥接连接。"))

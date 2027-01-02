@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.setup
 
+import com.parallelarc.jarvis.appString
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -315,7 +316,7 @@ class NearbyGlasses @Inject constructor(@ApplicationContext private val context:
         else Advert(u(0) or (u(1) shl 8), u(2) and 1 != 0)
     }
 
-    private fun nameOf(product: Int?) = productName(product) ?: context.getString(R.string.glasses_default_name)
+    private fun nameOf(product: Int?) = productName(product) ?: appString(R.string.glasses_default_name)
 
     private companion object {
         const val META_COMPANY = 0x01AB

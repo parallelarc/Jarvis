@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.connection
 
+import com.parallelarc.jarvis.appString
 import android.Manifest
 import android.app.Activity
 import android.app.PendingIntent
@@ -412,9 +413,9 @@ class PhoneMessages @Inject constructor(
                 val type = c.getString(0).orEmpty()
                 when {
                     type == "text/plain" -> c.getString(1)?.let { if (text.isNotEmpty()) text.append('\n'); text.append(it) }
-                    type.startsWith("image/") -> kind = kind ?: context.getString(R.string.texts_photo)
-                    type.startsWith("video/") -> kind = kind ?: context.getString(R.string.texts_video)
-                    type != "application/smil" -> kind = kind ?: context.getString(R.string.texts_attachment)
+                    type.startsWith("image/") -> kind = kind ?: appString(R.string.texts_photo)
+                    type.startsWith("video/") -> kind = kind ?: appString(R.string.texts_video)
+                    type != "application/smil" -> kind = kind ?: appString(R.string.texts_attachment)
                 }
             }
         }
@@ -461,8 +462,8 @@ class PhoneMessages @Inject constructor(
     private fun refused(): ByteArray =
         Wire.fieldBytes(
             6,
-            Wire.fieldString(1, context.getString(R.string.texts_refused_title)) +
-                Wire.fieldString(2, context.getString(R.string.texts_refused)),
+            Wire.fieldString(1, appString(R.string.texts_refused_title)) +
+                Wire.fieldString(2, appString(R.string.texts_refused)),
         )
 
     companion object {

@@ -1300,6 +1300,9 @@
     <string name="toolkit_point_once">Once for each pair of glasses</string>
     <string name="toolkit_background">You can close this. Setup goes on, and its notification shows how far it has come.</string>
     <string name="toolkit_ready_sub">Apps can use your glasses\' screen and motion now.</string>
-    <string name="app_language">App language</string>
-    <string name="app_language_system">Phone\'s language</string>
+    <string name="app_language">Language</string>
+    <string name="app_language_system">Follow system</string>
+    <string name="app_language_lens">The display in your glasses follows this setting. Your messages and answers stay in their original language.</string>
+    <string name="app_language_chinese" translatable="false">简体中文</string>
+    <string name="app_language_english" translatable="false">English</string>
 </resources>

@@ -1,5 +1,6 @@
 package com.parallelarc.jarvis.gallery
 
+import com.parallelarc.jarvis.AppLanguage
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -100,17 +101,19 @@ private suspend fun here(context: Context): Location? {
 
 /** Place names from the platform's geocoder, kept for as long as the app runs. */
 object PlaceNames {
-    private val names = ConcurrentHashMap<Long, String>()
+    private val names = ConcurrentHashMap<Pair<Locale, Long>, String>()
 
     private fun key(lat: Double, lon: Double) = ((lat * 1000).toLong() shl 32) xor (lon * 1000).toLong()
 
-    fun cached(lat: Double, lon: Double): String? = names[key(lat, lon)]
+    fun cached(lat: Double, lon: Double): String? = names[AppLanguage.locale.value to key(lat, lon)]
 
     /** The town, or the nearest named thing to it. */
     suspend fun of(context: Context, lat: Double, lon: Double): String? {
-        cached(lat, lon)?.let { return it }
+        val locale = AppLanguage.locale.value
+        val entry = locale to key(lat, lon)
+        names[entry]?.let { return it }
         if (!Geocoder.isPresent()) return null
-        val geocoder = Geocoder(context, Locale.getDefault())
+        val geocoder = Geocoder(context, locale)
         val address = if (Build.VERSION.SDK_INT >= 33) {
             withTimeoutOrNull(FIX_TIMEOUT_MS) {
                 suspendCancellableCoroutine { done ->
@@ -125,7 +128,7 @@ object PlaceNames {
             withContext(Dispatchers.IO) { runCatching { geocoder.getFromLocation(lat, lon, 1)?.firstOrNull() }.getOrNull() }
         }
         val name = address?.run { locality ?: subAdminArea ?: adminArea ?: featureName } ?: return null
-        names[key(lat, lon)] = name
+        names[entry] = name
         return name
     }
 }

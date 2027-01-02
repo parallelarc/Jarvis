@@ -1,5 +1,8 @@
 package com.parallelarc.jarvis.jarvis
 
+import androidx.compose.ui.res.stringResource
+import com.parallelarc.jarvis.appString
+import com.parallelarc.jarvis.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -244,67 +247,68 @@ private fun splitTableCells(line: String): List<String> {
     return stripped.split('|').map { it.trim() }
 }
 
-/** Translate raw MCP tool identifiers into concise, natural Chinese action phrases. */
+/** Localize known MCP actions at display time. Unknown identifiers keep their original wording. */
 internal fun humanizeToolName(raw: String): String {
     val key = raw.trim()
     return when (key) {
-        "glasses_status" -> "检查眼镜与手机状态"
-        "glasses_listen_again" -> "继续听取语音"
-        "glasses_ask" -> "向佩戴者提问"
-        "glasses_end_conversation" -> "结束本次眼镜交谈"
-        "glasses_hud_show" -> "在镜片上显示文稿"
-        "glasses_hud_page" -> "控制镜片文稿"
-        "glasses_show_image" -> "向镜片投送图片"
-        "glasses_take_photo" -> "拍摄第一视角照片"
-        "glasses_get_photo" -> "读取眼镜照片"
-        "phone_list_files" -> "查找手机文件"
-        "phone_read_file" -> "读取手机文件"
-        "phone_list_photos" -> "查找手机照片"
-        "phone_get_photo" -> "读取手机照片"
-        "glasses_list_captures" -> "查看眼镜相册"
-        "glasses_record_video" -> "控制眼镜录像"
-        "glasses_get_video" -> "读取眼镜视频"
+        "glasses_status" -> appString(R.string.tool_glasses_status)
+        "glasses_listen_again" -> appString(R.string.tool_glasses_listen)
+        "glasses_ask" -> appString(R.string.tool_glasses_ask)
+        "glasses_end_conversation" -> appString(R.string.tool_glasses_end)
+        "glasses_hud_show" -> appString(R.string.tool_glasses_show)
+        "glasses_hud_page" -> appString(R.string.tool_glasses_page)
+        "glasses_show_image" -> appString(R.string.tool_glasses_image)
+        "glasses_take_photo" -> appString(R.string.tool_glasses_shoot)
+        "glasses_get_photo" -> appString(R.string.tool_glasses_photo)
+        "phone_list_files" -> appString(R.string.tool_phone_files)
+        "phone_read_file" -> appString(R.string.tool_phone_file)
+        "phone_list_photos" -> appString(R.string.tool_phone_photos)
+        "phone_get_photo" -> appString(R.string.tool_phone_photo)
+        "glasses_list_captures" -> appString(R.string.tool_glasses_album)
+        "glasses_record_video" -> appString(R.string.tool_glasses_record)
+        "glasses_get_video" -> appString(R.string.tool_glasses_video)
         // Older history keeps its original tool names even after the service is retired.
-        "glasses_capture_video_clip" -> "录制短视频关键帧"
-        "glasses_get_latest_photo" -> "读取最新实拍图"
-        "glasses_get_hd_photo" -> "同步 12MP 高清原图"
-        "glasses_start_video" -> "启动眼镜录像"
-        "glasses_stop_video" -> "停止眼镜录像"
-        "glasses_hud_close" -> "关闭镜片显示"
-        "glasses_speak" -> "眼镜语音播报"
-        "glasses_get_volume", "glasses_set_volume" -> "调节眼镜音量"
-        "glasses_get_brightness", "glasses_set_brightness" -> "调节镜片亮度"
-        "glasses_set_dnd" -> "切换勿扰模式"
-        "glasses_timer_list", "glasses_timer_set", "glasses_timer_cancel" -> "管理眼镜倒计时"
-        "glasses_captions_start", "glasses_captions_stop", "glasses_captions_read" -> "实时字幕控制"
-        "glasses_navigate", "glasses_stop_navigation" -> "镜片实景导航"
-        "glasses_open_url" -> "打开镜片视图"
-        "glasses_band_status", "glasses_band_gesture", "glasses_band_open_camera", "glasses_band_take_photo" -> "虚拟手环控制"
-        "phone_status" -> "检查手机状态"
-        "phone_location" -> "获取实时定位"
-        "phone_weather" -> "查询当地天气"
-        "phone_calendar" -> "读取日程安排"
-        "phone_now_playing", "phone_media_control", "phone_media_play" -> "控制手机媒体"
-        "phone_notifications_list" -> "读取手机通知"
-        "phone_notification_reply" -> "快捷回复通知"
-        "phone_recent_calls", "phone_place_call" -> "手机通话控制"
-        "phone_send_sms" -> "发送手机短信"
-        "phone_directions" -> "发起路线导航"
-        "phone_find_ring" -> "响铃查找手机"
-        "codex_list_sessions" -> "查看电脑上的 Jarvis 会话"
-        "codex_inspect_session" -> "读取电脑会话进展"
-        "codex_send_to_session" -> "派发电脑会话任务"
-        "codex_create_session" -> "新建电脑项目会话"
-        "codex_interrupt_session" -> "中止电脑会话任务"
-        "终端命令" -> "执行终端命令"
-        "文件修改" -> "更新代码文件"
+        "glasses_capture_video_clip" -> appString(R.string.tool_glasses_clip)
+        "glasses_get_latest_photo" -> appString(R.string.tool_glasses_latest)
+        "glasses_get_hd_photo" -> appString(R.string.tool_glasses_hd)
+        "glasses_start_video" -> appString(R.string.tool_glasses_start)
+        "glasses_stop_video" -> appString(R.string.tool_glasses_stop)
+        "glasses_hud_close" -> appString(R.string.tool_glasses_close)
+        "glasses_speak" -> appString(R.string.tool_glasses_speak)
+        "glasses_get_volume", "glasses_set_volume" -> appString(R.string.tool_glasses_volume)
+        "glasses_get_brightness", "glasses_set_brightness" -> appString(R.string.tool_glasses_brightness)
+        "glasses_set_dnd" -> appString(R.string.tool_glasses_dnd)
+        "glasses_timer_list", "glasses_timer_set", "glasses_timer_cancel" -> appString(R.string.tool_glasses_timer)
+        "glasses_captions_start", "glasses_captions_stop", "glasses_captions_read" -> appString(R.string.tool_glasses_captions)
+        "glasses_navigate", "glasses_stop_navigation" -> appString(R.string.tool_glasses_navigation)
+        "glasses_open_url" -> appString(R.string.tool_glasses_url)
+        "glasses_band_status", "glasses_band_gesture", "glasses_band_open_camera", "glasses_band_take_photo" -> appString(R.string.tool_glasses_band)
+        "phone_status" -> appString(R.string.tool_phone_status)
+        "phone_location" -> appString(R.string.tool_phone_location)
+        "phone_weather" -> appString(R.string.tool_phone_weather)
+        "phone_calendar" -> appString(R.string.tool_phone_calendar)
+        "phone_now_playing", "phone_media_control", "phone_media_play" -> appString(R.string.tool_phone_media)
+        "phone_notifications_list" -> appString(R.string.tool_phone_notifications)
+        "phone_notification_reply" -> appString(R.string.tool_phone_reply)
+        "phone_recent_calls", "phone_place_call" -> appString(R.string.tool_phone_call)
+        "phone_send_sms" -> appString(R.string.tool_phone_text)
+        "phone_directions" -> appString(R.string.tool_phone_directions)
+        "phone_find_ring" -> appString(R.string.tool_phone_find)
+        "codex_list_sessions" -> appString(R.string.tool_codex_list)
+        "codex_inspect_session" -> appString(R.string.tool_codex_inspect)
+        "codex_send_to_session" -> appString(R.string.tool_codex_send)
+        "codex_create_session" -> appString(R.string.tool_codex_create)
+        "codex_interrupt_session" -> appString(R.string.tool_codex_interrupt)
+        "网页检索" -> appString(R.string.chat_tool_web)
+        "终端命令" -> appString(R.string.tool_terminal)
+        "文件修改" -> appString(R.string.tool_edit)
         else -> key
             .removePrefix("glasses_")
             .removePrefix("phone_")
             .removePrefix("codex_")
             .replace('_', ' ')
             .trim()
-            .ifEmpty { "系统工具" }
+            .ifEmpty { appString(R.string.tool_other) }
     }
 }
 
@@ -516,12 +520,12 @@ private fun MarkdownCodeCard(
             ) {
                 Icon(
                     imageVector = if (copied) JarvisIcons.Check else JarvisIcons.Copy,
-                    contentDescription = "复制代码",
+                    contentDescription = stringResource(R.string.chat_code_copy),
                     modifier = Modifier.size(13.dp),
                     tint = if (copied) colors.accent else colors.textSecondary,
                 )
                 Text(
-                    text = if (copied) "已复制" else "复制",
+                    text = if (copied) stringResource(R.string.mcp_copied) else stringResource(R.string.meta_ai_copy),
                     style = Jarvis.type.label.copy(fontSize = 12.sp),
                     color = if (copied) colors.accent else colors.textSecondary,
                 )

@@ -17,13 +17,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class JarvisBridgeTest {
+class JarvisBridgeTest : LocalizedTest() {
     @Test
     fun videoHistoryDoesNotImplyMissingFilesCanPlay() {
-        val labels = videoHistoryLabels(org.json.JSONArray().put(org.json.JSONObject()
+        val labels = historyVideos(org.json.JSONArray().put(org.json.JSONObject()
             .put("takenAt", 1700000000000L).put("durationMs", 5200).put("exists", false)))
-        assertTrue(labels.single().endsWith("5 秒 · 文件不可用"))
-        assertTrue(videoHistoryLabels(null).isEmpty())
+        assertTrue(labels.single().label().endsWith("5 秒 · 文件不可用"))
+        assertTrue(historyVideos(null).isEmpty())
     }
 
     @Test

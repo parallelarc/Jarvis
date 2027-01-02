@@ -1,7 +1,9 @@
 package com.parallelarc.jarvis.display
 
+import androidx.compose.ui.platform.LocalConfiguration
+import com.parallelarc.jarvis.AppLanguage
+import com.parallelarc.jarvis.gallery.clockTime
 import android.content.Context
-import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -49,7 +51,8 @@ import com.parallelarc.jarvis.ui.shareText
 import com.parallelarc.jarvis.ui.sizeWords
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.text.DateFormat
+import java.time.LocalDate
+import java.time.format.FormatStyle
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -193,7 +196,11 @@ fun CaptionsScreen(model: CaptionsModel = hiltViewModel()) {
         }
         if (before.isNotEmpty()) {
             item(key = "earlier-label") {
-                SectionLabel(DateUtils.formatSameDayTime(before.first().time, System.currentTimeMillis(), DateFormat.MEDIUM, DateFormat.SHORT).toString())
+                val millis = before.first().time
+                val date = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate()
+                val locale = LocalConfiguration.current.locales[0]
+                SectionLabel(if (date == LocalDate.now()) clockTime(millis)
+                    else date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale)))
             }
             items(before, key = { "earlier-" + it.id }) { line -> Turn(line.text, line.source, current = false) }
         }
@@ -216,13 +223,12 @@ private fun Side.title(mode: CaptionsMode): Int = when {
     else -> R.string.captions_self
 }
 
-private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
-
 /** Plain text, one turn per line as `HH:mm  said`, a translation on the line under it; a blank line between the sessions. */
 private fun share(context: Context, before: List<CaptionLine>, now: List<CaptionLine>) {
     val text = listOf(before, now).filter { it.isNotEmpty() }.joinToString("\n\n") { lines ->
         lines.joinToString("\n") { line ->
-            val time = CLOCK.format(Instant.ofEpochMilli(line.time).atZone(ZoneId.systemDefault()))
+            val time = DateTimeFormatter.ofPattern("HH:mm", AppLanguage.locale.value)
+                .format(Instant.ofEpochMilli(line.time).atZone(ZoneId.systemDefault()))
             if (line.source == null) "$time  ${line.text}" else "$time  ${line.source}\n${line.text}"
         }
     }
@@ -299,8 +305,10 @@ fun captionsSummary(choice: CaptionsChoice): String =
     if (choice.mode == CaptionsMode.CAPTIONS) languageName(choice.self)
     else stringResource(R.string.captions_pair, languageName(choice.other), languageName(choice.self))
 
-private fun languageName(code: String): String =
-    Locale.forLanguageTag(code).let { it.getDisplayLanguage(Locale.getDefault()).replaceFirstChar { c -> c.titlecase(Locale.getDefault()) } }
+private fun languageName(code: String): String {
+    val locale = AppLanguage.locale.value
+    return Locale.forLanguageTag(code).getDisplayLanguage(locale).replaceFirstChar { it.titlecase(locale) }
+}
 
 private fun languageOptions(): List<Triple<String, String, String?>> =
     LANGUAGES.map { Triple(it, languageName(it), null) }.sortedBy { it.second }
