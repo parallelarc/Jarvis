@@ -8,6 +8,8 @@ Jarvis 把桥接主机上的 Codex 主对话延伸到眼镜等设备。手机负
 
 **每次修改代码并通过相关测试后，Agent 在同一任务中自动部署到所有受影响的端，完成验证后再交付，无需用户提醒或再次确认。** 用户本次明确指定的范围优先。一次性的分工只对当次任务生效。
 
+并行开发时，每个 Agent 使用独立的 Git 分支和 Worktree，按任务分别测试和提交。获准发起 PR 后，每个任务独立开 PR。多项改动需要在同一设备验证时，协调部署，避免相互覆盖。
+
 1. 动手前核对工作区，保留已有改动。按实际运行位置判断影响，包含共享代码、资源、协议和配置。只部署本次验证过的改动，避免夹带他人的工作。
 2. 按[产品场景](docs/SPEC.md)和[实现差距](docs/ARCHITECTURE.md#当前实现与差距)验证关键路径、边界与失败恢复。测试失败先修复复测。跨端改动先验证各端和兼容性，再按兼容顺序逐端上线，最后核对端到端结果。
 3. 测试通过即按下表部署，无需等待 PR 合并。遇到故障先自行排查和重试，保护可用版本和用户进度。目标有歧义、确实缺少访问条件或存在未授权的不可逆操作时，先完成其余安全可做的部分，再说明阻塞和未部署项。
@@ -33,6 +35,7 @@ Jarvis 把桥接主机上的 Codex 主对话延伸到眼镜等设备。手机负
 
 ## 维护与提交
 
+- 根目录的[中文 README](README.md) 和[英文 README](README.en.md) 面向使用者，优先说明系统架构、如何上手和实际限制。其他文档作为 Agent 的技术参考，按行为、接口或协作约定变化同步事实，避免重复编写面向用户的手册。
 - 以用户确认的需求更新 [SPEC](docs/SPEC.md)，实现和待验证项分别维护在[系统架构](docs/ARCHITECTURE.md)和[设备与桥接 SDK](docs/sdk/README.md)。界面遵循[手机设计系统](core/design/README.md)。修改时就地更新相关测试和文档，删除过时说法，检查链接、命令和引用。
 - 启用 `git config core.hooksPath .githooks`。每次提交只表达一个意图，检查暂存范围及 `git diff --check`、`git diff --cached --check`。遵守[提交前检查](.githooks/pre-commit)和[提交消息检查](.githooks/commit-msg)。标题用 `<type>(<scope>): <subject>`，破坏性变更加 `!`，并用 `BREAKING CHANGE:` 说明影响和迁移办法。
 - 发布标签采用上海时间 `vYY.MMDD.HHMM`，同分钟追加 `.N`，注意[Android 版本码](app/build.gradle.kts)的序号上限为 9。[Mac](server/jarvis/codex_hub.py) 和 Android 默认从 Git 派生版本，可用 `JARVIS_VERSION_NAME` 覆盖，手机还支持 `JARVIS_VERSION_CODE`。发布前核对产物。
