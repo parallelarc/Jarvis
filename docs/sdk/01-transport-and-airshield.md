@@ -56,7 +56,8 @@
 1. [MediaImport.overWifi](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/MediaImport.kt) 与系统租约共用 [WifiLink](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WifiLink.kt)。[WifiUsers](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WifiUsers.kt) 串行处理建链、导入和回收。正在导入时到达的租约可沿用该链路，最后一份租约结束时请求回收，不额外保活。若有导入，等导入完成后再检查有无新租约。
 2. 需要建链时，[Wifi.kt](../../core/media/src/main/kotlin/com/parallelarc/jarvis/core/media/Wifi.kt) 通过手机创建接入点，用蓝牙发送 `MT_JOIN_ACCESS_POINT (0x1010)`，携带网络名、口令、请求标识和带宽。检查 `MT_JOIN_ACCESS_POINT_RESULT (0x1011)` 的状态、地址和端口。
 3. 使用 `connection.addWifi(wifiTarget)` 在已有会话上切换传输。成功后请求目标资产，调用 `awaitOnCurrentSession` 等待接收。文件收尾规则见[相机手册](04-camera-and-media-pipeline.md)。
-4. 本次新建链路在清理阶段按持有状态执行 `connection.dropWifi()`、`MT_LEAVE_ACCESS_POINT (0x1012)` 和组清理。核对成功、失败和取消后的连接状态。
+4. 最后一个使用者完成后，`connection.dropWifi()` 先把通信切回蓝牙。仅对本次创建的手机直连组，在同一蓝牙会话中发送 `MT_LEAVE_ACCESS_POINT (0x1012)`。提交到队列不代表已发出。发送完成后查询本组的客户端列表，等眼镜先离开再撤组。发送与等待共限 3 秒，超时仍回收组，迟到的队列任务不得影响新会话。共用局域网时不要求眼镜退出网络。
+5. 核对 `JarvisLink` 的 `direct departure`。仅 `LEFT` 表示观察到本组已空。未发送、设备未及时退出或系统拒绝查询时分别记录 `NOT_SENT`、`TIMED_OUT`、`UNKNOWN`。对照系统中 `AP_STA_DISCONNECTED_EVENT` 和 `REMOVE_GROUP` 的先后，确认照片可读、蓝牙主会话仍可追问，并由佩戴者核实镜片上有无弹窗。
 
 ### 切换失败与验证
 

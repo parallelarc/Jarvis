@@ -30,6 +30,8 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +41,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -150,17 +153,35 @@ class WifiLink @Inject constructor(
         watcher?.cancel()
         watcher = null
         ++moves
+        val direct = group
+        val session = connection.link
         try {
             if (connection.onAddedWifi) {
-                say(connection.dropWifi().detail)
-                if (group != null) {
-                    connection.submit { runCatching { it.sendOnService(SVC_ATC, MT_LEAVE_ACCESS_POINT, ByteArray(0)) } }
-                    delay(120)
+                val move = connection.dropWifi()
+                say(move.detail)
+                if (move.ok && direct != null && session != null) {
+                    // submit queues work, even across reconnects. Never send a late leave to a new session.
+                    val result = awaitWifiDeparture(
+                        sendLeave = {
+                            suspendCancellableCoroutine { done ->
+                                connection.submit { link ->
+                                    if (!done.isActive) return@submit
+                                    val current = connection.link === session && !connection.onAddedWifi &&
+                                        connection.state.value.link == LinkState.READY
+                                    done.resume(current && runCatching {
+                                        link.sendOnService(SVC_ATC, MT_LEAVE_ACCESS_POINT, ByteArray(0))
+                                    }.isSuccess)
+                                }
+                            }
+                        },
+                        hasClients = direct::hasClients,
+                    )
+                    Log.d("JarvisLink", "direct departure=$result")
                 }
             }
         } finally {
-            group?.remove()
             group = null
+            direct?.remove()
         }
     }
 
@@ -217,6 +238,28 @@ class WifiLink @Inject constructor(
         const val JOIN_TRIES = 3
         const val UNKNOWN_SSID = "<unknown ssid>"
     }
+}
+
+// LeaveAccessPoint has no acknowledgement. Check the actual group membership off the
+// session reader, while WifiUsers still serializes the next transfer and group teardown.
+internal enum class WifiDeparture { LEFT, NOT_SENT, TIMED_OUT, UNKNOWN }
+
+internal suspend fun awaitWifiDeparture(
+    sendLeave: suspend () -> Boolean,
+    hasClients: suspend () -> Boolean?,
+    timeoutMs: Long = 3_000L,
+): WifiDeparture = try {
+    withTimeoutOrNull(timeoutMs) {
+        if (!sendLeave()) return@withTimeoutOrNull WifiDeparture.NOT_SENT
+        while (hasClients() != false) delay(100)
+        WifiDeparture.LEFT
+    } ?: WifiDeparture.TIMED_OUT
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: SecurityException) {
+    WifiDeparture.UNKNOWN
+} catch (_: IllegalStateException) {
+    WifiDeparture.UNKNOWN
 }
 
 // The Display requests bandwidth before it says which web app it is opening. The paired page

@@ -198,4 +198,50 @@ class WifiUsersTest {
         val failure = runCatching { users.transfer { error("wrong receive") } }.exceptionOrNull()
         assertEquals("rejected", failure?.message)
     }
+
+    @Test fun theGroupSurvivesQueueingAndAnUnconfirmedPeerExit() = runBlocking {
+        val sent = CompletableDeferred<Boolean>()
+        val peerLeft = CompletableDeferred<Boolean>()
+        var polls = 0
+        val departure = async(start = CoroutineStart.UNDISPATCHED) {
+            awaitWifiDeparture({ sent.await() }, {
+                when (++polls) {
+                    1 -> true // The leave command was sent but the glasses are still associated.
+                    2 -> null // A missing reply must not be mistaken for an empty client list.
+                    else -> peerLeft.await()
+                }
+            })
+        }
+        assertEquals(0, polls)
+        sent.complete(true)
+        peerLeft.complete(false)
+        assertEquals(WifiDeparture.LEFT, departure.await())
+        assertEquals(3, polls)
+    }
+
+    @Test fun staleSessionCannotIssueALeaveOrWaitForSomeOtherGroup() = runBlocking {
+        assertEquals(WifiDeparture.NOT_SENT, awaitWifiDeparture({ false }, { error("wrong group") }))
+        assertEquals(WifiDeparture.UNKNOWN, awaitWifiDeparture({ true }, { throw SecurityException() }))
+        assertEquals(WifiDeparture.UNKNOWN, awaitWifiDeparture({ true }, { error("channel closed") }))
+    }
+
+    @Test fun stalledSessionOrRadioCannotLeaveTheTransferLockHeld() = runBlocking {
+        for (stallAtSend in listOf(true, false)) {
+            val events = mutableListOf<String>()
+            var connected = false
+            val users = WifiUsers({ connected }, { connected = true }, {
+                val result = awaitWifiDeparture(
+                    { if (stallAtSend) awaitCancellation() else true },
+                    { awaitCancellation() },
+                    timeoutMs = 50,
+                )
+                events += result.name
+                connected = false
+            })
+            assertTrue(users.transfer { true })
+            users.connectIfNeeded(users.hold("next"))
+            assertTrue(connected)
+            assertEquals(listOf("TIMED_OUT"), events)
+        }
+    }
 }

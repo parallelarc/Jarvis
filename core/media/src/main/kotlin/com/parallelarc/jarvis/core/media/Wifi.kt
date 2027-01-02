@@ -396,12 +396,23 @@ class PhoneGroup(private val context: Context, private val note: (String) -> Uni
         else -> mhz > 0
     }
 
+    /** A missing reply cannot confirm that the glasses left our access point. */
+    suspend fun hasClients(): Boolean? {
+        val m = manager ?: return null
+        val ch = channel ?: return null
+        val info = groupInfo(m, ch) ?: return null
+        return if (info.isGroupOwner && info.networkName == ssid) info.clientList.isNotEmpty() else null
+    }
+
     suspend fun remove() {
         val m = manager ?: return
         val ch = channel ?: return
-        act { m.removeGroup(ch, it) }
-        ch.close()
-        channel = null
+        try {
+            act { m.removeGroup(ch, it) }
+        } finally {
+            channel = null
+            ch.close()
+        }
     }
 
     private companion object {
