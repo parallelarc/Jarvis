@@ -323,7 +323,9 @@ internal class AacM4aEncoder private constructor(
  * in memory (bounded by the turn length cap) so any codec failure still yields a WAV file instead of lost speech.
  * Nothing is written to disk once [finish] or [discard] returns.
  */
-internal class PhoneVoiceCapture(private val context: Context?) {
+internal class PhoneVoiceCapture(private val context: Context?, val pair: String? = null) {
+    // A change to the speaker policy must never authorize a recording that started before it.
+    val profileRevision = OwnerProfile.revision
     companion object {
         const val AAC_BIT_RATE = 24_000
         const val TEMP_DIR_NAME = "jarvis_voice"
@@ -364,6 +366,14 @@ internal class PhoneVoiceCapture(private val context: Context?) {
         check(!closed && !sealed)
         sealed = true
         return rawPcm.toByteArray()
+    }
+
+    /** Drop the temporary AAC file while waiting for a tap. The sealed PCM can still be sent as WAV. */
+    @Synchronized
+    fun holdForConfirmation() {
+        check(sealed && !closed)
+        encoder?.cancel()
+        encoder = null
     }
 
     /** Close the capture and return the encoded utterance, or null when no audio was fed. */

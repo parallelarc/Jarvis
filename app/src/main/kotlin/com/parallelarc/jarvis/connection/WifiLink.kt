@@ -2,6 +2,7 @@ package com.parallelarc.jarvis.connection
 
 import android.content.Context
 import android.net.wifi.WifiManager
+import android.util.Log
 import com.parallelarc.jarvis.core.connection.GlassesConnection
 import com.parallelarc.jarvis.core.connection.GlassesLink
 import com.parallelarc.jarvis.core.connection.GlassesTarget
@@ -23,11 +24,14 @@ import com.parallelarc.jarvis.core.media.joinGlasses
 import com.parallelarc.jarvis.core.media.wifiDirectAllowed
 import com.parallelarc.jarvis.core.media.wifiIsOn
 import com.parallelarc.jarvis.core.session.LinkState
+import com.parallelarc.jarvis.jarvis.LiveLens
 import com.parallelarc.jarvis.log.EventLog
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
+import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,7 +41,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Owns the secondary transport used by both svc41107 leases and high-resolution imports. */
 @Singleton
@@ -48,6 +54,7 @@ class WifiLink @Inject constructor(
     private val live: Provider<LiveStream>,
     private val mirror: Provider<Screencast>,
     private val log: EventLog,
+    private val lens: LiveLens,
 ) : ImportWifi {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> say("failed: $e") })
     private val users = WifiUsers(
@@ -72,11 +79,17 @@ class WifiLink @Inject constructor(
     }
 
     /** Lease messages arrive on DataX. No setup, teardown or waiting on that reader. */
-    @Synchronized fun hold(id: String) {
-        users.hold(id)
+    @Synchronized fun hold(id: String, allowLocalPage: Boolean = false) {
+        val lease = users.hold(id)
+        val session = connection.link
         scope.launch {
             try {
-                users.connectIfNeeded()
+                users.connectIfNeeded(lease) {
+                    val local = allowLocalPage && lens.awaitLocalPage()
+                    val expired = session !== connection.link || connection.state.value.link != LinkState.READY
+                    Log.d("JarvisLink", "lease localPage=$local sessionChanged=$expired")
+                    local || expired
+                }
             } catch (failure: WifiUnavailable) {
                 say("Keeping Bluetooth: ${failure.kind}")
             }
@@ -140,17 +153,35 @@ class WifiLink @Inject constructor(
         watcher?.cancel()
         watcher = null
         ++moves
+        val direct = group
+        val session = connection.link
         try {
             if (connection.onAddedWifi) {
-                say(connection.dropWifi().detail)
-                if (group != null) {
-                    connection.submit { runCatching { it.sendOnService(SVC_ATC, MT_LEAVE_ACCESS_POINT, ByteArray(0)) } }
-                    delay(120)
+                val move = connection.dropWifi()
+                say(move.detail)
+                if (move.ok && direct != null && session != null) {
+                    // submit queues work, even across reconnects. Never send a late leave to a new session.
+                    val result = awaitWifiDeparture(
+                        sendLeave = {
+                            suspendCancellableCoroutine { done ->
+                                connection.submit { link ->
+                                    if (!done.isActive) return@submit
+                                    val current = connection.link === session && !connection.onAddedWifi &&
+                                        connection.state.value.link == LinkState.READY
+                                    done.resume(current && runCatching {
+                                        link.sendOnService(SVC_ATC, MT_LEAVE_ACCESS_POINT, ByteArray(0))
+                                    }.isSuccess)
+                                }
+                            }
+                        },
+                        hasClients = direct::hasClients,
+                    )
+                    Log.d("JarvisLink", "direct departure=$result")
                 }
             }
         } finally {
-            group?.remove()
             group = null
+            direct?.remove()
         }
     }
 
@@ -207,4 +238,34 @@ class WifiLink @Inject constructor(
         const val JOIN_TRIES = 3
         const val UNKNOWN_SSID = "<unknown ssid>"
     }
+}
+
+// LeaveAccessPoint has no acknowledgement. Check the actual group membership off the
+// session reader, while WifiUsers still serializes the next transfer and group teardown.
+internal enum class WifiDeparture { LEFT, NOT_SENT, TIMED_OUT, UNKNOWN }
+
+internal suspend fun awaitWifiDeparture(
+    sendLeave: suspend () -> Boolean,
+    hasClients: suspend () -> Boolean?,
+    timeoutMs: Long = 3_000L,
+): WifiDeparture = try {
+    withTimeoutOrNull(timeoutMs) {
+        if (!sendLeave()) return@withTimeoutOrNull WifiDeparture.NOT_SENT
+        while (hasClients() != false) delay(100)
+        WifiDeparture.LEFT
+    } ?: WifiDeparture.TIMED_OUT
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: SecurityException) {
+    WifiDeparture.UNKNOWN
+} catch (_: IllegalStateException) {
+    WifiDeparture.UNKNOWN
+}
+
+// The Display requests bandwidth before it says which web app it is opening. The paired page
+// arrives over the phone's existing tunnel, even before a Wi-Fi Direct group could be joined.
+internal suspend fun LiveLens.awaitLocalPage(timeoutMs: Long = 5_000L): Boolean {
+    if (!enabled) return false
+    if (active()) return true
+    return withTimeoutOrNull(timeoutMs) { leaseUntil.first { active() } } != null
 }

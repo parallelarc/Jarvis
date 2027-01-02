@@ -75,12 +75,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -214,6 +217,7 @@ data class JarvisState(
     val lastAnswerSummary: String = "",
     val lastError: String = "",
     val masterThreadName: String = "Jarvis · 眼镜主控",
+    val masterThreadId: String = "",
     val reasoningEffort: String = CodexReasoningEffort.DEFAULT.wire,
     val macLanUrl: String = "",
     val macIpv6Url: String = "",
@@ -468,6 +472,7 @@ class JarvisBridge @Inject constructor(
     }
     private val programmaticCapturesInFlight = AtomicInteger(0)
     @Volatile private var bgSyncJob: Job? = null
+    private val hardwareWake = HardwareWakeGate()
     @Volatile private var activeWakeInteractionId: String = ""
     @Volatile private var resumeWake: Job? = null
     @Volatile private var cameraPause: LiveLens.CameraCover? = null
@@ -482,6 +487,7 @@ class JarvisBridge @Inject constructor(
             fun belongs() = _history.value.any { it.turnId == turn && photo in it.images }
             if (!belongs()) null else loadChatPhoto(photo.filename)?.takeIf { belongs() }?.let { lensPreview(it) }
         }
+        liveLens.onWakeAudio = { Log.d("JarvisEarcon", "lens audio=$it") }
         liveLens.onPaint = { frame ->
             voiceTiming?.painted(frame, SystemClock.elapsedRealtime())
             cameraPause?.let { finishCameraPause(it, painted = true) }
@@ -592,6 +598,19 @@ class JarvisBridge @Inject constructor(
         if (cfg.autoDiscover && live == null) return emptyList()
         val known = manualRoutes(cfg)
         return if (live == null) known else listOf(live) + known.filterNot { it.base == live.base }
+    }
+
+    internal suspend fun resetContext(expected: String): ContextReset = withContext(Dispatchers.IO) {
+        val route = connectedRoute ?: return@withContext ContextReset.OFFLINE
+        val current = _state.value
+        if (!current.connected || current.connectedUrl != route.base) return@withContext ContextReset.OFFLINE
+        if (current.masterThreadId != expected) return@withContext ContextReset.CHANGED
+        if (current.active || activeQuestion != null || pendingVoiceUpload != null || micJob?.isActive == true ||
+            closingMicJob?.isActive == true || phoneSpeech != null ||
+            voiceOutbox.pending().any { voiceOutbox.readForHost(it, voiceDestination, legacyVoiceHost) != null }
+        ) return@withContext ContextReset.BUSY
+        if (connectedRoute !== route) return@withContext ContextReset.CHANGED
+        route.resetContext(expected)
     }
 
     /** Keep the last successful conversation view readable when the Mac or Codex is unavailable. */
@@ -1066,11 +1085,45 @@ class JarvisBridge @Inject constructor(
         if (hasEnrolledPhrase && glassesSettings.value("custom_wake_word_enabled") == "false") {
             glassesSettings.writeQuietly("custom_wake_word_enabled", "true")
         }
-        val wantSound = if (_config.value.disableNativeHeyMeta) "false" else "true"
-        if (glassesSettings.value("wakeword_sound_enabled") != null &&
-            glassesSettings.value("wakeword_sound_enabled") != wantSound
-        ) {
-            glassesSettings.writeQuietly("wakeword_sound_enabled", wantSound)
+    }
+
+    private fun acceptsHardwareWake() = _config.value.enabled && _config.value.handsFreeWake &&
+        hasDestination() && (liveLens.active() || sleepingPage() != null)
+
+    // The firmware chime precedes microphone capture. It is a device setting, so explicitly
+    // disarm it on exit, lease loss, removal and reconnect, without enabling the native assistant.
+    private suspend fun watchWakeChime() {
+        val key = "wakeword_sound_enabled"
+        val visible = MutableStateFlow(liveLens.active())
+        scope.launch {
+            liveLens.leaseUntil.collectLatest { deadline ->
+                visible.value = liveLens.active()
+                if (visible.value) {
+                    delay(deadline - liveLens.now())
+                    visible.value = liveLens.active()
+                }
+            }
+        }
+        combine(
+            visible, virtualBand.state, connection.state, glassesSettings.state, _config,
+        ) { _, _, connectionState, settings, _ ->
+            if (connectionState.link != LinkState.READY || settings.readAt == null ||
+                settings.pair == null || settings.pair != connection.pair.value) return@combine null
+            WakeChime(
+                enabled = hasGlasses() && acceptsHardwareWake(),
+                current = glassesSettings.value(key),
+                pending = settings.pending[key],
+                refused = key in settings.kept,
+            )
+        }.distinctUntilChanged().collectLatest { chime ->
+            if (chime == null) return@collectLatest
+            Log.d("JarvisEarcon", "native wanted=${chime.enabled} read=${chime.current} pending=${chime.pending} refused=${chime.refused}")
+            val want = chime.writeValue() ?: return@collectLatest
+            // Hide and band sleep travel on separate links. Avoid toggling twice on natural sleep.
+            if (!chime.enabled && hasGlasses() && !liveLens.active()) delay(520L)
+            if (chime.enabled != (hasGlasses() && acceptsHardwareWake())) return@collectLatest
+            // Display acknowledged svc31 but kept the previous value until the delayed RLDrive retry.
+            if (!glassesSettings.writeDrive(key, want)) Log.w("JarvisEarcon", "native chime write unavailable")
         }
     }
 
@@ -1109,8 +1162,7 @@ class JarvisBridge @Inject constructor(
             }
             assistant.jarvisWakeInterceptor = object : JarvisWakeInterceptor {
                 override val active: Boolean
-                    get() = _config.value.enabled && _config.value.handsFreeWake && hasDestination() &&
-                        (liveLens.active() || sleepingPage() != null)
+                    get() = acceptsHardwareWake()
 
                 override fun onWakeDetected(interactionId: String, customWakePhrase: String?) {
                     handleHardwareWakeDetected(interactionId, customWakePhrase)
@@ -1120,6 +1172,7 @@ class JarvisBridge @Inject constructor(
                     handleHardwareWakeDismissedReady(interactionId, customWakePhrase)
                 }
             }
+            scope.launch { watchWakeChime() }
             scope.launch {
                 glassesSettings.state
                     .map { (it.readAt != null) to (it.stored["custom_wake_word_enabled"] ?: "") }
@@ -1287,7 +1340,7 @@ class JarvisBridge @Inject constructor(
     private fun canOpenScheduledFollowUp(): Boolean =
         hasGlasses() && liveLens.active() && _config.value.enabled &&
             _config.value.continuousFollowUp &&
-            OwnerProfile.exists(context, connection.pair.value) &&
+            OwnerProfile.configured(context, connection.pair.value) &&
             hasDestination() &&
             _state.value.phase == JarvisPhase.IDLE &&
             phoneSpeech == null &&
@@ -2150,6 +2203,28 @@ class JarvisBridge @Inject constructor(
         }
     }
 
+    // openingContext() includes the current page and previous turn. Neither crosses a reset.
+    private fun forgetPreviousTurn() = synchronized(liveLens) {
+        cancelScheduledFollowUp()
+        requestedFollowUp = null
+        wakeContext = null
+        lastPlayback = null
+        lastManualStop = null
+        lastSpeechEnd = null
+        remotePage = null
+        streamedAnswerTurnId = ""
+        streamedAnswerText = ""
+        localDeck = LocalHudDeck()
+        localHudTurnId = ""
+        localHudManualOverride = false
+        lensImage.dismiss()
+        if (!_state.value.active) closeHud()
+        _state.update { it.copy(
+            turnId = if (it.active) it.turnId else "", transcript = "", lastAnswerSummary = "",
+            hudActive = false, hudShowingDeck = false, hudPageIndex = 0, hudPageCount = 0,
+        ) }
+    }
+
     private fun applyRemoteState(remote: JSONObject) {
         val remotePhase = when (remote.optString("phase")) {
             "starting" -> JarvisPhase.STARTING
@@ -2161,6 +2236,9 @@ class JarvisBridge @Inject constructor(
         val remoteTurnId = remote.optString("turnId")
         if (remoteTurnId.isNotBlank() && !presentation.allows(remoteTurnId)) return
         val masterName = remote.optJSONObject("masterThread")?.optString("name").orEmpty()
+        val masterId = (remote.optJSONObject("masterThread")?.opt("threadId") as? String).orEmpty()
+        val previous = _state.value.masterThreadId
+        if (masterId.isNotBlank() && previous.isNotBlank() && previous != masterId) forgetPreviousTurn()
         val remoteEffort = remote.optString("reasoningEffort").takeIf { it.isNotBlank() }
             ?: remote.optJSONObject("masterThread")?.optString("reasoningEffort")?.takeIf { it.isNotBlank() }
         val endpoints = remote.optJSONObject("endpoints")
@@ -2210,6 +2288,7 @@ class JarvisBridge @Inject constructor(
                 // A successful Mac turn does not clear a local synthesis or playback error.
                 lastError = err.ifBlank { cur.playbackError.orEmpty() },
                 masterThreadName = masterName.ifBlank { cur.masterThreadName },
+                masterThreadId = masterId.ifBlank { cur.masterThreadId },
                 reasoningEffort = remoteEffort?.let(::normalizeReasoningEffort) ?: cur.reasoningEffort,
                 macLanUrl = lanUrl.ifBlank { cur.macLanUrl },
                 macIpv6Url = ipv6Url.ifBlank { cur.macIpv6Url },
@@ -2333,11 +2412,11 @@ class JarvisBridge @Inject constructor(
             socket?.send(JSONObject().put("type", "mic.error").put("turnId", turnId).put("error", "GLASSES_OFFLINE").toString())
             return
         }
-        if (!OwnerProfile.exists(context, connection.pair.value)) {
+        if (!OwnerProfile.configured(context, connection.pair.value)) {
             consumeVoiceConversationTurn(turnId)
             if (_state.value.turnId == turnId) _state.update { it.copy(phase = JarvisPhase.IDLE) }
             socket?.send(JSONObject().put("type", "mic.cancelled").put("turnId", turnId).put("reason", "no_speech").toString())
-            if (!isFollowUp) showTransientHud("请先在手机「我的 → 唤醒词」录入声纹")
+            if (!isFollowUp) showTransientHud("请先在手机「我的 → 唤醒词」设置语音验证")
             return
         }
         val opening = when {
@@ -2374,13 +2453,14 @@ class JarvisBridge @Inject constructor(
             }
         } else null
 
+        val cues = Channel<VoiceEarcon>(2)
         fun notifyMicLive(actualSource: String): Unit = synchronized(liveLens) {
             preparingHudJob?.cancel()
             if (!_config.value.enabled || !presentation.allows(turnId) ||
                 _state.value.turnId != turnId || _state.value.phase != JarvisPhase.STARTING) return
             if (!liveLens.active()) return cancelHiddenMic(turnId)
             // First real non-zero PCM frame: the microphone is provably live, so "正在听" may be shown from here on.
-            val capture = PhoneVoiceCapture(context)
+            val capture = PhoneVoiceCapture(context, connection.pair.value)
             val endpointer = PhoneAudioTurnRecorder(autoEndpoint = autoEndpoint, noSpeechTimeoutSec = noSpeechTimeoutSec)
             endpointer.openingContext = opening
             activeVoiceCapture = capture
@@ -2395,15 +2475,19 @@ class JarvisBridge @Inject constructor(
                 )
             }
             if (activeVoiceCapture !== capture) return
-            if (startEarcon != null) playEarcon(startEarcon, turnId)
+            if (startEarcon != null) cues.trySend(startEarcon)
             showListeningHud()
             socket?.send(JSONObject().put("type", "mic.started").put("turnId", turnId).put("source", actualSource).toString())
             startListeningHudTicker(turnId, endpointer)
         }
 
+        // Frames from streamContinuous are immutable copies. Only the cue may drop stale packets.
+        val onsetFrames = Channel<ByteArray>(8, BufferOverflow.DROP_OLDEST)
         fun onPcm16k(bytes: ByteArray) {
             val capture = activeVoiceCapture ?: return
             val endpointer = activeTurnEndpointer ?: return
+            if (_state.value.turnId != turnId) return
+            onsetFrames.trySend(bytes)
             feedVoiceFrame(capture, endpointer, bytes, SystemClock.elapsedRealtime())
         }
 
@@ -2412,6 +2496,33 @@ class JarvisBridge @Inject constructor(
                 closingMicJob?.let { prev ->
                     withTimeoutOrNull(1_500L) { prev.join() }
                     if (closingMicJob === prev) closingMicJob = null
+                }
+                launch {
+                    playCueStream(turnId, next = { cues.tryReceive().getOrNull() }, listening = true) {
+                        val phase = _state.value.phase
+                        liveLens.active() && (phase == JarvisPhase.STARTING ||
+                            (phase == JarvisPhase.RECORDING && activeVoiceCapture != null))
+                    }
+                }
+                launch(Dispatchers.Default) {
+                    try {
+                        val vad = newVoiceDetector(context, minSpeechSeconds = 0.064f)
+                        val heard = try {
+                            awaitSpeechOnset(onsetFrames) { window ->
+                                vad.acceptWaveform(window)
+                                vad.isSpeechDetected()
+                            }
+                        } finally {
+                            vad.release()
+                        }
+                        if (heard && isActive) cues.trySend(VoiceEarcon.SPEECH)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w("JarvisEarcon", "speech detection failed: ${e.javaClass.simpleName}")
+                    } finally {
+                        onsetFrames.cancel()
+                    }
                 }
                 assistant.wakeWord.streamContinuous(
                     onStarted = { notifyMicLive("glasses") },
@@ -2434,6 +2545,9 @@ class JarvisBridge @Inject constructor(
                     stopLocalMic()
                     if (!isFollowUp) showTransientHud("! 眼镜收音失败，请重新唤醒")
                 }
+            } finally {
+                onsetFrames.cancel()
+                cues.cancel()
             }
         }
     }
@@ -2580,8 +2694,8 @@ class JarvisBridge @Inject constructor(
                     val recorder = requireNotNull(endpointer)
                     val voiceEnd = SystemClock.elapsedRealtime() - recorder.trailingSilenceMs
                     val host = voiceDestination
-                    val pair = connection.pair.value
-                    val revision = OwnerProfile.revision
+                    val pair = capture.pair
+                    val revision = capture.profileRevision
                     // Keep Back / app-hidden cancellation live until this exact capture is approved.
                     scope.launch {
                         val result = runCatching {
@@ -2592,6 +2706,22 @@ class JarvisBridge @Inject constructor(
                                 pcm.fill(0)
                             }
                         }
+                        val verdict = result.getOrDefault(VoiceCheck.UNAVAILABLE)
+                        val confirmed = if (verdict == VoiceCheck.CONFIRM) {
+                            capture.holdForConfirmation()
+                            try {
+                                liveLens.confirmVoice(turnId) {
+                                    val state = _state.value
+                                    state.turnId == turnId && state.phase == JarvisPhase.RECORDING &&
+                                        pair == connection.pair.value && revision == OwnerProfile.revision &&
+                                        host == voiceDestination && presentation.allows(turnId) && hasGlasses() &&
+                                        _config.value.enabled && _config.value.hudEnabled && !virtualBand.displayAsleep
+                                }
+                            } catch (e: CancellationException) {
+                                capture.discard()
+                                throw e
+                            }
+                        } else false
                         val metadata = synchronized(liveLens) {
                             val current = _state.value
                             if (current.turnId != turnId || current.phase != JarvisPhase.RECORDING) {
@@ -2602,12 +2732,13 @@ class JarvisBridge @Inject constructor(
                                 cancelVoiceTurnWithoutSpeech(turnId, capture, wasFollowUp, notice = null)
                                 return@launch
                             }
-                            val check = if (pair != connection.pair.value || revision != OwnerProfile.revision) {
-                                VoiceCheck.UNAVAILABLE
-                            } else result.getOrDefault(VoiceCheck.UNAVAILABLE)
-                            Log.i("JarvisVoice", "local check=${check.name}")
-                            if (check != VoiceCheck.ACCEPTED) {
-                                cancelVoiceTurnWithoutSpeech(turnId, capture, wasFollowUp, check.notice)
+                            val check = if (pair != connection.pair.value || revision != OwnerProfile.revision ||
+                                host != voiceDestination || !_config.value.enabled
+                            ) VoiceCheck.UNAVAILABLE else verdict
+                            Log.i("JarvisVoice", "local check=${check.name} confirmed=$confirmed")
+                            if (check != VoiceCheck.ACCEPTED && !(check == VoiceCheck.CONFIRM && confirmed)) {
+                                val notice = if (check == VoiceCheck.CONFIRM) "未发送" else check.notice
+                                cancelVoiceTurnWithoutSpeech(turnId, capture, wasFollowUp, notice)
                                 return@launch
                             }
                             _state.update { it.copy(phase = JarvisPhase.THINKING, lastError = "") }
@@ -2856,6 +2987,11 @@ class JarvisBridge @Inject constructor(
     }
 
     private fun handleHardwareWakeDetected(interactionId: String, customWakePhrase: String?): Unit = synchronized(liveLens) {
+        if (!hardwareWake.detect(interactionId, SystemClock.elapsedRealtime())) {
+            Log.d("JarvisEarcon", "coalesced hardware wake")
+            return
+        }
+        Log.d("JarvisEarcon", "hardware wake, asleep=${virtualBand.displayAsleep}")
         if (resumeWake?.isActive == true || virtualBand.displayAsleep) return
         beginForegroundWake(interactionId, customWakePhrase)
     }
@@ -2894,10 +3030,11 @@ class JarvisBridge @Inject constructor(
                 .toString(),
         )
         // Give the foreground page a Back target even before mic startup completes.
-        if (_config.value.hudEnabled && liveLens.active()) liveLens.present(LensFrame("start", turn = tid))
+        if (_config.value.hudEnabled && liveLens.active()) liveLens.presentWake(tid)
     }
 
     private fun handleHardwareWakeDismissedReady(interactionId: String, customWakePhrase: String?): Unit = synchronized(liveLens) {
+        if (!hardwareWake.takeDismissal(interactionId)) return
         if (interactionId == activeWakeInteractionId) return startDetectedWake(interactionId)
         val page = sleepingPage() ?: return
         if (resumeWake?.isActive == true || !hasGlasses()) return
@@ -2983,60 +3120,87 @@ class JarvisBridge @Inject constructor(
     private fun playEarcon(cue: VoiceEarcon, turnId: String) {
         val capture = activeVoiceCapture
         val closing = if (cue == VoiceEarcon.SUBMIT) closingMicJob else null
-        fun current(): Boolean {
-            val state = _state.value
-            return _config.value.enabled && hasGlasses() && state.turnId == turnId &&
-                presentation.allows(turnId) && activeVoiceCapture === capture &&
-                cue.canPlay(state.phase, capture != null)
-        }
-        if (!current()) return
         scope.launch {
-            // The glasses may attenuate media until capture closes. Never hold up encoding or upload.
             if (closing != null) withTimeoutOrNull(300L) { closing.join() }
-            if (!current()) return@launch
-            val pcm = cue.pcm
+            playCueStream(turnId, next = { cue }, listening = false) {
+                activeVoiceCapture === capture && cue.canPlay(_state.value.phase, capture != null)
+            }
+        }
+    }
+
+    /** Prime the actual A2DP route with silence, then keep the same stream through the first word. */
+    private suspend fun playCueStream(
+        turnId: String,
+        next: () -> VoiceEarcon?,
+        listening: Boolean,
+        valid: () -> Boolean,
+    ) {
+        fun current() = _config.value.enabled && hasGlasses() && _state.value.turnId == turnId &&
+            presentation.allows(turnId) && valid()
+        if (!current()) return
+        var track: AudioTrack? = null
+        try {
             val output = glassesOutput(context.getSystemService(AudioManager::class.java))
             if (output == null) {
-                Log.d("JarvisEarcon", "$cue skipped: no glasses media route")
-                return@launch
+                Log.d("JarvisEarcon", "skipped: no glasses media route")
+                return
             }
-            val track = runCatching {
-                AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build(),
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(VoiceEarcon.SAMPLE_RATE)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build(),
-                    )
-                    .setTransferMode(AudioTrack.MODE_STATIC)
-                    .setBufferSizeInBytes(pcm.size * Short.SIZE_BYTES)
-                    .build()
-            }.getOrNull() ?: return@launch
-            try {
-                if (!bindGlasses(track, output) || track.write(pcm, 0, pcm.size) != pcm.size || !current()) return@launch
-                track.play()
-                val played = awaitStreamingTrackDrain(
-                    expectedFrames = pcm.size.toLong(),
-                    sampleRate = VoiceEarcon.SAMPLE_RATE,
-                    stopTrack = { track.stop() },
-                    playedFrames = { track.playbackHeadPosition.toLong() },
-                    isCancelled = { !current() || track.playState == AudioTrack.PLAYSTATE_PAUSED },
-                )
-                Log.d("JarvisEarcon", "$cue playedFrames=$played expectedFrames=${pcm.size}")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("JarvisEarcon", "$cue failed: ${e.javaClass.simpleName}")
-            } finally {
-                if (track.playState == AudioTrack.PLAYSTATE_PLAYING) runCatching { track.pause() }
-                track.release()
+            val minBuffer = AudioTrack.getMinBufferSize(
+                VoiceEarcon.SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
+            )
+            val player = openSpeechTrack(maxOf(minBuffer, VoiceEarcon.SAMPLE_RATE))
+            track = player
+            if (!bindGlasses(player, output) || !current()) return
+            configureSpeechStart(player)
+            val stream = EarconStream()
+            val prime = stream.next(0L, routed = false) { null } ?: return
+            if (player.write(prime, 0, prime.size) != prime.size || !current()) return
+            player.play()
+            val started = SystemClock.elapsedRealtime()
+            while (current() && player.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                val routed = player.routedDevice?.id == output.id
+                val elapsed = SystemClock.elapsedRealtime() - started
+                if (elapsed > 1_500L && (!routed || player.playbackHeadPosition == 0)) {
+                    Log.w("JarvisEarcon", "glasses route unavailable")
+                    return
+                }
+                val played = player.playbackHeadPosition.toLong()
+                val samples = stream.next(played, routed, next)
+                if (samples == null) {
+                    delay(10L)
+                    continue
+                }
+                val cue = stream.cue
+                if (cue != null) {
+                    val state = _state.value
+                    if (!cue.canPlay(state.phase, activeVoiceCapture != null) || !current() ||
+                        player.routedDevice?.id != output.id) return
+                    Log.d("JarvisEarcon", "$cue routed=A2DP elapsedMs=$elapsed underruns=${player.underrunCount}")
+                }
+                if (player.write(samples, 0, samples.size) != samples.size) return
+                if (cue != null && (!listening || cue == VoiceEarcon.SPEECH)) break
+            }
+            if (!current() || player.playState != AudioTrack.PLAYSTATE_PLAYING) return
+            // Keep the sink fed after the last nonzero sample, including very short signals.
+            val tail = ShortArray(VoiceEarcon.SAMPLE_RATE / 4)
+            if (player.write(tail, 0, tail.size) != tail.size) return
+            val expected = stream.written + tail.size
+            val played = awaitStreamingTrackDrain(
+                expectedFrames = expected,
+                sampleRate = VoiceEarcon.SAMPLE_RATE,
+                stopTrack = { player.stop() },
+                playedFrames = { player.playbackHeadPosition.toLong() },
+                isCancelled = { !current() || player.playState != AudioTrack.PLAYSTATE_PLAYING },
+            )
+            Log.d("JarvisEarcon", "stream playedFrames=$played expectedFrames=$expected")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("JarvisEarcon", "stream failed: ${e.javaClass.simpleName}")
+        } finally {
+            track?.let { player ->
+                if (player.playState == AudioTrack.PLAYSTATE_PLAYING) runCatching { player.pause() }
+                player.release()
             }
         }
     }
@@ -3688,7 +3852,7 @@ class JarvisBridge @Inject constructor(
         cancelScheduledFollowUp()
         val tid = newLocalTurnId()
         rememberVoiceConversationTurn(tid)
-        val capture = PhoneVoiceCapture(context)
+        val capture = PhoneVoiceCapture(context, connection.pair.value)
         val endpointer = PhoneAudioTurnRecorder(autoEndpoint = true)
         endpointer.openingContext = openingContext("barge")
         lensImage.dismiss()
@@ -5052,7 +5216,7 @@ private val MD_HEADING_PREFIX_RE = Regex("""(?m)^\s{0,3}#{1,6}\s+""")
 private val MD_QUOTE_PREFIX_RE = Regex("""(?m)^\s*>\s?""")
 private val MD_LINK_RE = Regex("""\[([^\]]+)]\([^)]+\)""")
 private val MD_BOLD_RE = Regex("""\*\*([^*]+)\*\*""")
-private const val SPEECH_SAMPLE_RATE = 24_000
+private const val SPEECH_SAMPLE_RATE = VoiceEarcon.SAMPLE_RATE
 
 // Phone-rendered speech: 2 s of AudioTrack buffer absorbs synthesizer jitter; the first 120 ms (5,760 B) gates playback
 // for a crisp onset, and an underrun re-cushions 360 ms before resuming.

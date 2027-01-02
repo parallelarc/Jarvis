@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import com.k2fsa.sherpa.onnx.SileroVadModelConfig
+import com.k2fsa.sherpa.onnx.SpeechSegment
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import com.k2fsa.sherpa.onnx.Vad
@@ -20,18 +21,27 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlin.math.sqrt
 
+internal enum class VoiceMode { UNCONFIGURED, OWNER, SPEECH_ONLY }
+
 internal enum class VoiceCheck(val notice: String) {
     ACCEPTED(""),
     NO_VOICE("没听清人声，请重新唤醒"),
-    TOO_SHORT("语音片段太短，请连贯说完问题"),
-    MISMATCH("声纹未匹配，请在安静处重试"),
-    UNAVAILABLE("声纹验证不可用，请在手机检查声纹"),
+    TOO_SHORT("听到的人声太短，请重新唤醒后说完整一句"),
+    CONFIRM("声纹不确定，请确认是否发送"),
+    MISMATCH("声纹未匹配，请避开背景人声后重新唤醒"),
+    UNAVAILABLE("语音检测不可用，请在手机检查唤醒设置"),
 }
 
 /** All vectors are unit length. Scores are cosine similarities, not probabilities. */
 internal object OwnerPolicy {
     const val DIM = 192
     const val TAKES = 3
+    const val ENROLLMENT_STEPS = TAKES + 1
+    private const val MIN_SAMPLES = 6_400 // 400 ms at 16 kHz, across the entire turn
+    private const val SHORT_WORD = 19_200 // 1.2 seconds
+    private const val EDGE = 11_520 // 720 ms at either end of a sustained phrase
+    private const val MIN_MATCH = 0.55
+    private const val STRONG_MATCH = 0.68
 
     fun unit(vector: FloatArray): FloatArray {
         require(vector.size == DIM)
@@ -46,48 +56,122 @@ internal object OwnerPolicy {
         if (takes.size != TAKES) return null
         val normalized = takes.map(::unit)
         for (i in normalized.indices) for (j in 0 until i) {
-            if (score(normalized[i], normalized[j]) < 0.55) return null
+            if (score(normalized[i], normalized[j]) < MIN_MATCH) return null
         }
         return unit(FloatArray(DIM) { i -> normalized.sumOf { it[i].toDouble() }.toFloat() })
     }
 
-    // Never let one long owner segment vouch for a different speaker later in the turn.
-    fun verify(reference: FloatArray, speech: List<FloatArray>, embed: (FloatArray) -> FloatArray): VoiceCheck {
+    // A held-out question must pass the exact runtime policy without contributing to the template.
+    fun testedTemplate(
+        takes: List<FloatArray>, test: List<SpeechSegment>, embed: (FloatArray) -> FloatArray,
+    ): FloatArray? {
+        val candidate = template(takes) ?: return null
+        if (test.sumOf { it.samples.size } < 24_000) return null
+        return candidate.takeIf { verify(it, test, embed) == VoiceCheck.ACCEPTED }
+    }
+
+    fun check(
+        mode: VoiceMode,
+        speech: List<SpeechSegment>,
+        reference: () -> FloatArray?,
+        embed: (FloatArray) -> FloatArray,
+    ): VoiceCheck = when (mode) {
+        VoiceMode.UNCONFIGURED -> VoiceCheck.UNAVAILABLE
+        VoiceMode.SPEECH_ONLY -> if (speech.any { it.samples.isNotEmpty() }) VoiceCheck.ACCEPTED else VoiceCheck.NO_VOICE
+        VoiceMode.OWNER -> reference()?.let { verify(it, speech, embed) } ?: VoiceCheck.UNAVAILABLE
+    }
+
+    // Give each voiced sample one vote, even at the overlapping end of a long phrase.
+    // A doubtful syllable can require a tap, but an unrelated speaker vetoes the whole turn.
+    fun verify(reference: FloatArray, speech: List<SpeechSegment>, embed: (FloatArray) -> FloatArray): VoiceCheck {
         if (speech.isEmpty()) return VoiceCheck.NO_VOICE
+        val total = speech.sumOf { it.samples.size }
+        if (total < MIN_SAMPLES) return VoiceCheck.TOO_SHORT
         val owner = unit(reference)
-        for (segment in speech) {
-            if (segment.size < 10_400) return VoiceCheck.TOO_SHORT
+        var weighted = 0.0
+        var strongest = 0.0
+        var weakest = 1.0
+        var uncertain = false
+        var previous: FloatArray? = null
+        for (part in speech) {
+            val segment = part.samples
+            if (segment.size < 3_200) {
+                // Too little speech for an independent embedding. Never silently discard a negation.
+                uncertain = true
+                continue
+            }
             val window = minOf(segment.size, 40_000)
             var start = 0
+            var covered = 0
             while (true) {
-                val clip = segment.copyOfRange(start, start + window)
-                if (score(owner, unit(embed(clip))) < 0.55) return VoiceCheck.MISMATCH
-                if (start + window == segment.size) break
+                val end = start + window
+                val voice = unit(embed(segment.copyOfRange(start, end)))
+                val match = score(owner, voice)
+                val continuity = previous?.let { score(it, voice) } ?: 1.0
+                // A sub-second consonant or syllable is a poor speaker sample. It can require
+                // explicit confirmation, never authorize a turn on its own with a weak score.
+                if (window < 8_000) {
+                    if (match <= 0.0 || continuity <= 0.0) return VoiceCheck.MISMATCH
+                } else if (match < 0.30 || continuity < 0.25) return VoiceCheck.MISMATCH
+                if (match < (if (window < SHORT_WORD) 0.50 else 0.65) || continuity < 0.50) uncertain = true
+                weighted += match * (end - covered)
+                strongest = maxOf(strongest, match)
+                weakest = minOf(weakest, match)
+                previous = voice
+                covered = end
+                if (end == segment.size) break
                 start = minOf(start + 32_000, segment.size - window)
             }
+            // With no pause, the longer voice can mask a brief speaker change at either end.
+            // These probes are guards only. Never let them increase the weighted score.
+            if (segment.size >= 32_000) {
+                for (offset in intArrayOf(0, segment.size - EDGE)) {
+                    val edge = score(owner, unit(embed(segment.copyOfRange(offset, offset + EDGE))))
+                    if (edge < 0.25) return VoiceCheck.MISMATCH
+                    if (edge < 0.60) uncertain = true
+                }
+            }
         }
-        return VoiceCheck.ACCEPTED
+        val mean = weighted / total
+        return when {
+            mean < MIN_MATCH -> VoiceCheck.MISMATCH
+            !uncertain && mean >= STRONG_MATCH && strongest - weakest <= 0.30 -> VoiceCheck.ACCEPTED
+            total >= SHORT_WORD && strongest >= STRONG_MATCH -> VoiceCheck.CONFIRM
+            else -> VoiceCheck.MISMATCH
+        }
     }
 }
 
-/** Single process-local inference instance. Only called from worker threads. */
+internal const val VAD_WINDOW_SAMPLES = 512
+
+// Keep live detection independent of the state used to segment the full recording for verification.
+internal fun newVoiceDetector(context: Context, minSpeechSeconds: Float, minSilenceSeconds: Float = 0.38f) =
+    Vad(context.assets, VadModelConfig(
+        sileroVadModelConfig = SileroVadModelConfig(
+            model = "voice/vad.onnx", threshold = 0.60f, minSilenceDuration = minSilenceSeconds,
+            minSpeechDuration = minSpeechSeconds, maxSpeechDuration = 30f, windowSize = VAD_WINDOW_SAMPLES,
+        ),
+    ))
+
+/** Shared enrollment and verification state. Only called from worker threads. */
 internal object OwnerVoice {
     private var detector: Vad? = null
+    private var speakerDetector: Vad? = null
     private var extractor: SpeakerEmbeddingExtractor? = null
 
-    private fun speech(context: Context, pcm: ByteArray): List<FloatArray> {
+    private fun speech(context: Context, pcm: ByteArray, checkingSpeaker: Boolean = false): List<SpeechSegment> {
         require(pcm.size % 2 == 0)
-        val vad = detector ?: Vad(context.assets, VadModelConfig(
-            sileroVadModelConfig = SileroVadModelConfig(
-                model = "voice/vad.onnx", threshold = 0.60f, minSilenceDuration = 0.38f,
-                minSpeechDuration = 0.15f, maxSpeechDuration = 30f, windowSize = 512,
-            ),
-        )).also { detector = it }
+        // Shorter starts expose brief interjections that the normal activity detector can skip.
+        val vad = if (checkingSpeaker) {
+            speakerDetector ?: newVoiceDetector(context, minSpeechSeconds = 0.064f, minSilenceSeconds = 0.26f).also { speakerDetector = it }
+        } else {
+            detector ?: newVoiceDetector(context, minSpeechSeconds = 0.15f).also { detector = it }
+        }
         val input = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-        val segments = mutableListOf<FloatArray>()
+        val segments = mutableListOf<SpeechSegment>()
         fun drain() {
             while (!vad.empty()) {
-                segments += vad.front().samples
+                segments += vad.front()
                 vad.pop()
             }
         }
@@ -95,7 +179,7 @@ internal object OwnerVoice {
         vad.clear()
         try {
             while (input.hasRemaining()) {
-                vad.acceptWaveform(FloatArray(512) { if (input.hasRemaining()) input.get() / 32768f else 0f })
+                vad.acceptWaveform(FloatArray(VAD_WINDOW_SAMPLES) { if (input.hasRemaining()) input.get() / 32768f else 0f })
                 drain()
             }
             vad.flush()
@@ -124,8 +208,9 @@ internal object OwnerVoice {
 
     @Synchronized
     fun enrollment(context: Context, clips: List<ByteArray>): FloatArray? {
-        val takes = clips.map { clip ->
-            val parts = speech(context, clip)
+        if (clips.size != OwnerPolicy.ENROLLMENT_STEPS) return null
+        val takes = clips.take(OwnerPolicy.TAKES).map { clip ->
+            val parts = speech(context, clip).map { it.samples }
             val samples = FloatArray(parts.sumOf { it.size })
             if (samples.size < 24_000) return null
             var offset = 0
@@ -135,13 +220,20 @@ internal object OwnerVoice {
             }
             embedding(context, samples)
         }
-        return OwnerPolicy.template(takes)
+        return OwnerPolicy.testedTemplate(takes, speech(context, clips.last(), checkingSpeaker = true)) { embedding(context, it) }
     }
 
     @Synchronized
     fun verify(context: Context, pair: String?, pcm: ByteArray): VoiceCheck {
-        val reference = OwnerProfile.read(context, pair) ?: return VoiceCheck.UNAVAILABLE
-        return OwnerPolicy.verify(reference, speech(context, pcm)) { embedding(context, it) }
+        val mode = OwnerProfile.mode(context, pair)
+        val parts = speech(context, pcm, checkingSpeaker = mode == VoiceMode.OWNER)
+        // Timing only. Offsets distinguish a short onset near the wake cue from a trailing syllable.
+        val voiceMs = parts.sumOf { it.samples.size } / 16
+        val shortestMs = (parts.minOfOrNull { it.samples.size } ?: 0) / 16
+        val spans = parts.joinToString(limit = 4) { "${it.start / 16}+${it.samples.size / 16}" }
+        android.util.Log.d("JarvisVoice", "captureMs=${pcm.size / PCM16K_BYTES_PER_MS} " +
+            "mode=$mode segments=${parts.size} voiceMs=$voiceMs shortestMs=$shortestMs spansMs=[$spans]")
+        return OwnerPolicy.check(mode, parts, { OwnerProfile.read(context, pair) }) { embedding(context, it) }
     }
 }
 
@@ -157,7 +249,26 @@ internal object OwnerProfile {
         return AtomicFile(File(context.noBackupFilesDir, "$ALIAS.$id"))
     }
 
-    fun exists(context: Context, pair: String?) = !pair.isNullOrBlank() && file(context, pair).baseFile.isFile
+    // Replace the encrypted template atomically with an explicit per-pair choice. Losing a file
+    // or failing to decrypt a profile must never enable speech-only submission.
+    private val speechOnly = "jarvis.voice.speech-only.v1".toByteArray()
+    private const val PROFILE_SIZE = 12 + OwnerPolicy.DIM * 4 + 16
+
+    fun modeOf(bytes: ByteArray): VoiceMode = when {
+        bytes.contentEquals(speechOnly) -> VoiceMode.SPEECH_ONLY
+        bytes.size == PROFILE_SIZE -> VoiceMode.OWNER
+        else -> VoiceMode.UNCONFIGURED
+    }
+
+    @Synchronized
+    fun mode(context: Context, pair: String?): VoiceMode {
+        if (pair.isNullOrBlank()) return VoiceMode.UNCONFIGURED
+        val target = file(context, pair)
+        if (!target.baseFile.isFile) return VoiceMode.UNCONFIGURED
+        return runCatching { modeOf(target.readFully()) }.getOrDefault(VoiceMode.UNCONFIGURED)
+    }
+
+    fun configured(context: Context, pair: String?) = mode(context, pair) != VoiceMode.UNCONFIGURED
 
     private fun key(create: Boolean): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -177,13 +288,16 @@ internal object OwnerProfile {
         cipher.updateAAD(pair.toByteArray())
         val bytes = ByteBuffer.allocate(OwnerPolicy.DIM * 4)
         bytes.asFloatBuffer().put(OwnerPolicy.unit(vector))
-        val encrypted = cipher.iv + cipher.doFinal(bytes.array())
-        val target = file(context, pair)
+        replace(file(context, pair), cipher.iv + cipher.doFinal(bytes.array()))
+    }
+
+    private fun replace(target: AtomicFile, contents: ByteArray) {
         val stream = target.startWrite()
         try {
-            stream.write(encrypted)
+            stream.write(contents)
             target.finishWrite(stream)
             revision++
+            check(target.readFully().contentEquals(contents))
         } catch (failure: Throwable) {
             target.failWrite(stream)
             throw failure
@@ -192,9 +306,9 @@ internal object OwnerProfile {
 
     @Synchronized
     fun read(context: Context, pair: String?): FloatArray? {
-        if (pair.isNullOrBlank() || !exists(context, pair)) return null
+        if (pair.isNullOrBlank()) return null
         val bytes = file(context, pair).readFully()
-        require(bytes.size == 12 + OwnerPolicy.DIM * 4 + 16)
+        require(bytes.size == PROFILE_SIZE)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(false), GCMParameterSpec(128, bytes, 0, 12))
         cipher.updateAAD(pair.toByteArray())
@@ -203,9 +317,7 @@ internal object OwnerProfile {
     }
 
     @Synchronized
-    fun delete(context: Context, pair: String) {
-        file(context, pair).delete()
-        revision++
-        check(!exists(context, pair))
+    fun useSpeechOnly(context: Context, pair: String) {
+        replace(file(context, pair), speechOnly)
     }
 }

@@ -88,6 +88,8 @@ internal class LensServer(
                         if (withTimeoutOrNull(5_000) { (incoming.receiveCatching().getOrNull() as? Frame.Text)?.readText() } != "ready") return@webSocket
                         val pageId = call.request.queryParameters["page"]?.takeIf { it.matches(Regex("[a-f0-9]{32}")) }
                         lens.attach(owner, pageId)
+                        val audio = call.request.queryParameters["wakeAudio"]
+                        if (audio == "web" || audio == "missing") lens.onWakeAudio(audio)
                         opens.incrementAndGet()
                         runId = measurement?.start() ?: 0
                         val refresh = MutableStateFlow(0)
@@ -104,7 +106,8 @@ internal class LensServer(
                                         outgoing.send(Frame.Text(f.json(preview)))
                                     }
                                 } else {
-                                    outgoing.send(Frame.Text(f.json()))
+                                    val wake = audio == "web" && lens.takeWakeCue(owner, f.revision)
+                                    outgoing.send(Frame.Text(f.json(wake = wake)))
                                 }
                             }
                         }
@@ -135,6 +138,13 @@ internal class LensServer(
                                     }
                                     val sequence = if (runId != 0 && received != null) measurement?.ping(runId, received) ?: 0 else 0
                                     outgoing.send(Frame.Text(if (sequence > 0) "pong:$sequence" else "pong"))
+                                    continue
+                                }
+                                if (input.startsWith("wakeAudio:") && audio == "web" && lens.isOwner(owner)) {
+                                    val result = input.substringAfter(':')
+                                    if (result in setOf("running", "ended", "blocked", "failed", "stalled")) {
+                                        lens.onWakeAudio(result)
+                                    }
                                     continue
                                 }
                                 val revision = input.substringAfter(':', "").toLongOrNull() ?: break
@@ -255,7 +265,8 @@ internal class LensServer(
     }
 }
 
-internal fun LensFrame.json(preview: String? = null, loading: Boolean = false) = JSONObject()
+internal fun LensFrame.json(preview: String? = null, loading: Boolean = false, wake: Boolean = false) = JSONObject()
+    .apply { if (wake) put("wake", true) }
     .put("revision", revision).put("mode", mode).put("text", text)
     .put("visual", visual?.json(preview)?.apply { if (loading) put("loading", true) })
     .apply { if (mode == "choice") put("options", org.json.JSONArray(options)) }

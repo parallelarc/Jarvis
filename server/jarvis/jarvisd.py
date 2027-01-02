@@ -38,6 +38,7 @@ from codex_hub import (
     VOICE_DIRECT_NOTE,
     VOICE_TURN_LABEL,
     CodexHub,
+    ContextConflict,
     normalize_reasoning_effort,
     resolve_jarvis_version,
 )
@@ -2879,7 +2880,7 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
     async def get_status(request: Request) -> JSONResponse:
         if err := require_auth(request):
             return err
-        return JSONResponse({**state.snapshot(), "pendingWork": state.pending_work()})
+        return JSONResponse({**state.snapshot(), "pendingWork": state.pending_work() or bool(getattr(state.codex, "busy", False))})
 
     async def post_toggle(request: Request) -> JSONResponse:
         if err := require_auth(request):
@@ -2920,6 +2921,36 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
             return err
         info = await state.codex.ensure_master_thread()
         return JSONResponse({"ok": True, "masterThread": info})
+
+    async def reset_context(request: Request) -> JSONResponse:
+        if err := require_auth(request):
+            return err
+        if "origin" in request.headers or "token" in request.query_params:
+            return JSONResponse({"ok": False, "error": "UNAUTHORIZED"}, status_code=403)
+        try:
+            body = await request.json()
+        except ValueError:
+            body = None
+        expected = body.get("expectedThreadId") if isinstance(body, dict) else None
+        if not isinstance(expected, str) or not expected.strip():
+            return JSONResponse({"ok": False, "error": "MISSING_THREAD"}, status_code=400)
+        try:
+            tid = await state.codex.reset_context(expected, lambda: state.online() and not state.busy())
+        except ContextConflict as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+        except Exception:
+            return JSONResponse({"ok": False, "error": "CONTEXT_RESET_FAILED"}, status_code=502)
+        state.turn_id = state.awaiting_followup_for_turn = state._listen_after = ""
+        state.last_answer = state.last_transcript = state.streaming_answer = state.active_activity = ""
+        state.last_error = state.active_tts_text = ""
+        state.last_playback = None
+        state.rollover_count = 0
+        state.begin_content("")
+        state.clear_hud()
+        state.hud_manual_override = False
+        await state.send_json("state.sync", state=state.snapshot())
+        await state.send_json("history.updated")
+        return JSONResponse({"ok": True, "threadId": tid})
 
     async def apply_voice_change(voice_id: str | None, tts_mode: str | None, *, preview: bool = False) -> dict[str, Any]:
         cfg = state.speech.set_voice_config(voice_id=voice_id, tts_mode=tts_mode)
@@ -3813,6 +3844,7 @@ def create_app(state: JarvisHubState, *, speaker_dir: Path | None = None) -> Sta
         Route("/api/v1/talk/cancel", post_cancel, methods=["POST"]),
         Route("/api/v1/talk/interrupt", post_interrupt, methods=["POST"]),
         Route("/api/v1/master-thread", master_thread_endpoint, methods=["GET"]),
+        Route("/api/v1/master-thread/reset", reset_context, methods=["POST"]),
         Route("/api/v1/reasoning", reasoning_endpoint, methods=["GET", "POST"]),
         Route("/api/v1/voice", voice_endpoint, methods=["GET", "POST"]),
         Route("/api/v1/recordings/{name}", recording_endpoint, methods=["GET"]),

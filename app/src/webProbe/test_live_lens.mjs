@@ -332,3 +332,64 @@ test('live lens keeps phone lines, does not acknowledge stale draws and restores
     await browser.close();
   }
 });
+
+test('wake sound is local, single-use and cannot start after the page hides', async () => {
+  const {chromium} = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core');
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM_PATH, args:['--mute-audio']});
+  try {
+    const page = await browser.newPage({viewport:{width:600,height:600}, reducedMotion:'reduce'});
+    const errors = [];
+    page.on('pageerror', e => errors.push(e.message));
+    await page.route('**/*', route => route.fulfill({contentType:'text/html',body:html}));
+    await page.addInitScript(() => {
+      window.sent = [];
+      window.WebSocket = class {
+        static OPEN = 1;
+        readyState = 1;
+        constructor(url) {
+          window.client = this;
+          window.audio = new URL(url).searchParams.get('wakeAudio');
+          queueMicrotask(() => this.onopen());
+        }
+        send(msg) { sent.push(msg); }
+        close() { this.readyState = 3; this.onclose(); }
+        wake(revision, wake=true) {
+          this.onmessage({data:JSON.stringify({mode:'start',revision,wake,text:'',index:0,count:0})});
+        }
+      };
+      window.closedAudio = 0;
+      const osc = OscillatorNode.prototype;
+      const start = osc.start, stop = osc.stop;
+      osc.start = function(t) { this.began = t; return start.call(this, t); };
+      osc.stop = function(t) { window.durationMs = Math.round((t - this.began) * 1000); return stop.call(this, t); };
+      window.blockedAudio = class {
+        state = 'suspended';
+        resume() { return new Promise(resolve => { window.releaseAudio = resolve; }); }
+        async close() { closedAudio++; }
+      };
+      if (location.pathname === '/blocked') window.AudioContext = blockedAudio;
+      if (location.pathname === '/missing') window.AudioContext = window.webkitAudioContext = undefined;
+    });
+    const reports = () => page.evaluate(() => sent.filter(s => s.startsWith('wakeAudio:')));
+    await page.goto('https://lens.invalid/test');
+    assert.equal(await page.evaluate(() => audio),'web');
+    await page.evaluate(() => { client.wake(1,false); client.wake(2); client.wake(2); });
+    await page.waitForFunction(() => sent.includes('wakeAudio:ended'), null, {timeout:3000});
+    assert.deepEqual(await reports(),['wakeAudio:running','wakeAudio:ended']);
+    assert.equal(await page.evaluate(() => durationMs),360);
+    await page.goto('https://lens.invalid/blocked');
+    await page.evaluate(() => client.wake(3));
+    await page.waitForFunction(() => sent.includes('wakeAudio:blocked'));
+    await page.evaluate(() => { releaseAudio(); client.wake(4); dispatchEvent(new Event('pagehide')); releaseAudio(); });
+    assert.deepEqual(await reports(),['wakeAudio:blocked']);
+    assert.equal(await page.evaluate(() => closedAudio),2);
+    await page.goto('https://lens.invalid/missing');
+    assert.equal(await page.evaluate(() => audio),'missing');
+    await page.evaluate(() => client.wake(5));
+    await page.waitForFunction(() => sent.includes('draw:5'));
+    assert.deepEqual(await reports(),[]);
+    assert.deepEqual(errors,[]);
+  } finally {
+    await browser.close();
+  }
+});

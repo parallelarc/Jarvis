@@ -98,7 +98,7 @@ def phone_only(app, state, *, phone_token: str | None = None):
     # Scoped to this listener. Never derive identity from a client-supplied header.
     paired_phone = object()
     get_paths = {"/api/v1/health", "/api/v1/status", "/api/v1/history", "/api/v1/media"}
-    post_paths = {"/api/v1/media", "/api/v1/hud/page", "/api/v1/chat/audio"}
+    post_paths = {"/api/v1/media", "/api/v1/hud/page", "/api/v1/chat/audio", "/api/v1/master-thread/reset"}
 
     async def gate(scope, receive, send):
         headers = dict(scope["headers"])

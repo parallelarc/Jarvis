@@ -313,6 +313,10 @@ async def _turn_events(hub, live_voice: bool):
                     pending.result.set_exception(RuntimeError("原轮次已结束，补充要求未送达"))
 
 
+class ContextConflict(RuntimeError):
+    """The phone's confirmation no longer applies to an idle, bound conversation."""
+
+
 class CodexHub:
     """Manages the persistent Jarvis conversation."""
 
@@ -320,6 +324,8 @@ class CodexHub:
         self.conn = CodexDaemonConnection(socket_path=socket_path, client_name="jarvis_hub")
         self.state_file = state_file
         self.master_thread_id: str | None = None
+        # Old threads are only used to populate phone history, never to construct a prompt.
+        self.history_threads: dict[str, int] = {}
         self.master_name: str = MASTER_TITLE
         self.master_cwd: str = str(DEFAULT_MASTER_CWD if DEFAULT_MASTER_CWD.is_dir() else Path.home())
         self.reasoning_effort: str = DEFAULT_REASONING_EFFORT
@@ -343,6 +349,13 @@ class CodexHub:
         except FileNotFoundError:
             return
         self.master_thread_id = data["thread_id"]
+        previous = data.get("history_threads", {})
+        if not isinstance(previous, dict) or any(
+            not key.strip() or key == self.master_thread_id or type(size) is not int or size < 1
+            for key, size in previous.items()
+        ):
+            raise ValueError("主对话历史索引无效")
+        self.history_threads = previous
         if isinstance(data.get("name"), str) and data["name"]:
             self.master_name = data["name"]
         if isinstance(data.get("cwd"), str) and data["cwd"]:
@@ -350,14 +363,19 @@ class CodexHub:
         if isinstance(data.get("reasoning_effort"), str) and data["reasoning_effort"].strip():
             self.reasoning_effort = normalize_reasoning_effort(data["reasoning_effort"])
 
-    def _save_state(self) -> None:
+    def _save_state(self, *, new_id: str | None = None, previous_size: int = 0) -> None:
+        history = self.history_threads.copy()
+        if new_id and self.master_thread_id and previous_size:
+            history[self.master_thread_id] = previous_size
+        name = MASTER_TITLE if new_id else self.master_name
         self.state_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmp = self.state_file.with_suffix(".tmp")
         tmp.write_text(
             json.dumps(
                 {
-                    "thread_id": self.master_thread_id,
-                    "name": self.master_name,
+                    "thread_id": new_id or self.master_thread_id,
+                    "history_threads": history,
+                    "name": name,
                     "cwd": self.master_cwd,
                     "reasoning_effort": self.reasoning_effort,
                     "updated_at": int(time.time()),
@@ -367,6 +385,8 @@ class CodexHub:
             )
         )
         tmp.replace(self.state_file)
+        if new_id:
+            self.master_thread_id, self.master_name, self.history_threads = new_id, name, history
 
     async def ensure_master_thread(self) -> dict[str, Any]:
         async with self._master_lock:
@@ -388,6 +408,10 @@ class CodexHub:
             return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
 
         # A shared title cannot identify this Mac's conversation. Only reuse a saved local binding.
+        self._save_state(new_id=await self._start_thread())
+        return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
+
+    async def _start_thread(self) -> str:
         effort = normalize_reasoning_effort(getattr(self, "reasoning_effort", DEFAULT_REASONING_EFFORT))
         started = await self.conn.call(
             "thread/start",
@@ -399,12 +423,44 @@ class CodexHub:
             },
         )
         thread = started.get("thread") or started
-        self.master_thread_id = thread["id"]
-        self.master_name = MASTER_TITLE
+        tid = thread.get("id")
+        if (not isinstance(tid, str) or not tid.strip() or tid != tid.strip() or tid == self.master_thread_id
+                or tid in self.history_threads or thread.get("archived") or thread.get("turns")):
+            raise RuntimeError("无法创建空白对话")
         with contextlib.suppress(CodexRpcError):
-            await self.conn.call("thread/name/set", {"threadId": self.master_thread_id, "name": MASTER_TITLE})
-        self._save_state()
-        return {"thread_id": self.master_thread_id, "name": self.master_name, "cwd": self.master_cwd}
+            await self.conn.call("thread/name/set", {"threadId": tid, "name": MASTER_TITLE})
+        return tid
+
+    async def reset_context(self, expected: str, can_switch: Callable[[], bool]) -> str:
+        """Start fresh only after explicit confirmation for this exact idle binding."""
+        if self.busy or not can_switch():
+            raise ContextConflict("BUSY")
+        async with self._turn_lock, self._master_lock:
+            def check_binding() -> None:
+                if not can_switch():
+                    raise ContextConflict("BUSY")
+                if not expected or expected != self.master_thread_id or read_binding(self.state_file)["thread_id"] != expected:
+                    raise ContextConflict("CONTEXT_CHANGED")
+
+            async def read_idle(tid: str, turns: bool = False) -> dict:
+                result = await self.conn.call("thread/read", {"threadId": tid, "includeTurns": turns})
+                thread = result.get("thread") or result
+                if thread.get("id") != tid or thread.get("archived"):
+                    raise ContextConflict("CONTEXT_CHANGED")
+                if (thread.get("status") or {}).get("type") not in ("idle", "notLoaded"):
+                    raise ContextConflict("BUSY")
+                return thread
+
+            check_binding()
+            old = await read_idle(expected, turns=True)
+            check_binding()
+            tid = await self._start_thread()
+            if (await read_idle(tid, turns=True)).get("turns") != []:
+                raise RuntimeError("新对话非空")
+            await read_idle(expected)
+            check_binding()
+            self._save_state(new_id=tid, previous_size=len(old["turns"]))
+            return tid
 
     @property
     def busy(self) -> bool:
@@ -623,10 +679,21 @@ class CodexHub:
         """Read full user/assistant conversation turns (including attached photos & tool badges) from the Master Thread."""
         info = await self.ensure_master_thread()
         tid = info["thread_id"]
+        history = getattr(self, "history_threads", {})
         res = await self.conn.call("thread/read", {"threadId": tid, "includeTurns": True}, timeout=15.0)
         thread = res.get("thread") or res
         raw_turns = thread.get("turns") or []
-        capped = raw_turns[-max(1, min(limit, 200)) :]
+        limit = max(1, min(limit, 200))
+        capped = raw_turns[-limit:]
+        for prior, count in reversed(history.items()):
+            if len(capped) >= limit:
+                break
+            # Never include turns added to the old thread after it was detached from Jarvis.
+            res = await self.conn.call("thread/read", {"threadId": prior, "includeTurns": True}, timeout=15.0)
+            old = res.get("thread") or res
+            if old.get("id") != prior:
+                raise RuntimeError("对话历史不匹配")
+            capped = (old.get("turns") or [])[:count][-(limit - len(capped)):] + capped
         turns: list[dict[str, Any]] = []
         for tr in history_segments(capped):
             turn_id = str(tr.get("id") or "")
@@ -721,6 +788,6 @@ class CodexHub:
             )
         return {
             "thread": info,
-            "totalTurns": len(raw_turns),
+            "totalTurns": len(raw_turns) + sum(history.values()),
             "turns": turns,
         }

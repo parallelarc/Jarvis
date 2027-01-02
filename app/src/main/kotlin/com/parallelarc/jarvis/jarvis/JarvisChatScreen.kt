@@ -90,6 +90,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.parallelarc.jarvis.core.design.Jarvis
 import com.parallelarc.jarvis.settings.ActionPill
+import com.parallelarc.jarvis.settings.ConfirmSheet
 import com.parallelarc.jarvis.settings.SearchField
 import com.parallelarc.jarvis.ui.JarvisIcons
 import com.parallelarc.jarvis.ui.copy
@@ -157,7 +158,7 @@ internal fun HistorySearchBack(history: ChatHistoryState) {
     }
 }
 
-/** Read-only history of the glasses conversation. */
+/** Browse the glasses history and explicitly start a fresh conversation. */
 @Composable
 internal fun JarvisChatScreen(
     history: ChatHistoryState,
@@ -184,6 +185,8 @@ internal fun JarvisChatScreen(
     var kind by history.kind
     var selected by history.selected
     var replay by remember { mutableStateOf<String?>(null) }
+    var resetTarget by remember { mutableStateOf<String?>(null) }
+    var resetting by remember { mutableStateOf(false) }
     val results = remember(turns, search, kind) { filterHistory(turns, search, kind).asReversed() }
     val terms = remember(search) { historyTerms(search) }
     val selectedIndex = results.indexOfFirst { it.turnId == selected }
@@ -200,6 +203,25 @@ internal fun JarvisChatScreen(
         selected = turn.turnId
     }
     HistorySearchBack(history)
+    resetTarget?.let { expected ->
+        ConfirmSheet(
+            "清空 Codex 上下文？",
+            "下一问将从新对话开始，不再沿用前文。原来的对话记录、照片和录音仍可查看。",
+            "确认清空",
+            onConfirm = {
+                resetting = true
+                scope.launch {
+                    try {
+                        val result = bridge.resetContext(expected)
+                        android.widget.Toast.makeText(context, result.notice, android.widget.Toast.LENGTH_LONG).show()
+                    } finally {
+                        resetting = false
+                    }
+                }
+            },
+            onDismiss = { resetTarget = null },
+        )
+    }
     LaunchedEffect(bridge) { bridge.refreshHistory() }
     LaunchedEffect(selected, readingMatch) {
         if (selected != null && !readingMatch && turns.isNotEmpty()) selected = null
@@ -266,7 +288,8 @@ internal fun JarvisChatScreen(
                 }
             }
             else -> {
-                HistoryHeader(state, turns.size, loading, failed, onSettings, onRefresh = { bridge.refreshHistory() }) {
+                HistoryHeader(state, turns.size, loading, failed, onSettings, onRefresh = { bridge.refreshHistory() },
+                    resetting = resetting, onReset = { resetTarget = state.masterThreadId }) {
                     history.finding.value = true
                     focusSearch = true
                 }
@@ -351,7 +374,7 @@ internal fun JarvisChatScreen(
 @Composable
 private fun HistoryHeader(
     state: JarvisState, count: Int, loading: Boolean, failed: Boolean,
-    onSettings: () -> Unit, onRefresh: () -> Unit, onSearch: () -> Unit,
+    onSettings: () -> Unit, onRefresh: () -> Unit, resetting: Boolean, onReset: () -> Unit, onSearch: () -> Unit,
 ) {
     val colors = Jarvis.colors
     val status = when {
@@ -372,6 +395,11 @@ private fun HistoryHeader(
                 Text("·  近期 $count 条", style = Jarvis.type.label, color = colors.textSecondary)
             }
         }
+        val canReset = state.connected && state.masterThreadId.isNotBlank() && !resetting
+        Text(if (resetting) "清空中…" else "清空上下文",
+            modifier = Modifier.clickable(enabled = canReset, role = Role.Button, onClick = onReset)
+                .padding(horizontal = 6.dp, vertical = 15.dp),
+            style = Jarvis.type.label, color = if (canReset) colors.accent else colors.textTertiary)
         IconButton(onClick = onSearch) {
             Icon(JarvisIcons.Search, "搜索对话记录", Modifier.size(23.dp), tint = colors.textPrimary)
         }

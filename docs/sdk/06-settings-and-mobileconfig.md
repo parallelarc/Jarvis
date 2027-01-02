@@ -9,7 +9,7 @@
 ## 设置入口
 
 - [「我的」页面](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/SettingsScreen.kt)采用极简固定入口，移除搜索框、快捷磁贴、独立提词器、应用语言切换及[设备设置目录](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/Topics.kt)中的全部原生固件分类，只保留 Mac 连接、思考强度、唤醒词、眼镜、Wi-Fi 网络（仅带屏设备）、手机权限、配对备份与恢复、诊断与日志与关于。其中「思考强度」提供轻度（`low`）、均衡（`medium`，默认）、深度（`high`）、极深（`xhigh`）四档，修改后即时持久化并同步给已连接的 Mac。旧的固定项和设置数据保留在底层，固件返回的新键不会出现在界面中。
-- 核心行为（启用 Jarvis、Tailscale 自动跟随、语音唤醒、静音原生唤醒音、连续追问、镜片显示与翻页、关闭播报中插话、本地 Mei 离线播报、关闭手机通知转发、充电时自动导入、导入后清理眼镜、按机型自动防抖）在底层锁定为固定默认，不允许用户更改，升级时自动归一化。
+- 核心行为（启用 Jarvis、Tailscale 自动跟随、语音唤醒、按眼镜页面状态同步原生唤醒音、连续追问、镜片显示与翻页、关闭播报中插话、本地 Mei 离线播报、关闭手机通知转发、充电时自动导入、导入后清理眼镜、按机型自动防抖）在底层锁定为固定默认，不允许用户更改，升级时自动归一化。
 - 正式版只从[本地缓存](../../app/src/main/kotlin/com/parallelarc/jarvis/pairs/Looks.kt)只读展示镜框和镜片资料，缺失时省略，不提供手动换镜片颜色，也不会为了显示外观向 Meta 提交设备序列号。正式版也不弹出社交账号绑定提示。
 - [Mac 连接页](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/AssistantSettings.kt)显示当前 Mac 和连接测试。「高级网络设置」管理连接方式、直连地址和访问令牌。已配对云端主机可选「自动」「仅 IPv6」「仅 Tailscale」。原先启用的 IPv6 优先开关升级为「自动」，「仅 IPv6」在没有有效地址或令牌时也不回退。[唤醒词页](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/WakeWord.kt)自动完成硬件唤醒与音素引擎准备，不再暴露关闭或手动切换按钮。[手机权限](../../app/src/main/kotlin/com/parallelarc/jarvis/settings/PhoneAccess.kt)和眼镜设置向导共用 4 项基础权限（附近设备、麦克风、通知、附近 Wi-Fi），不再请求通知使用权。向导合并申请附近设备和 Wi-Fi 权限。
 - [Jarvis App 开发者模式](../../app/src/main/kotlin/com/parallelarc/jarvis/outside/DeveloperMode.kt)控制手机端外部调用、实时帧和调试接口。正式版启动或恢复备份时关闭该模式，调试版保留底层开关。眼镜端的 `developer_mode` 由[网页应用登记](../../app/src/main/kotlin/com/parallelarc/jarvis/connection/WebApps.kt)单独处理。关闭手机端模式不改写此项，也不移除已登记的应用。可用[镜片检查工具](../../app/src/webProbe/README.md#真机准备)在设置回读完成后核对 `live-status` 的 `dev` 和 `entry`。
@@ -37,6 +37,7 @@
 1. `svc31` 提交后检查 `pending`。在 `greatwhite` 上观察到过 `0xc001` 或收到应答但值未变的情况。不能仅凭发送成功断定设备已应用。
 2. 收到确认可触发回读。未收到确认时也会在 `SETTLE_MILLIS + 500` 毫秒后发起回读。超过等待窗口且回读不一致时，符合条件的键才经 `svc33` 重试。看 `retried` 和回读值确认结果。
 3. 禁止在 `glassesSettings.state.collect` 中无去重地调用 `writeQuietly`。写入会反过来触发状态变化。[JarvisBridge.kt](../../app/src/main/kotlin/com/parallelarc/jarvis/jarvis/JarvisBridge.kt) 先投影相关字段并用 `distinctUntilChanged()` 去重，`ensureGlassesWakeArmed` 还会检查设备、接管配置和录入状态组成的签名 `lastArmedWakeSig`。
+4. 原生唤醒音单独按页面和佩戴状态管理。基线 Display 上，`wakeword_sound_enabled` 经 `svc31` 写入后回读仍为关闭，经 `svc33` 重试后才回读开启，全程约 5 秒。因此此键直接调用 `writeDrive`，比较目标值、在途值和回读值，退出时可撤回尚未确认的开启请求。基线设备改用直写后，实测从进入允许唤醒状态到回读开启约 1.4 秒，重连时页面未连接到回读关闭约 2.1 秒。回读不证明耳边已发声。
 
 ### 1.3 受保护的设置
 
